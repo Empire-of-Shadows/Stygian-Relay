@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-11-28 (dashboard sign-in limits)
+
+### Fixed
+- **The dashboard's sign-in limits count each visitor properly.** Behind our network tunnel the
+  dashboard could be fooled about who was signing in, so the limits on repeated tries were easy to
+  dodge. It now reads the visitor's real address, and the dashboard's activity log records it too.
+
 ## [Unreleased] - 2026-11-22 (long messages)
 
 ### Fixed
