@@ -124,11 +124,14 @@ def record_actor(request: Request, session: dict) -> None:
 
 
 def _is_ip(value: str) -> bool:
+    # A plain address only. ipaddress also accepts a scoped IPv6 address
+    # ("fe80::1%<any text>"), whose zone is free text that would become the
+    # rate-limit key and reach the request log, so a zone is refused (2026-11-28).
     try:
-        ipaddress.ip_address(value)
-        return True
+        ip = ipaddress.ip_address(value)
     except ValueError:
         return False
+    return getattr(ip, "scope_id", None) is None
 
 
 def _client_ip(request: Request) -> str:
