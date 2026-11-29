@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-11-28 (admin panel pickers)
+
+### Fixed
+- **A role or channel picker in the admin panel opens even when more are saved than it can show.**
+  It used to fail to open; it now stretches to fit what is saved, so you can keep the list or
+  shorten it.
+
 ## [Unreleased] - 2026-11-28 (dashboard sign-in limits)
 
 ### Fixed
