@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-04 (wiki links)
+
+### Added
+- **The dashboard now links to Stygian Relay's guide on the wiki.** The sign-in page and the
+  footer of every dashboard page have a link to the wiki pages that explain what the bot does
+  and how to set it up.
+
 ## [Unreleased] - 2026-12-04 (announcement channels)
 
 ### Changed

@@ -1,5 +1,6 @@
 import { Link } from "react-router-dom";
 import { AppFooter } from "../_engine/components/AppFooter";
+import { WIKI_URL } from "../links";
 
 /**
  * Relay's footer: the shared engine footer, plus one relay-specific link.
@@ -12,7 +13,12 @@ export function Footer() {
   return (
     <AppFooter
       brand="Empire of Shadows · Stygian Relay Dashboard"
-      extraLinks={<Link to="/me/privacy">Your data</Link>}
+      extraLinks={
+        <>
+          <Link to="/me/privacy">Your data</Link>
+          <a href={WIKI_URL} target="_blank" rel="noopener noreferrer">Wiki</a>
+        </>
+      }
     />
   );
 }

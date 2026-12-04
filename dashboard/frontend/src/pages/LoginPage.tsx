@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Link, Navigate, useLocation } from "react-router-dom";
+import { WIKI_URL } from "../links";
 import { api, signInUrl } from "../api/client";
 import type { Me, PlanLimits } from "../api/types";
 import { formatCount } from "../_engine/format";
@@ -49,6 +50,14 @@ export function LoginPage({ me }: { me: Me | null }) {
             Read what this project is about
           </a>{" "}
           - six bots, one ecosystem, and why it is built that way.
+        </p>
+
+        <p className="muted" style={{ fontSize: "0.85rem" }}>
+          Want to know how it works?{" "}
+          <a href={WIKI_URL} target="_blank" rel="noopener noreferrer">
+            Read the Stygian Relay guide on the wiki
+          </a>
+          .
         </p>
 
         <div className="login-divider">Explore the ecosystem</div>
