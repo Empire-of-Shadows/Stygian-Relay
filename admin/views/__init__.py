@@ -47,6 +47,7 @@ from .panel_engine import (
     PanelFileUploadModal as PanelFileUploadModal,
     build_menu_view as build_menu_view,
     build_select_view as build_select_view,
+    build_select_block as build_select_block,
     build_modal_trigger_view as build_modal_trigger_view,
     build_dual_modal_trigger_view as build_dual_modal_trigger_view,
     build_file_upload_view as build_file_upload_view,

@@ -66,6 +66,21 @@ class PanelNode:
         lock_reason:  Message shown when a locked child is clicked.
         toggle_get:   (menu only) async (guild_id) -> bool -current enabled state.
         toggle_set:   (menu only) async (guild_id, enabled: bool) -> bool -set state.
+        toggle_guard: (menu only) optional, default None. async (guild_id,
+                      new_state: bool) -> str | None. Asked before every toggle
+                      press is saved; a returned reason is shown to the admin as
+                      the notice and the press changes nothing (no write, no
+                      callback, no audit). None lets the press through.
+        inline_pickers: (menu only) opt-in, default False. When True, picking a
+                      role_select / channel_select / option_select child from this
+                      menu's category dropdown keeps the menu page and draws that
+                      child's value picker directly below the dropdown (the
+                      separate picker screen with its Back button is skipped).
+                      Picking another picker child replaces it, so the page holds
+                      at most the category dropdown and one value picker. A menu
+                      whose only child is a picker opens with it already shown.
+                      Every other child kind navigates exactly as before. False
+                      keeps every screen exactly as it was.
     """
 
     key: str
@@ -83,7 +98,9 @@ class PanelNode:
     toggle_get: Optional[Callable] = None       # async (guild_id) -> bool
     toggle_set: Optional[Callable] = None       # async (guild_id, bool) -> bool
     on_toggle_callback: Optional[Callable] = None  # async (guild, enabled: bool) -> None
+    toggle_guard: Optional[Callable] = None     # async (guild_id, new_state: bool) -> str | None (refusal reason)
     description_builder: Optional[Callable] = None  # sync (guild_id) -> str; overrides static description at render time
+    inline_pickers: bool = False  # menu only - draw a picked picker child on this page (see docstring)
 
     # select / modal_input nodes
     get_values: Optional[Callable] = None   # async (guild_id) -> list[int | str]
@@ -525,6 +542,8 @@ def build_menu_view(
     guild: discord.Guild | None = None,
     is_premium: bool = False,
     breadcrumb: str | None = None,
+    active_key: str | None = None,
+    active_items: list[discord.ui.Item] | None = None,
 ) -> discord.ui.LayoutView:
     """Build an overview menu view for a PanelNode with kind="menu".
 
@@ -540,6 +559,13 @@ def build_menu_view(
         preamble_items:  Optional items inserted after header, before description.
         extra_buttons:   Optional buttons appended to the final ActionRow.
         breadcrumb:      Optional path string ("A > B > C") rendered under the header per §1.
+        active_key:      Child key whose value picker is open on this page (an
+                         ``inline_pickers`` menu); its category option is marked
+                         as the dropdown's default so the page shows which setting
+                         is open. None (the default) marks nothing.
+        active_items:    That picker's items (from ``build_select_block``), drawn
+                         inside the editable block directly below the category
+                         dropdown. None (the default) draws nothing extra.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
@@ -611,6 +637,7 @@ def build_menu_view(
                         if key in _locked
                         else _option_summary(child, summary_map.get(key, []), guild)
                     ),
+                    default=(active_key is not None and key == active_key),
                 ))
             select = discord.ui.Select(
                 placeholder="Select a category...",
@@ -627,6 +654,11 @@ def build_menu_view(
             select_row = discord.ui.ActionRow()
             select_row.add_item(select)
             editable_items.append(select_row)
+            # An inline_pickers menu draws the open setting's value picker right
+            # under the category dropdown, inside the same editable block.
+            if active_items:
+                editable_items.append(discord.ui.Separator())
+                editable_items.extend(active_items)
         builder.add_item(editable_container(*editable_items))
 
     # Action row: optional toggle button + Done button
@@ -695,6 +727,129 @@ def _fit_select_to_stored(max_values: int, current_values: list) -> tuple[int, l
     values = list(current_values or [])
     fitted_max = min(_DISCORD_SELECT_MAX, max(max_values, len(values)))
     return fitted_max, values[:fitted_max]
+
+
+# The node kinds whose editor is one auto-saving select (build_select_view /
+# build_select_block), and so the kinds an ``inline_pickers`` menu draws inline.
+PICKER_KINDS = ("role_select", "channel_select", "option_select")
+
+
+def _build_picker_component(
+    node: PanelNode,
+    current_values: list,
+    on_save: Callable[[discord.Interaction, list], Awaitable[None]],
+    is_premium: bool,
+    select_nonce: Optional[str],
+) -> Optional[discord.ui.Item]:
+    """The auto-saving select for a picker node, or None for any other kind.
+
+    Shared by the separate picker screen (build_select_view) and the inline
+    picker block (build_select_block), so both carry the same select.
+    """
+    if node.kind == "role_select":
+        role_max, role_defaults = _fit_select_to_stored(node.max_values, current_values)
+        component = discord.ui.RoleSelect(
+            placeholder=f"Select roles for {node.label}...",
+            custom_id=_select_cid(node.key, select_nonce),
+            min_values=node.min_values,
+            max_values=role_max,
+            default_values=[discord.Object(id=int(rid)) for rid in role_defaults],
+        )
+
+        async def _role_cb(interaction: discord.Interaction):
+            role_ids = [int(rid) for rid in interaction.data.get("resolved", {}).get("roles", {}).keys()]
+            await on_save(interaction, role_ids)
+
+        component.callback = _role_cb
+        return component
+
+    if node.kind == "channel_select":
+        effective_max = node.max_values
+        if is_premium and node.premium_max_values is not None:
+            effective_max = node.premium_max_values
+        effective_max, channel_defaults = _fit_select_to_stored(effective_max, current_values)
+        select_kwargs = dict(
+            placeholder=f"Select channel for {node.label}...",
+            custom_id=_select_cid(node.key, select_nonce),
+            min_values=node.min_values,
+            max_values=effective_max,
+            default_values=[discord.Object(id=int(v)) for v in channel_defaults],
+        )
+        if node.channel_types:
+            select_kwargs["channel_types"] = node.channel_types
+        component = discord.ui.ChannelSelect(**select_kwargs)
+
+        async def _channel_cb(interaction: discord.Interaction):
+            channel_ids = [int(cid) for cid in interaction.data.get("values", [])]
+            await on_save(interaction, channel_ids)
+
+        component.callback = _channel_cb
+        return component
+
+    if node.kind == "option_select":
+        current_strs = [str(v) for v in current_values]
+        _prem = node.premium_values or set()
+        option_objects = []
+        for opt in (node.options or []):
+            val, lbl = str(opt[0]), opt[1]
+            desc = opt[2] if len(opt) > 2 else None
+            if val in _prem and not is_premium:
+                lbl = f"💎 {lbl}"
+                desc = "Requires Premium subscription"
+            option_objects.append(
+                discord.SelectOption(
+                    label=lbl,
+                    value=val,
+                    description=desc,
+                    default=(val in current_strs),
+                )
+            )
+        component = discord.ui.Select(
+            placeholder="Select one or more options...",
+            custom_id=_select_cid(node.key, select_nonce),
+            min_values=node.min_values,
+            max_values=min(node.max_values, len(option_objects)) if option_objects else 1,
+            options=option_objects,
+        )
+
+        async def _option_cb(interaction: discord.Interaction):
+            await on_save(interaction, interaction.data["values"])
+
+        component.callback = _option_cb
+        return component
+
+    return None
+
+
+def _picker_buttons(
+    node: PanelNode,
+    current_values: list,
+    on_clear: Optional[Callable[[discord.Interaction], Awaitable[None]]],
+    on_create: Optional[Callable[[discord.Interaction], Awaitable[None]]],
+    create_label: str,
+) -> list[discord.ui.Button]:
+    """Clear (when ``on_clear`` is given; disabled while nothing is stored) and the
+    inline Create button (when ``on_create`` is given), in that order."""
+    buttons: list[discord.ui.Button] = []
+    if on_clear is not None:
+        clear_btn = discord.ui.Button(
+            label="Clear",
+            style=discord.ButtonStyle.danger,
+            custom_id=cid("editor", "clear", node.key),
+            disabled=(len(current_values) == 0),
+        )
+        clear_btn.callback = on_clear
+        buttons.append(clear_btn)
+
+    if on_create is not None:
+        create_btn = discord.ui.Button(
+            label=create_label,
+            style=discord.ButtonStyle.primary,
+            custom_id=cid("editor", "create", node.key),
+        )
+        create_btn.callback = on_create
+        buttons.append(create_btn)
+    return buttons
 
 
 def build_select_view(
@@ -773,77 +928,9 @@ def build_select_view(
     else:
         current_text = ""
 
-    # Build the select component
-    if node.kind == "role_select":
-        role_max, role_defaults = _fit_select_to_stored(node.max_values, current_values)
-        component = discord.ui.RoleSelect(
-            placeholder=f"Select roles for {node.label}...",
-            custom_id=_select_cid(node.key, select_nonce),
-            min_values=node.min_values,
-            max_values=role_max,
-            default_values=[discord.Object(id=int(rid)) for rid in role_defaults],
-        )
-
-        async def _role_cb(interaction: discord.Interaction):
-            role_ids = [int(rid) for rid in interaction.data.get("resolved", {}).get("roles", {}).keys()]
-            await on_save(interaction, role_ids)
-
-        component.callback = _role_cb
-
-    elif node.kind == "channel_select":
-        effective_max = node.max_values
-        if is_premium and node.premium_max_values is not None:
-            effective_max = node.premium_max_values
-        effective_max, channel_defaults = _fit_select_to_stored(effective_max, current_values)
-        select_kwargs = dict(
-            placeholder=f"Select channel for {node.label}...",
-            custom_id=_select_cid(node.key, select_nonce),
-            min_values=node.min_values,
-            max_values=effective_max,
-            default_values=[discord.Object(id=int(v)) for v in channel_defaults],
-        )
-        if node.channel_types:
-            select_kwargs["channel_types"] = node.channel_types
-        component = discord.ui.ChannelSelect(**select_kwargs)
-
-        async def _channel_cb(interaction: discord.Interaction):
-            channel_ids = [int(cid) for cid in interaction.data.get("values", [])]
-            await on_save(interaction, channel_ids)
-
-        component.callback = _channel_cb
-
-    elif node.kind == "option_select":
-        current_strs = [str(v) for v in current_values]
-        _prem = node.premium_values or set()
-        option_objects = []
-        for opt in (node.options or []):
-            val, lbl = str(opt[0]), opt[1]
-            desc = opt[2] if len(opt) > 2 else None
-            if val in _prem and not is_premium:
-                lbl = f"💎 {lbl}"
-                desc = "Requires Premium subscription"
-            option_objects.append(
-                discord.SelectOption(
-                    label=lbl,
-                    value=val,
-                    description=desc,
-                    default=(val in current_strs),
-                )
-            )
-        component = discord.ui.Select(
-            placeholder="Select one or more options...",
-            custom_id=_select_cid(node.key, select_nonce),
-            min_values=node.min_values,
-            max_values=min(node.max_values, len(option_objects)) if option_objects else 1,
-            options=option_objects,
-        )
-
-        async def _option_cb(interaction: discord.Interaction):
-            await on_save(interaction, interaction.data["values"])
-
-        component.callback = _option_cb
-
-    else:
+    # Build the select component (shared with build_select_block)
+    component = _build_picker_component(node, current_values, on_save, is_premium, select_nonce)
+    if component is None:
         return create_empty_layout(f"Unknown node kind: {node.kind!r}")
 
     # Wrap current-value text + active select in editable_container (no accent)
@@ -865,28 +952,57 @@ def build_select_view(
     btn_row = discord.ui.ActionRow()
     btn_row.add_item(back_btn)
 
-    if on_clear is not None:
-        clear_btn = discord.ui.Button(
-            label="Clear",
-            style=discord.ButtonStyle.danger,
-            custom_id=cid("editor", "clear", node.key),
-            disabled=(len(current_values) == 0),
-        )
-        clear_btn.callback = on_clear
-        btn_row.add_item(clear_btn)
-
-    if on_create is not None:
-        create_btn = discord.ui.Button(
-            label=create_label,
-            style=discord.ButtonStyle.primary,
-            custom_id=cid("editor", "create", node.key),
-        )
-        create_btn.callback = on_create
-        btn_row.add_item(create_btn)
+    # Optional Clear, then the optional inline Create button (shared helper).
+    for btn in _picker_buttons(node, current_values, on_clear, on_create, create_label):
+        btn_row.add_item(btn)
 
     builder.add_item(btn_row)
 
     return builder.build()
+
+
+def build_select_block(
+    node: PanelNode,
+    current_values: list,
+    guild: discord.Guild,
+    on_save: Callable[[discord.Interaction, list], Awaitable[None]],
+    on_clear: Optional[Callable[[discord.Interaction], Awaitable[None]]] = None,
+    is_premium: bool = False,
+    on_create: Optional[Callable[[discord.Interaction], Awaitable[None]]] = None,
+    create_label: str = "Create",
+    select_nonce: Optional[str] = None,
+) -> list[discord.ui.Item]:
+    """The items for one value picker drawn inline on an ``inline_pickers`` menu page.
+
+    Returns, in order: a TextDisplay with ``**<label>**`` (and the node's
+    description on the next line only when it is non-empty), the auto-saving
+    select in its ActionRow (the same select build_select_view draws, nonce rules
+    included), and, when there is anything to put in it, a button row with Clear
+    and the inline Create button (same rules as build_select_view). There is no
+    current-value line (the menu's summary list already shows the value) and no
+    Back button (the menu page has its own). The host menu draws these with
+    ``build_menu_view(active_key=..., active_items=...)``.
+    """
+    node_label = _effective_label(node, is_premium)
+    heading = f"**{node_label}**"
+    if node.description:
+        heading = f"{heading}\n{node.description}"
+
+    component = _build_picker_component(node, current_values, on_save, is_premium, select_nonce)
+    if component is None:
+        return [discord.ui.TextDisplay(f"Unknown node kind: {node.kind!r}")]
+
+    select_row = discord.ui.ActionRow()
+    select_row.add_item(component)
+    items: list[discord.ui.Item] = [discord.ui.TextDisplay(heading), select_row]
+
+    buttons = _picker_buttons(node, current_values, on_clear, on_create, create_label)
+    if buttons:
+        btn_row = discord.ui.ActionRow()
+        for btn in buttons:
+            btn_row.add_item(btn)
+        items.append(btn_row)
+    return items
 
 
 # -- Modal input support -------------------------------------------------------

@@ -191,6 +191,8 @@ CORE_NODE = PanelNode(
     label="Core",
     kind="menu",
     description="Manager role and log channel.",
+    # Picker settings open on this page, under the settings list.
+    inline_pickers=True,
     children={
         # Deliberately NO requires_role_manage on manager_role: the bot never
         # assigns or edits this role - it only checks membership - and the
@@ -200,7 +202,10 @@ CORE_NODE = PanelNode(
             key="manager_role",
             label="Manager Role",
             kind="role_select",
-            description="Role that may open `/admin panel` without Manage Server. It grants the same full access an admin has. Only members with Manage Server can change it.",
+            # bindings.resolve_panel_role and dashboard/auth/panel_role.py grant "admin" to
+            # holders; manage_guild_pre_check below and dashboard/routers/settings.py
+            # refuse a change from anyone without Manage Server.
+            description="Gives full admin access to the panel and dashboard. Only members with Manage Server can change it.",
             get_values=_get_manager_role,
             set_values=_set_manager_role,
             clear_values=_clear_manager_role,
@@ -215,7 +220,12 @@ CORE_NODE = PanelNode(
             key="log_channel",
             label="Log Channel",
             kind="channel_select",
-            description="Channel where the bot posts rules it had to switch off after repeated delivery failures, and premium changes.",
+            # forward.py _auto_deactivate_rule posts here when it switches a failing rule
+            # off; commands/premium/cog.py _post_change posts premium changes here
+            # (through _resolve_log_channel, unless the env var PREMIUM_LOG_CHANNEL_ID is
+            # set; it is not in production. The env var LOG_CHANNEL_ID is unrelated: it
+            # is the error reporter's channel).
+            description="Where the bot reports rules it switched off after repeated delivery failures, and premium changes.",
             get_values=_get_log_channel,
             set_values=_set_log_channel,
             clear_values=_clear_log_channel,

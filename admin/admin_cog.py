@@ -64,6 +64,8 @@ from .views.panel_engine import (
     build_menu_view,
     build_overview_view,
     build_select_view,
+    build_select_block,
+    PICKER_KINDS,
     build_modal_trigger_view,
     build_dual_modal_trigger_view,
     build_file_upload_view,
@@ -92,6 +94,118 @@ from .views.panel_views import PanelSession
 from .setup_notice import panel_access_role_phrase
 
 logger = logging.getLogger("AdminCog")
+
+# Node kinds whose handler answers the interaction itself, so a press that leads
+# to one must reach it un-answered: a modal_input picked from a menu opens its
+# text box (send_modal), and an action hands the interaction to bot-owned code
+# that answers through interaction.response and may open a modal. Every other
+# kind draws only through _send_or_edit, which also draws on an interaction
+# that was acknowledged first.
+_ANSWERS_ITSELF_KINDS = frozenset({"modal_input", "action"})
+
+
+class _InlinePickerPage:
+    """The value picker drawn open on one menu page (``PanelNode.inline_pickers``).
+
+    Each render of a menu (``_show_category_on_msg2`` / ``_show_menu``) owns one.
+    ``open`` is ``(child_key, owner)`` for the picker drawn open, where ``owner``
+    is the ``_show_select`` draw that opened it (its async ``() -> picker items``
+    built from stored values), or None. On a menu without inline pickers ``open``
+    stays None, so every redraw here is exactly the plain page.
+
+    ``build_view(active_key=None, active_items=None)`` is the menu's own page
+    builder; ``open_select(inter, child, edit)`` runs ``_show_select`` for a
+    child with ``inline_host=self.host``.
+    """
+
+    def __init__(self, cog, menu, guild, session, build_view, open_select):
+        self.cog = cog
+        self.menu = menu
+        self.guild = guild
+        self.session = session
+        self.build_view = build_view
+        self.open_select = open_select
+        self.open: tuple[str, Callable[[], Awaitable[list]]] | None = None
+
+    def close(self) -> None:
+        self.open = None
+
+    async def host(self, child_key: str, items: list, owner, opening: bool) -> discord.ui.LayoutView:
+        """The page for a ``_show_select`` draw. Its first draw (``opening``) makes
+        it the open picker. A later draw from a picker that is no longer the open
+        one (a save that finished after the admin picked another setting) draws
+        the page with the picker open NOW instead, never the old one again."""
+        if opening:
+            self.open = (child_key, owner)
+            return await self.build_view(child_key, items)
+        if self.open is not None and self.open[1] is owner:
+            return await self.build_view(child_key, items)
+        return await self.current_page()
+
+    async def current_page(self) -> discord.ui.LayoutView:
+        """The page with the currently open picker (from stored values), or closed."""
+        if self.open is not None:
+            key, owner = self.open
+            try:
+                if key not in await self.cog._compute_locked_keys(self.menu, self.guild.id):
+                    return await self.build_view(key, await owner())
+            except Exception:
+                logger.exception("Could not redraw the open inline picker %s", key)
+            self.open = None
+        return await self.build_view()
+
+    async def try_open(self, inter, child_key: str, child, *, edit: bool = True) -> bool:
+        """Draw ``child``'s picker open without a fresh pick (a redraw keeping it
+        open, a single-picker menu opening). True when the page was drawn;
+        False when it was not, and the caller draws the closed page. A picker
+        that fails to draw is logged and left closed. On an interaction that
+        was acknowledged before the call, a failure never drew anything (the
+        draw is the last step of ``_show_select``), so the caller draws."""
+        answered_before = inter.response.is_done()
+        try:
+            if not await self.cog._inline_picker_allowed(self.menu, child_key, child, inter, self.guild):
+                return False
+            await self.open_select(inter, child, edit)
+            return True
+        except Exception:
+            logger.exception("Could not draw inline picker %s on %s", child_key, self.menu.key)
+            if not answered_before and inter.response.is_done():
+                return True
+            self.open = None
+            return False
+
+    async def redraw(self, inter) -> None:
+        """Redraw this page in place (a refusal, the toggle). An open picker stays
+        open while it is still allowed and draws; otherwise the plain page. The
+        press is acknowledged first (a no-op when the caller already did)."""
+        await self.cog._ack(inter, f"{self.menu.key} page")
+        if self.open is not None:
+            key = self.open[0]
+            child = self.menu.children.get(key)
+            if child is not None and await self.try_open(inter, key, child):
+                return
+        self.open = None
+        refreshed = await self.build_view()
+        await inter.edit_original_response(view=self.cog._rebind_session_view(self.session, refreshed))
+
+    async def pick(self, inter, child) -> None:
+        """A picker child picked from the category dropdown: draw it open. If it
+        cannot be drawn, the closed page and a failure notice still answer."""
+        try:
+            await self.open_select(inter, child, True)
+            return
+        except Exception:
+            logger.exception("Could not open inline picker %s on %s", child.key, self.menu.key)
+        self.open = None
+        view = self.cog._rebind_session_view(self.session, await self.build_view())
+        if inter.response.is_done():
+            await inter.edit_original_response(view=view)
+        else:
+            await inter.response.edit_message(view=view)
+        await inter.followup.send(
+            view=build_failure_notice_layout("Something went wrong", f"Could not open **{child.label}**."),
+            ephemeral=True,
+        )
 
 
 class AdminCog(commands.Cog):
@@ -264,13 +378,15 @@ class AdminCog(commands.Cog):
                 )
                 return
 
+            # Answer the press before the write and the overview rebuild.
+            await self._ack(toggle_interaction, "overview setup guide toggle")
             new_hidden = not guide_state["hidden"]
             guide_state["hidden"] = new_hidden
 
             await set_setting("hide_setup_guide", new_hidden, guild.id)
 
             layout = await _build_overview()
-            await toggle_interaction.response.edit_message(view=self._rebind_session_view(session, layout))
+            await toggle_interaction.edit_original_response(view=self._rebind_session_view(session, layout))
 
         async def on_toggle_details(toggle_interaction: discord.Interaction):
             if not self._check_cooldown(admin_id, "details_toggle", guild.id):
@@ -280,9 +396,10 @@ class AdminCog(commands.Cog):
                 )
                 return
 
+            await self._ack(toggle_interaction, "overview details toggle")
             details_state["expanded"] = not details_state["expanded"]
             layout = await _build_overview()
-            await toggle_interaction.response.edit_message(view=self._rebind_session_view(session, layout))
+            await toggle_interaction.edit_original_response(view=self._rebind_session_view(session, layout))
 
         async def on_main_select(sel_interaction: discord.Interaction, child_key: str):
             child = MAIN_PANEL.children.get(child_key)
@@ -299,8 +416,10 @@ class AdminCog(commands.Cog):
                         "accessing this option."
                     )
                     notice = build_notice_layout("Setting Locked", reason)
+                    # Answer first: the refusal redraws message 1 in place.
+                    await self._ack(sel_interaction, f"{child_key} (locked)")
                     refreshed = await _build_overview()
-                    await sel_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await sel_interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
                     await sel_interaction.followup.send(view=notice, ephemeral=True)
                     return
 
@@ -310,44 +429,54 @@ class AdminCog(commands.Cog):
             if child.pre_check:
                 denied_view = await child.pre_check(sel_interaction, guild.id)
                 if denied_view is not None:
+                    await self._ack(sel_interaction, f"{child_key} (pre_check)")
                     refreshed = await _build_overview()
-                    await sel_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await sel_interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
                     await sel_interaction.followup.send(view=denied_view, ephemeral=True)
                     return
 
-            # Auto-close previous message 2
-            if session.msg2_message is not None:
-                try:
-                    await session.msg2_message.edit(
-                        view=create_empty_layout("Setting closed. Use the overview above to continue.")
-                    )
-                except Exception:
-                    pass  # Message may have been deleted or interaction expired
+            # The new message 2 IS this click's answer (an ephemeral message, or
+            # whatever an action node's own handler answers with), so it goes out
+            # before the housekeeping below, which is Discord work on OTHER
+            # messages: closing the previous message 2 and refreshing message 1.
+            # Tracking is cleared now so the new message 2 is tracked cleanly.
+            old_msg2 = session.msg2_message
+            if old_msg2 is not None:
                 session.clear_msg2()
 
-            # Refresh overview on message 1 so the category Select resets.
-            # Without this, Discord keeps the selection highlighted client-side
-            # and re-picking the same category won't re-fire the interaction.
             try:
-                refreshed = await _build_overview()
-                await interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
-            except Exception as e:
-                logger.debug(f"Could not refresh overview select state: {e}")
+                # Send the child as new message 2 (followup). Only a menu gets the
+                # category renderer; a top-level leaf (role_select, option_select,
+                # action, ...) must open its real editor - build_menu_view renders a
+                # childless node as bare description text with no controls.
+                if child.kind == "menu":
+                    await self._show_category_on_msg2(
+                        sel_interaction, child, guild, interaction, admin_id,
+                        _build_overview, session,
+                    )
+                else:
+                    await self._show_leaf_on_msg2(
+                        sel_interaction, child, guild, interaction,
+                        _build_overview, session,
+                    )
+            finally:
+                # Auto-close the previous message 2.
+                if old_msg2 is not None:
+                    try:
+                        await old_msg2.edit(
+                            view=create_empty_layout("Setting closed. Use the overview above to continue.")
+                        )
+                    except Exception:
+                        pass  # Message may have been deleted or interaction expired
 
-            # Send the child as new message 2 (followup). Only a menu gets the
-            # category renderer; a top-level leaf (role_select, option_select,
-            # action, ...) must open its real editor - build_menu_view renders a
-            # childless node as bare description text with no controls.
-            if child.kind == "menu":
-                await self._show_category_on_msg2(
-                    sel_interaction, child, guild, interaction, admin_id,
-                    _build_overview, session,
-                )
-            else:
-                await self._show_leaf_on_msg2(
-                    sel_interaction, child, guild, interaction,
-                    _build_overview, session,
-                )
+                # Refresh overview on message 1 so the category Select resets.
+                # Without this, Discord keeps the selection highlighted client-side
+                # and re-picking the same category won't re-fire the interaction.
+                try:
+                    refreshed = await _build_overview()
+                    await interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
+                except Exception as e:
+                    logger.debug(f"Could not refresh overview select state: {e}")
 
         async def _build_overview():
             deep_summary = await self._gather_deep_summaries(MAIN_PANEL, guild.id, guild)
@@ -422,7 +551,7 @@ class AdminCog(commands.Cog):
             except Exception as e:
                 logger.debug(f"Could not refresh overview after save: {e}")
 
-        async def _build_category_view():
+        async def _build_category_view(active_key: str | None = None, active_items: list | None = None):
             new_summary = await self._gather_summaries(category_node, guild.id)
             new_locked = await self._compute_locked_keys(category_node, guild.id)
             _current_locked[0] = new_locked
@@ -436,15 +565,37 @@ class AdminCog(commands.Cog):
                 guild=guild,
                 is_premium=await self._is_premium(guild.id),
                 description_override=await self._resolve_async_description(category_node, guild),
+                active_key=active_key,
+                active_items=active_items,
             )
+
+        async def _open_select(inter: discord.Interaction, child: PanelNode, edit: bool):
+            await self._show_select(
+                inter, child, guild, category_node, None, edit, "Back", refresh_nav, session,
+                inline_host=inline_page.host,
+            )
+
+        # The value picker drawn open on this page (inline_pickers menus only;
+        # on any other menu nothing is ever open and redraws are the plain page).
+        inline_page = _InlinePickerPage(
+            self, category_node, guild, session, _build_category_view, _open_select,
+        )
+        _redraw_category = inline_page.redraw
 
         async def on_child_select(child_interaction: discord.Interaction, child_key: str):
             child = category_node.children.get(child_key)
             if not child:
                 return
 
-            # Lock check
+            # Answer first when every outcome redraws this message in place. A
+            # text box or an action answers the press itself, so those stay
+            # un-answered here (a refusal below still answers first, in redraw).
+            if child.kind not in _ANSWERS_ITSELF_KINDS:
+                await self._ack(child_interaction, child_key)
+
+            # Lock check (both outcomes redraw this page, so answer first)
             if child_key in _current_locked[0]:
+                await self._ack(child_interaction, f"{child_key} (locked)")
                 new_locked = await self._compute_locked_keys(category_node, guild.id)
                 if child_key in new_locked:
                     reason = category_node.lock_reason or (
@@ -452,30 +603,35 @@ class AdminCog(commands.Cog):
                         "accessing this option."
                     )
                     notice = build_notice_layout("Setting Locked", reason)
-                    refreshed = await _build_category_view()
-                    await child_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await _redraw_category(child_interaction)
                     await child_interaction.followup.send(view=notice, ephemeral=True)
                     return
                 else:
                     _current_locked[0] = new_locked
-                    refreshed = await _build_category_view()
-                    await child_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await _redraw_category(child_interaction)
                     return
 
             # Pre-check gate
             if child.pre_check:
                 denied_view = await child.pre_check(child_interaction, guild.id)
                 if denied_view is not None:
-                    refreshed = await _build_category_view()
-                    await child_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await _redraw_category(child_interaction)
                     await child_interaction.followup.send(view=denied_view, ephemeral=True)
                     return
+
+            # Inline pickers: a picker child opens on this page, below the dropdown.
+            if category_node.inline_pickers and child.kind in PICKER_KINDS:
+                await inline_page.pick(child_interaction, child)
+                return
+            # Anything else leaves this page (or opens a modal over it), so no
+            # picker is open when the admin comes back.
+            inline_page.close()
 
             # Modal input children -handle inline on message 2
             if child.kind == "modal_input":
                 await self._handle_inline_modal(
                     child_interaction, child, category_node, guild,
-                    summary_map, on_child_select, on_back,
+                    rebuild=_build_category_view,
                     refresh_parent=refresh_nav, session=session,
                 )
             else:
@@ -503,12 +659,17 @@ class AdminCog(commands.Cog):
                     "Please wait a moment before toggling again.", ephemeral=True,
                 )
                 return
+            # Answer first: the write and the bot's toggle callback may be slow.
+            await self._ack(toggle_interaction, f"{category_node.key} toggle")
             current = await category_node.toggle_get(guild.id)
+            refusal = await self._toggle_refusal(category_node, guild.id, not current)
+            if refusal is not None:
+                await toggle_interaction.followup.send(view=refusal, ephemeral=True)
+                return
             success = await category_node.toggle_set(guild.id, not current)
             if success:
                 self._invalidate_guild_caches(guild.id)
-                if category_node.on_toggle_callback:
-                    await category_node.on_toggle_callback(guild, not current)
+                callback_failed = await self._run_toggle_callback(category_node, guild, not current)
                 action = "disabled" if current else "enabled"
                 logger.info(f"Admin {toggle_interaction.user} {action} {category_node.key} in guild {guild.id}")
                 await self._audit(
@@ -516,17 +677,34 @@ class AdminCog(commands.Cog):
                     old_value=bool(current), new_value=not current,
                     action="toggle", section=category_node.key,
                 )
-                refreshed = await _build_category_view()
-                await toggle_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                await _redraw_category(toggle_interaction)
+                if callback_failed:
+                    await self._send_toggle_callback_failure(toggle_interaction, category_node, not current)
                 await refresh_nav()
             else:
-                await toggle_interaction.response.send_message(
+                await toggle_interaction.followup.send(
                     view=build_notice_layout(
                         "Failed to update",
                         f"Could not update **{category_node.label}**.",
                     ),
                     ephemeral=True,
                 )
+
+        # An inline_pickers menu whose only child is a picker opens with it shown.
+        # If its picker cannot be drawn the plain page below is sent instead.
+        single = self._single_inline_picker(category_node)
+        if single is not None and await inline_page.try_open(
+            sel_interaction, single[0], single[1], edit=False,
+        ):
+            # Sent as the new message 2, like the plain page below.
+            try:
+                session.set_msg2(
+                    session.last_registered_view,
+                    await sel_interaction.original_response(),
+                )
+            except discord.HTTPException as http_exc:
+                logger.debug(f"Could not track category msg2: {http_exc}")
+            return
 
         layout = build_menu_view(
             category_node, summary_map, on_child_select, on_back, locked_keys,
@@ -540,6 +718,7 @@ class AdminCog(commands.Cog):
         )
         # Send as new followup (message 2)
         session.register_view(layout)
+        self._log_answer_time(sel_interaction, f"{category_node.key} (message 2)")
         await sel_interaction.response.send_message(view=layout, ephemeral=True)
         session.set_msg2(layout, await sel_interaction.original_response())
 
@@ -724,7 +903,7 @@ class AdminCog(commands.Cog):
                 logger.exception("async_description failed for %s", node.key)
                 return None
 
-        async def _build_current_view():
+        async def _build_current_view(active_key: str | None = None, active_items: list | None = None):
             new_summary = await self._gather_summaries(node, guild.id)
             new_locked = await self._compute_locked_keys(node, guild.id)
             _current_locked[0] = new_locked
@@ -738,15 +917,37 @@ class AdminCog(commands.Cog):
                 is_premium=await self._is_premium(guild.id),
                 breadcrumb=breadcrumb,
                 description_override=await _resolve_menu_description(),
+                active_key=active_key,
+                active_items=active_items,
             )
+
+        async def _open_select(inter: discord.Interaction, child: PanelNode, edit: bool):
+            # Same parent chain as navigating into the child (_navigate_to below).
+            await self._show_select(
+                inter, child, guild, node, parent_node, edit, "Back", refresh_parent, session,
+                inline_host=inline_page.host,
+            )
+
+        # The value picker drawn open on this page (inline_pickers menus only;
+        # on any other menu nothing is ever open and redraws are the plain page).
+        inline_page = _InlinePickerPage(
+            self, node, guild, session, _build_current_view, _open_select,
+        )
+        _redraw_menu = inline_page.redraw
 
         async def on_select(sel_interaction: discord.Interaction, child_key: str):
             child = node.children.get(child_key)
             if not child:
                 return
 
-            # Lock check
+            # Answer first when every outcome redraws this message in place (see
+            # on_child_select in _show_category_on_msg2).
+            if child.kind not in _ANSWERS_ITSELF_KINDS:
+                await self._ack(sel_interaction, child_key)
+
+            # Lock check (both outcomes redraw this page, so answer first)
             if child_key in _current_locked[0]:
+                await self._ack(sel_interaction, f"{child_key} (locked)")
                 new_locked = await self._compute_locked_keys(node, guild.id)
                 if child_key in new_locked:
                     reason = node.lock_reason or (
@@ -754,30 +955,35 @@ class AdminCog(commands.Cog):
                         "accessing this option."
                     )
                     notice = build_notice_layout("Setting Locked", reason)
-                    refreshed = await _build_current_view()
-                    await sel_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await _redraw_menu(sel_interaction)
                     await sel_interaction.followup.send(view=notice, ephemeral=True)
                     return
                 else:
                     _current_locked[0] = new_locked
-                    refreshed = await _build_current_view()
-                    await sel_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await _redraw_menu(sel_interaction)
                     return
 
             # Pre-check gate
             if child.pre_check:
                 denied_view = await child.pre_check(sel_interaction, guild.id)
                 if denied_view is not None:
-                    refreshed = await _build_current_view()
-                    await sel_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                    await _redraw_menu(sel_interaction)
                     await sel_interaction.followup.send(view=denied_view, ephemeral=True)
                     return
+
+            # Inline pickers: a picker child opens on this page, below the dropdown.
+            if node.inline_pickers and child.kind in PICKER_KINDS:
+                await inline_page.pick(sel_interaction, child)
+                return
+            # Anything else leaves this page (or opens a modal over it), so no
+            # picker is open when the admin comes back.
+            inline_page.close()
 
             # Modal input children handled inline from menu
             if child.kind == "modal_input":
                 await self._handle_inline_modal(
                     sel_interaction, child, node, guild,
-                    summary_map, on_select, on_cancel,
+                    rebuild=_build_current_view,
                     refresh_parent=refresh_parent, session=session,
                 )
             else:
@@ -793,6 +999,7 @@ class AdminCog(commands.Cog):
 
         async def on_cancel(cancel_interaction: discord.Interaction):
             if parent_node:
+                await self._ack_navigation(cancel_interaction, parent_node)
                 await self._navigate_to(
                     cancel_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -813,12 +1020,17 @@ class AdminCog(commands.Cog):
                     "Please wait a moment before toggling again.", ephemeral=True,
                 )
                 return
+            # Answer first: the write and the bot's toggle callback may be slow.
+            await self._ack(toggle_interaction, f"{node.key} toggle")
             current = await node.toggle_get(guild.id)
+            refusal = await self._toggle_refusal(node, guild.id, not current)
+            if refusal is not None:
+                await toggle_interaction.followup.send(view=refusal, ephemeral=True)
+                return
             success = await node.toggle_set(guild.id, not current)
             if success:
                 self._invalidate_guild_caches(guild.id)
-                if node.on_toggle_callback:
-                    await node.on_toggle_callback(guild, not current)
+                callback_failed = await self._run_toggle_callback(node, guild, not current)
                 action = "disabled" if current else "enabled"
                 logger.info(f"Admin {toggle_interaction.user} {action} {node.key} in guild {guild.id}")
                 await self._audit(
@@ -826,18 +1038,27 @@ class AdminCog(commands.Cog):
                     old_value=bool(current), new_value=not current,
                     action="toggle", parent_node=parent_node,
                 )
-                refreshed = await _build_current_view()
-                await toggle_interaction.response.edit_message(view=self._rebind_session_view(session, refreshed))
+                await _redraw_menu(toggle_interaction)
+                if callback_failed:
+                    await self._send_toggle_callback_failure(toggle_interaction, node, not current)
                 if refresh_parent:
                     await refresh_parent()
             else:
-                await toggle_interaction.response.send_message(
+                await toggle_interaction.followup.send(
                     view=build_notice_layout(
                         "Failed to update",
                         f"Could not update **{node.label}**.",
                     ),
                     ephemeral=True,
                 )
+
+        # An inline_pickers menu whose only child is a picker opens with it shown.
+        # If its picker cannot be drawn the plain page below is drawn instead.
+        single = self._single_inline_picker(node)
+        if single is not None and await inline_page.try_open(
+            interaction, single[0], single[1], edit=edit,
+        ):
+            return
 
         layout = build_menu_view(
             node, summary_map, on_select, on_cancel, locked_keys,
@@ -854,10 +1075,51 @@ class AdminCog(commands.Cog):
             session.register_view(layout)
         await self._send_or_edit(interaction, layout, edit)
 
+    # -- Inline pickers (PanelNode.inline_pickers menus) -------------------------
+    # Both menu renderers (_show_category_on_msg2 and _show_menu) draw a picked
+    # picker child on their own page through _show_select(inline_host=...). These
+    # two helpers decide when a picker may be drawn open WITHOUT a fresh pick:
+    # a single-picker menu opening, and an open picker kept across a redraw.
+
+    @staticmethod
+    def _single_inline_picker(menu: PanelNode) -> tuple[str, PanelNode] | None:
+        """``(key, child)`` when ``menu`` opts into inline pickers and its only
+        child is a picker, so the page opens with that picker shown; else None."""
+        if not menu.inline_pickers or len(menu.children) != 1:
+            return None
+        key, child = next(iter(menu.children.items()))
+        if child.kind not in PICKER_KINDS:
+            return None
+        return key, child
+
+    async def _inline_picker_allowed(
+        self,
+        menu: PanelNode,
+        child_key: str,
+        child: PanelNode,
+        interaction: discord.Interaction,
+        guild: discord.Guild,
+    ) -> bool:
+        """Whether ``child`` may be drawn open on ``menu`` without a fresh pick.
+
+        The same gates a pick passes: the menu opts in, the child is a picker,
+        it is not locked, and its pre_check (if any) allows it. A child that
+        fails any of them is simply drawn closed - no notice, since the admin
+        did not ask for it this time.
+        """
+        if not menu.inline_pickers or child.kind not in PICKER_KINDS:
+            return False
+        if child_key in await self._compute_locked_keys(menu, guild.id):
+            return False
+        if child.pre_check is not None and await child.pre_check(interaction, guild.id) is not None:
+            return False
+        return True
+
     # -- Select nodes (on message 2) -------------------------------------------
 
     async def _show_select(
         self, interaction, node, guild, parent_node, grandparent_node, edit, back_label, refresh_parent, session=None,
+        *, inline_host: Callable[..., Awaitable[discord.ui.LayoutView]] | None = None,
     ):
         """Render a select PanelNode on message 2.
 
@@ -866,9 +1128,46 @@ class AdminCog(commands.Cog):
         (`premium_values`, `premium_max_values`) and runs the per-node
         Discord permission checks declared on `node.required_channel_perms`
         and `node.requires_role_manage` before persisting.
+
+        ``inline_host`` (an ``inline_pickers`` menu passes it, see
+        ``_InlinePickerPage.host``) is an async
+        ``(node_key, picker_items, owner, opening) -> LayoutView`` that draws the
+        host menu page with this picker open below its category dropdown.
+        ``owner`` identifies this draw and rebuilds its items from stored values;
+        ``opening`` is True only on the first draw. With it, every draw and
+        redraw (first draw, save, refusal, clear, create) is that page instead
+        of the separate picker screen; the save, clear and create paths
+        themselves are the same code in both modes.
         """
         current_values = list(await node.get_values(guild.id)) if node.get_values else []
         premium = await self._is_premium(guild.id)
+
+        def _block(values: list, select_nonce: Optional[str] = None) -> list:
+            return build_select_block(
+                node, values, guild, on_save, on_clear=on_clear_fn,
+                is_premium=premium, on_create=on_create_fn, create_label=_create_label,
+                select_nonce=select_nonce,
+            )
+
+        async def _stored_block() -> list:
+            """This picker's items from stored values (the inline host redraws
+            it this way while it is the open one)."""
+            return _block(list(await node.get_values(guild.id)) if node.get_values else [])
+
+        async def _render(
+            values: list, select_nonce: Optional[str] = None, *, opening: bool = False,
+        ) -> discord.ui.LayoutView:
+            """The editor drawn with ``values``: the separate picker screen, or in
+            inline mode the host menu page with this picker open. The host
+            re-gathers its summaries, locks and toggle on every call, so the
+            summary line follows a save."""
+            if inline_host is None:
+                return build_select_view(
+                    node, values, guild, on_save, on_back, on_clear_fn, back_label,
+                    is_premium=premium, on_create=on_create_fn, create_label=_create_label,
+                    select_nonce=select_nonce,
+                )
+            return await inline_host(node.key, _block(values, select_nonce), _stored_block, opening)
 
         async def on_save(save_interaction: discord.Interaction, values: list):
             if not self._check_cooldown(save_interaction.user.id, node.key, guild.id):
@@ -895,11 +1194,7 @@ class AdminCog(commands.Cog):
                     # Same values as before the pick, so the select must carry a new
                     # custom id or the client keeps the rejected choice highlighted
                     # (seen live 2026-08-22: the card re-rendered, the pick did not).
-                    redraw = build_select_view(
-                        node, stored, guild, on_save, on_back, on_clear_fn, back_label,
-                        is_premium=premium, on_create=on_create_fn, create_label=_create_label,
-                        select_nonce=uuid.uuid4().hex[:8],
-                    )
+                    redraw = await _render(stored, select_nonce=uuid.uuid4().hex[:8])
                     await save_interaction.edit_original_response(
                         view=self._rebind_session_view(session, redraw)
                     )
@@ -969,15 +1264,24 @@ class AdminCog(commands.Cog):
                     old_value=old_vals, new_value=list(values),
                     action="set", parent_node=parent_node,
                 )
-                new_layout = build_select_view(
-                    node, values, guild, on_save, on_back, on_clear_fn, back_label,
-                    is_premium=premium, on_create=on_create_fn, create_label=_create_label,
-                )
+                inline = inline_host is not None
+                if inline and node.post_save_hook:
+                    # The inline host page also shows the menu's other settings
+                    # and its toggle, which a post-save hook may change (a game
+                    # switching itself on, a lobby cleared by a new category), so
+                    # the page is drawn after the hook. The separate screen shows
+                    # only this setting and keeps its original order. The save is
+                    # already done, so a failing hook never stops the redraw.
+                    try:
+                        await node.post_save_hook(save_interaction, guild.id, values)
+                    except Exception:
+                        logger.exception("post_save_hook failed for node=%s", node.key)
+                new_layout = await _render(values)
                 try:
                     await save_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh select view: %s", http_exc)
-                if node.post_save_hook:
+                if node.post_save_hook and not inline:
                     await node.post_save_hook(save_interaction, guild.id, values)
                 if refresh_parent:
                     await refresh_parent()
@@ -989,6 +1293,7 @@ class AdminCog(commands.Cog):
         async def on_back(back_interaction: discord.Interaction):
             if parent_node:
                 # Navigate back to parent on message 2 (edit in-place)
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -1022,10 +1327,7 @@ class AdminCog(commands.Cog):
                         old_value=old_vals, new_value=[],
                         action="clear", parent_node=parent_node,
                     )
-                    new_layout = build_select_view(
-                        node, [], guild, on_save, on_back, on_clear_fn, back_label,
-                        is_premium=premium, on_create=on_create_fn, create_label=_create_label,
-                    )
+                    new_layout = await _render([])
                     await clear_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
                     if refresh_parent:
                         await refresh_parent()
@@ -1230,19 +1532,25 @@ class AdminCog(commands.Cog):
                     old_value=old_vals, new_value=new_vals,
                     action="create", parent_node=parent_node,
                 )
+                inline = inline_host is not None
+                run_hook = node.post_save_hook is not None and node.create_entity is None
+                if inline and run_hook:
+                    # Drawn after the hook in inline mode, as on a pick (see on_save),
+                    # and drawn even if the hook fails.
+                    try:
+                        await node.post_save_hook(mi, guild.id, new_vals)
+                    except Exception:
+                        logger.exception("post_save_hook failed for node=%s", node.key)
                 try:
                     fresh = list(await node.get_values(guild.id)) if node.get_values else []
-                    new_layout = build_select_view(
-                        node, fresh, guild, on_save, on_back, on_clear_fn, back_label,
-                        is_premium=premium, on_create=on_create_fn, create_label=_create_label,
-                    )
+                    new_layout = await _render(fresh)
                     if _view_bi[0] is not None:
                         await _view_bi[0].edit_original_response(
                             view=self._rebind_session_view(session, new_layout)
                         )
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh select view after create: %s", http_exc)
-                if node.post_save_hook and node.create_entity is None:
+                if run_hook and not inline:
                     await node.post_save_hook(mi, guild.id, new_vals)
                 if refresh_parent:
                     await refresh_parent()
@@ -1309,10 +1617,7 @@ class AdminCog(commands.Cog):
 
             on_create_fn = on_create
 
-        layout = build_select_view(
-            node, current_values, guild, on_save, on_back, on_clear_fn, back_label,
-            is_premium=premium, on_create=on_create_fn, create_label=_create_label,
-        )
+        layout = await _render(current_values, opening=True)
         if session:
             session.register_view(layout)
         await self._send_or_edit(interaction, layout, edit)
@@ -1413,6 +1718,7 @@ class AdminCog(commands.Cog):
 
         async def on_back(back_interaction):
             if parent_node:
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -1510,6 +1816,7 @@ class AdminCog(commands.Cog):
 
         async def on_back(back_interaction):
             if parent_node:
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -1630,6 +1937,7 @@ class AdminCog(commands.Cog):
 
         async def on_back(back_interaction):
             if parent_node:
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -2175,6 +2483,7 @@ class AdminCog(commands.Cog):
 
         async def on_back(back_interaction: discord.Interaction):
             if parent_node:
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -2272,6 +2581,7 @@ class AdminCog(commands.Cog):
 
         async def on_list_back(back_interaction: discord.Interaction):
             if parent_node:
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node,
@@ -2418,6 +2728,7 @@ class AdminCog(commands.Cog):
 
         async def on_region_back(back_interaction: discord.Interaction):
             if parent_node:
+                await self._ack_navigation(back_interaction, parent_node)
                 await self._navigate_to(
                     back_interaction, parent_node, guild,
                     parent_node=grandparent_node, edit=True,
@@ -2504,10 +2815,19 @@ class AdminCog(commands.Cog):
     # -- Inline modal (child of menu) ------------------------------------------
 
     async def _handle_inline_modal(
-        self, sel_interaction, child, parent_menu, guild, summary_map, on_select, on_cancel,
-        *, refresh_parent: Callable[[], Awaitable[None]] | None = None, session=None,
+        self, sel_interaction, child, parent_menu, guild,
+        *,
+        rebuild: Callable[[], Awaitable[discord.ui.LayoutView]],
+        refresh_parent: Callable[[], Awaitable[None]] | None = None,
+        session=None,
     ):
-        """Handle a modal_input child selected from a menu dropdown."""
+        """Handle a modal_input child selected from a menu dropdown.
+
+        ``rebuild`` is the calling menu's own page builder (the one its toggle
+        redraw uses), so the page drawn after a save or clear is the same page
+        the menu draws itself: toggle and status, breadcrumb, Back/Done label and
+        live description included.
+        """
         current_str = ""
         if child.get_values:
             try:
@@ -2580,10 +2900,8 @@ class AdminCog(commands.Cog):
             if success:
                 self._invalidate_guild_caches(guild.id)
                 logger.info(f"Admin {sel_interaction.user} updated {child.key} in guild {guild.id}")
-                # Refresh parent menu view
-                new_summary = await self._gather_summaries(parent_menu, guild.id)
-                locked = await self._compute_locked_keys(parent_menu, guild.id)
-                new_layout = build_menu_view(parent_menu, new_summary, on_select, on_cancel, locked, guild_id=guild.id, guild=guild, is_premium=await self._is_premium(guild.id))
+                # Refresh parent menu view (the menu's own builder)
+                new_layout = await rebuild()
                 try:
                     await sel_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
                 except discord.HTTPException as http_exc:
@@ -2871,6 +3189,102 @@ class AdminCog(commands.Cog):
             session.touch()
         return view
 
+    # Discord drops a press it has not seen answered within 3 seconds ("This
+    # interaction failed", error 10062 on the late answer). An answer later than
+    # this is logged at WARNING so a report can be checked against numbers.
+    SLOW_ANSWER_SECONDS = 2.0
+
+    @staticmethod
+    def _log_answer_time(interaction: discord.Interaction, where: str) -> None:
+        """Log how long the press waited for its answer, measured as it is sent.
+
+        WARNING above ``SLOW_ANSWER_SECONDS``, DEBUG otherwise. ``where`` names the
+        node key or screen. Never raises: it runs on the answer path."""
+        try:
+            created = getattr(interaction, "created_at", None)
+            if created is None:
+                return
+            waited = float((discord.utils.utcnow() - created).total_seconds())
+            guild_id = getattr(interaction, "guild_id", None)
+            if waited > AdminCog.SLOW_ANSWER_SECONDS:
+                logger.warning(
+                    "Admin panel answered %s in guild %s after %.2fs", where, guild_id, waited,
+                )
+            else:
+                logger.debug(
+                    "Admin panel answered %s in guild %s after %.2fs", where, guild_id, waited,
+                )
+        except Exception:
+            return
+
+    async def _ack(self, interaction: discord.Interaction, where: str) -> None:
+        """Acknowledge a press whose answer is a redraw of the message it sits on.
+
+        A component interaction's ``defer()`` is a deferred message update: no
+        loading state, nothing posted. The redraw then goes through
+        ``edit_original_response`` and notices through ``followup``. A no-op on an
+        interaction that is already answered."""
+        if interaction.response.is_done():
+            return
+        self._log_answer_time(interaction, where)
+        await interaction.response.defer()
+
+    async def _ack_navigation(self, interaction: discord.Interaction, target: PanelNode) -> None:
+        """``_ack`` before ``_navigate_to(target, edit=True)``, unless ``target``'s
+        kind answers the press itself (``_ANSWERS_ITSELF_KINDS``)."""
+        if target.kind not in _ANSWERS_ITSELF_KINDS:
+            await self._ack(interaction, target.key)
+
+    async def _toggle_refusal(
+        self, node: PanelNode, guild_id: int, new_state: bool,
+    ) -> discord.ui.LayoutView | None:
+        """The notice refusing a toggle press, or None to let it through.
+
+        Asks the node's optional ``toggle_guard`` (async (guild_id, new_state) ->
+        reason or None). A reason is shown as is and nothing is written. A guard
+        that fails refuses with the engine's failure notice, since the switch
+        could not be checked."""
+        if node.toggle_guard is None:
+            return None
+        try:
+            reason = await node.toggle_guard(guild_id, new_state)
+        except Exception:
+            logger.exception("toggle_guard failed for %s", node.key)
+            return build_failure_notice_layout(
+                "Failed to update", f"Could not update **{node.label}**.",
+            )
+        if not reason:
+            return None
+        return build_notice_layout("Cannot Enable" if new_state else "Cannot Disable", reason)
+
+    @staticmethod
+    async def _run_toggle_callback(node: PanelNode, guild: discord.Guild, enabled: bool) -> bool:
+        """Run the node's ``on_toggle_callback`` after a saved toggle. True when it
+        raised: the switch is already saved, so the page is still redrawn and the
+        admin gets ``_send_toggle_callback_failure`` instead of no answer."""
+        if not node.on_toggle_callback:
+            return False
+        try:
+            await node.on_toggle_callback(guild, enabled)
+        except Exception:
+            logger.exception("on_toggle_callback failed for %s", node.key)
+            return True
+        return False
+
+    @staticmethod
+    async def _send_toggle_callback_failure(
+        interaction: discord.Interaction, node: PanelNode, enabled: bool,
+    ) -> None:
+        """The notice for a toggle whose switch saved but whose callback failed."""
+        await interaction.followup.send(
+            view=build_failure_notice_layout(
+                "Something went wrong",
+                f"**{node.label}** is now {'on' if enabled else 'off'}, but part of the "
+                "change did not finish.",
+            ),
+            ephemeral=True,
+        )
+
     def _check_cooldown(self, user_id: int, node_key: str, guild_id: int = None) -> bool:
         """Check and set autosave cooldown. Returns True if allowed.
 
@@ -2895,6 +3309,8 @@ class AdminCog(commands.Cog):
         edit: bool,
     ) -> None:
         """Send a new followup message (message 2) or edit the current one."""
+        if not interaction.response.is_done():
+            self._log_answer_time(interaction, "message 2 draw")
         try:
             if interaction.response.is_done():
                 if edit:

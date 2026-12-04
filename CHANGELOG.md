@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased] - 2026-12-04 (admin panel choices on the same page)
+
+### Changed
+- **Setting choices open on the same page in `/admin panel`.** Inside the Core section, when an
+  admin picks the Manager Role or the Log Channel, its role or channel choices now appear right
+  under the settings list on that page, instead of on a separate screen with a Back button.
+  Picking the other setting swaps in its choices, and the list shows the new value as soon as it
+  is saved. In Feature Toggles, the Inbound Forward Allowlist still opens a box to type in, and
+  Message Forwarding and Daily Limit Notice still open their own page with the on/off button.
+- **Shorter notes on those choices.** The note under the Manager Role and Log Channel choices is
+  now one short line that says only what the name does not, such as who can change the Manager
+  Role and what the bot posts in the Log Channel.
+
+### Fixed
+- **The admin panel responds to a click straight away.** Moving between pages, going back, or
+  switching a feature on or off in `/admin panel` is now answered the moment you click, and the
+  page updates right after. Opening a section from the top of the panel no longer waits for the
+  bot to tidy up the panel's other messages first. This stops the occasional "This interaction
+  failed" message when the bot was slow to finish.
+
 ## [Unreleased] - 2026-12-04 (wiki links)
 
 ### Added
