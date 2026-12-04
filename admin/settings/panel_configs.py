@@ -219,7 +219,9 @@ CORE_NODE = PanelNode(
             get_values=_get_log_channel,
             set_values=_set_log_channel,
             clear_values=_clear_log_channel,
-            channel_types=[discord.ChannelType.text],
+            # Only the bot posts here, so an announcement channel is offered too
+            # (dashboard/routers/settings.py LOG_CHANNEL_TYPES is the same list).
+            channel_types=[discord.ChannelType.text, discord.ChannelType.news],
             min_values=0,
             max_values=1,
             # The bot posts here UNPROMPTED (rule auto-deactivation notices in

@@ -135,7 +135,7 @@ the fleet is vendored; relay matches it.
   CHANGED rule source, same-server rule destination or log channel must be in this server's
   channel list (`discord_cache.guild_channels_raw`), failing CLOSED when the list cannot be read;
   it must also be a kind the panel offers (rules: text + announcement, `_TEXTLIKE_TYPES`; log
-  channel: text). Changed roles (manager role, author-filter roles) must be in this server, but
+  channel: text + announcement too since 2026-12-04, because only the bot posts there). Changed roles (manager role, author-filter roles) must be in this server, but
   that lookup fails OPEN. A cross-server destination is by design and is authorized by the
   destination server's `inbound_allowed_guilds` (dashboard at save time, `forward.py` on every
   message against the channel's real server); the bot's global `bot.get_channel` for rule

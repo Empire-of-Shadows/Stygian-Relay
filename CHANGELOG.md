@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-04 (announcement channels)
+
+### Changed
+- **The log channel can be an Announcement channel.** Admins can now pick a server's
+  Announcement channel as the Log Channel, in `/admin panel` and on the dashboard. Before, that
+  picker listed text channels only.
+
 ## [Unreleased] - 2026-11-28 (admin panel pickers)
 
 ### Fixed

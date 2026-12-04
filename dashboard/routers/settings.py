@@ -22,8 +22,9 @@ FEATURE_KEYS = ("forwarding_enabled", "notify_on_error")
 #: to switch off, premium changes). Same set the Discord panel refuses a channel without.
 LOG_CHANNEL_PERMS = ["view_channel", "send_messages", "embed_links"]
 
-#: The channel kinds the Discord panel's Log Channel picker offers: text channels only.
-LOG_CHANNEL_TYPES = (0,)
+#: The channel kinds the Discord panel's Log Channel picker offers: text (0) and
+#: announcement (5) channels. Only the bot posts there, so either works.
+LOG_CHANNEL_TYPES = (0, 5)
 
 #: The panel shows the inbound allowlist in a text box that holds at most this many
 #: characters (its ``modal_max_length``), pre-filled with the saved ids joined by ", ".
@@ -225,8 +226,8 @@ async def update_config(
         if picked.get("type") not in LOG_CHANNEL_TYPES:
             raise HTTPException(
                 status_code=422,
-                detail="The log channel must be a text channel, the same kind the Discord "
-                       "admin panel offers.",
+                detail="The log channel must be a text or announcement channel, the same "
+                       "kinds the Discord admin panel offers.",
             )
 
         # The Discord panel refuses a log channel the bot cannot post embeds in; so does

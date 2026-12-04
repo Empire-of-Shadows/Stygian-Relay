@@ -526,9 +526,9 @@ export function ConfigPage() {
                     label="Log channel"
                     value={draft.master_log_channel_id}
                     channels={channelOptions}
-                    filterType={0}
+                    channelTypes={[0, 5]}
                     onChange={(v) => update({ master_log_channel_id: v })}
-                    description="Text channels only, matching what the Discord admin panel offers."
+                    description="Text and announcement channels, matching what the Discord admin panel offers."
                   />
                 </FRow>
               </Fieldset>
