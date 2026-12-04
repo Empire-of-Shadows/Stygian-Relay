@@ -3,6 +3,8 @@
 ## [Unreleased] - 2026-12-04 (wiki links)
 
 ### Added
+- **`/help` has a Wiki button.** It opens Stygian Relay's pages on the wiki, next to the
+  Dashboard and Support Server buttons.
 - **The dashboard now links to Stygian Relay's guide on the wiki.** The sign-in page and the
   footer of every dashboard page have a link to the wiki pages that explain what the bot does
   and how to set it up.

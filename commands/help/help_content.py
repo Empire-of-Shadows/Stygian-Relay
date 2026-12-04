@@ -24,6 +24,11 @@ PRIVACY_URL = "https://relay.eosofficial.club/privacy"
 # The admin engine reads it through admin/settings/bindings.py (SUPPORT_INVITE_URL).
 SUPPORT_INVITE_URL = "https://discord.gg/jxDQrYqcVv"
 
+# This bot's section of the public wiki: what it does and how to set it up. /help
+# links to it; the dashboard keeps a copy in dashboard/frontend/src/links.ts
+# (pinned by test_help_support_button.py).
+WIKI_URL = "https://wiki.eosofficial.club/bots/stygian-relay"
+
 # The line every UNEXPECTED failure ends with (a crash or exception path, never an
 # expected refusal). Same wording as the admin engine's SUPPORT_LINE_TEMPLATE in
 # admin/views/base.py; the <url> form stops Discord unfurling an invite card.
