@@ -103,3 +103,20 @@ def invalidate(user_id) -> None:
         preference_cache().invalidate(str(user_id))
     except Exception:
         return
+
+
+def _on_preferences_changed(key: str, change: dict) -> None:
+    """Change listener: a member saved their choices on the dashboard (another process).
+
+    The change event carries no reliable member id (the document key is the Mongo _id), so
+    the whole cache is emptied; it holds at most one small entry per recently seen author
+    and refills on demand. Only a cache that was ever built is touched.
+    """
+    if _cache is not None:
+        _cache.invalidate_all()
+
+
+# Registered at import, which is safe before db_manager.initialize(). It only ever fires
+# while USER_PREFERENCES is watched (bindings.WATCHED_COLLECTIONS) and a change stream is
+# live; otherwise the 60 s TTL above stays the freshness bound.
+db_manager.add_change_listener(USER_PREFERENCES, _on_preferences_changed)

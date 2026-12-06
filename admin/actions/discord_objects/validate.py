@@ -46,5 +46,6 @@ def validate_role_assignment(guild: discord.Guild, role_id: int, *, require_mana
     if not guild.me.guild_permissions.manage_roles:
         return False, "The bot is missing the **Manage Roles** permission."
     if role >= guild.me.top_role:
-        return False, f"The bot's highest role must be **above** **@{role.name}** in the role hierarchy."
+        return False, (f"The bot's highest role must be **above** "
+                       f"**@{discord.utils.escape_markdown(role.name)}** in the role hierarchy.")
     return True, None

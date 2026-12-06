@@ -59,6 +59,38 @@ DEFAULT_BOT_SETTINGS = {
     "branding_cooldown_minutes": 10
 }
 
+# When a server's premium ends, every premium feature keeps working for this many days
+# (owner ruling 2026-12-04, kept 2026-12-05). After that the premium part simply stops
+# running: nothing stored is switched off or rewritten, and it all works again the moment
+# premium returns. The dashboard keeps its own copy (dashboard/services/premium.py
+# PREMIUM_LAPSE_GRACE_DAYS), which must match.
+PREMIUM_LAPSE_GRACE_DAYS = 3
+# The grace is counted from when premium actually ended (the entitlement's own end, or when
+# it was removed), so it cannot restart; see guild_manager.premium_reading_from.
+PREMIUM_LAPSE_GRACE_SECONDS = PREMIUM_LAPSE_GRACE_DAYS * 24 * 3600
+
+# After a premium or plan-limit read fails, the last known value (or, with none, the
+# fail-open "unknown" reading) is reused for this long before the database is tried again,
+# so an outage costs one slow read per guild per interval, not one per message.
+PREMIUM_READ_RETRY_SECONDS = 45
+
+# The "Premium has ended" log-channel notice: a send that fails for a passing reason (a
+# Discord 5xx, a timeout, a rate limit) is tried again on this many sweeps at most (one
+# sweep every 30 minutes), then given up. A missing channel or one the bot may not post in
+# is never retried. The change-history entry is written either way.
+PREMIUM_LAPSE_NOTICE_ATTEMPTS = 6
+
+# A process that claimed the writing of a lapse's change-history entry and then died holds
+# the claim this long before another sweep may take it over.
+PREMIUM_LAPSE_HISTORY_CLAIM_SECONDS = 600
+
+# The premium-lapse sweep only looks at servers whose premium_state changed (or whose
+# grant ran out) since its previous run, read from the mark it keeps in bot_settings
+# (_id PREMIUM_SWEEP_MARK_ID). Each run looks back this much further than where the
+# previous one started, so a write in flight or a clock a little behind is never missed.
+PREMIUM_SWEEP_MARK_ID = "premium_lapse_sweep"
+PREMIUM_SWEEP_OVERLAP_SECONDS = 300
+
 # Default guild settings template
 # This template is used to create the settings for a new guild.
 DEFAULT_GUILD_SETTINGS_TEMPLATE = {

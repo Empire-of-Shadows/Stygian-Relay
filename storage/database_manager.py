@@ -32,6 +32,7 @@ import os
 import json
 import time
 import asyncio
+import inspect
 from pathlib import Path
 from typing import Dict, List, Any, Callable, Optional
 from datetime import datetime, timedelta, timezone
@@ -50,7 +51,32 @@ from .cache.coherency import ChangeStreamWatcher
 from .buffer.batch_writer import BatchWriter
 from .logging_compat import get_logger
 
-load_dotenv()
+
+
+def _bot_env_files(root: Path) -> List[Path]:
+    """The env files of the bot at ``root`` that exist, in load order (the first file
+    to set a variable wins): ``docker/.env.local``, then ``docker/.env``, or
+    ``root/.env`` when there is no ``docker/.env``. The same rule as the runtime
+    engine's ``utils/env.py`` ``project_env_files`` (the storage engine cannot import
+    it: the engines are vendored independently). Never a file above ``root``."""
+    docker = root / "docker"
+    deploy = docker / ".env"
+    files = [docker / ".env.local", deploy if deploy.is_file() else root / ".env"]
+    return [path for path in files if path.is_file()]
+
+
+def _load_bot_env() -> None:
+    """Load the bot's own env files for anything that imports the engine before its
+    entry point has (a script, a test). This file is vendored as
+    ``<bot>/storage/database_manager.py``, so the bot root is two levels up. A bare
+    ``load_dotenv()`` would walk up past the bot and load a parent folder's ``.env``
+    (a different project's) on a development checkout. Variables already set always
+    win, so in production (no env file, compose injects the values) nothing changes."""
+    for path in _bot_env_files(Path(__file__).resolve().parents[1]):
+        load_dotenv(path, override=False)
+
+
+_load_bot_env()
 logger = get_logger("DatabaseManager")
 
 # Background database health probe (see ``DatabaseManagerBase.is_healthy``). The bot's /health
@@ -98,10 +124,18 @@ class DatabaseManagerBase:
                 logger.info(f"{conn_name.capitalize()} connection pool configured")
 
         # One cache shared by every CollectionManager so the change-stream watcher can
-        # invalidate across collections through a single backend.
-        self._cache: CacheBackend = cache or LocalCache(**(cache_defaults or {}))
+        # invalidate across collections through a single backend. The backend the bot built
+        # (``bindings.build_cache()``) is used as given, even when empty: ``is not None``,
+        # never ``or``, because an empty LocalCache is falsy (it defines ``__len__``). Its
+        # ``max_size`` is therefore the budget for ALL of the bot's collections together.
+        self._cache: CacheBackend = (
+            cache if cache is not None else LocalCache(**(cache_defaults or {}))
+        )
         self._watched_keys: List[str] = list(watched_collections or [])
         self._watcher: Optional[ChangeStreamWatcher] = None
+        # registry key -> callbacks run after a watched collection's cache namespace was
+        # dropped (see ``add_change_listener``).
+        self._change_listeners: Dict[str, List[Callable[[str, dict], Any]]] = {}
         self._batch_writer: Optional[BatchWriter] = None
 
         self.databases: Dict[str, AsyncDatabase] = {}
@@ -378,21 +412,82 @@ class DatabaseManagerBase:
     async def _start_coherency(self):
         """Attach change-stream coherency to the configured watched collections.
 
+        ``watched_collections`` (the bot's ``bindings.WATCHED_COLLECTIONS``) holds REGISTRY
+        KEYS, the keys of the bot's ``COLLECTIONS`` dict (e.g. ``"board_content"``), never
+        bare MongoDB collection names. The watcher is keyed by that registry key end to end
+        (stream, task name, cache namespace, ``on_change`` name), because a collection name
+        alone is not unique: two databases can each hold a ``Content`` or ``Settings``.
+
         Degrades to TTL-only automatically when change streams are unavailable
-        (e.g. standalone mongod). Never fatal."""
+        (e.g. standalone mongod): the watcher retries in the background and the bot runs
+        on cache TTLs meanwhile. Never fatal: even a failure building the watcher is
+        logged and the database manager starts without one."""
         if not self._watched_keys:
             return
-        watch_map: Dict[str, AsyncCollection] = {}
-        for key in self._watched_keys:
-            mgr = self.collections.get(key)
-            if mgr is None:
-                logger.warning(f"watched_collections references unknown collection key {key!r}; skipping.")
-                continue
-            watch_map[mgr.name] = mgr.collection
-        if not watch_map:
-            return
-        self._watcher = ChangeStreamWatcher(lambda n: watch_map[n], self._cache, list(watch_map))
-        await self._watcher.start()
+        try:
+            watch_map: Dict[str, AsyncCollection] = {}
+            namespaces: Dict[str, str] = {}
+            ignore_fields: Dict[str, tuple] = {}
+            full_documents: Dict[str, Optional[str]] = {}
+            for key in self._watched_keys:
+                mgr = self.collections.get(key)
+                if mgr is None:
+                    logger.warning(f"watched_collections references unknown collection key {key!r}; skipping.")
+                    continue
+                watch_map[key] = mgr.collection
+                namespaces[key] = mgr.cache_namespace
+                ignored = tuple(mgr.config.watch_ignore_fields or ())
+                if ignored:
+                    ignore_fields[key] = ignored
+                full_documents[key] = "updateLookup" if mgr.config.watch_full_document else None
+            if not watch_map:
+                return
+            self._watcher = ChangeStreamWatcher(
+                lambda n: watch_map[n], self._cache, list(watch_map),
+                namespaces=namespaces, ignore_fields=ignore_fields,
+                full_documents=full_documents,
+                on_change=self._dispatch_change,
+            )
+            await self._watcher.start()
+        except Exception as e:
+            logger.warning(
+                f"Change-stream coherency could not start ({type(e).__name__}: {e}); "
+                f"cached data refreshes on its TTL only."
+            )
+            self._watcher = None
+
+    def add_change_listener(self, key: str, callback: Callable[[str, dict], Any]) -> None:
+        """Run ``callback(key, change)`` whenever the watched collection ``key`` changes.
+
+        For caches the engine cannot see: a bot-side copy of the same documents (a typed
+        config object, a member-preference cache, a setup gate) that would otherwise keep
+        serving the old value after the engine cache was dropped. Called after the
+        collection's cache namespace has been invalidated, for every change event and for
+        a ``{"operationType": "resync"}`` after a stream came back from an outage (drop
+        everything held from that collection). The callback may be sync or async; an
+        exception is logged and swallowed, never reaching the watcher. An update event
+        carries ``fullDocument`` only when the collection's config sets
+        ``watch_full_document``; an update touching only its ``watch_ignore_fields`` never
+        arrives.
+
+        ``key`` is a registry key; an unknown key raises ``KeyError`` (a typo would
+        otherwise never fire). A key that is not in ``WATCHED_COLLECTIONS``, or a bot
+        with no live change stream, simply never calls back: the cache TTLs stay the
+        freshness bound, as without a listener. Safe to call before ``initialize()``.
+        """
+        if key not in self._collection_configs:
+            raise KeyError(f"add_change_listener: unknown collection key {key!r}")
+        self._change_listeners.setdefault(key, []).append(callback)
+
+    async def _dispatch_change(self, key: str, change: dict) -> None:
+        """Hand one change of ``key`` to every listener registered for it."""
+        for callback in list(self._change_listeners.get(key, ())):
+            try:
+                result = callback(key, change)
+                if inspect.isawaitable(result):
+                    await result
+            except Exception as e:
+                logger.error(f"Change listener for {key!r} failed: {e}", exc_info=True)
 
     def _ensure_initialized(self):
         """Ensure the database manager is initialized."""
@@ -529,7 +624,7 @@ class DatabaseManagerBase:
             'timestamp': datetime.now(tz=timezone.utc).isoformat(),
             'connections': {},
             'collections': {},
-            'cache': self._cache.get_stats(),
+            'cache': await self._cache.aget_stats(),
         }
 
         try:
@@ -582,7 +677,7 @@ class DatabaseManagerBase:
                 await self._watcher.stop()
                 self._watcher = None
 
-            self._cache.clear()
+            await self._cache.aclear()
             self.collections.clear()
             self.databases.clear()
 

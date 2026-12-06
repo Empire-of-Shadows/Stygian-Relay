@@ -7,7 +7,7 @@ import { Alert } from "../_engine/components/Alert";
 import { KeyValue, Rule as Divider, Stat, Tile } from "../_engine/components/overview/Tile";
 import { formatCount, formatDate } from "../_engine/format";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
-import { planLabel, reasonLabel } from "../components/overview/format";
+import { activeRulesText, graceEndText, planLabel, reasonLabel } from "../components/overview/format";
 
 /*
  * The plan page.
@@ -52,9 +52,14 @@ export function PremiumPage() {
   const capHits =
     delivery?.reasons.find((r) => r.reason === "daily_limit_hit")?.count ?? null;
 
+  // In the grace period after premium ended the meter measures against what forwards now.
+  const ruleCap =
+    premium && premium.in_grace && premium.run_max_rules !== null
+      ? premium.run_max_rules
+      : premium?.max_rules ?? 0;
   const rulePct =
-    rules && premium && premium.max_rules > 0
-      ? Math.min(100, (rules.active / premium.max_rules) * 100)
+    rules && premium && ruleCap > 0
+      ? Math.min(100, (rules.active / ruleCap) * 100)
       : 0;
   const dailyPct =
     traffic && premium && premium.daily_limit > 0
@@ -104,8 +109,25 @@ export function PremiumPage() {
               label="Current plan for this server"
             />
             <Divider />
-            <KeyValue k="Rules allowed" v={String(premium.max_rules)} />
-            <KeyValue k="Messages per day" v={formatCount(premium.daily_limit)} />
+            {premium.in_grace && premium.run_max_rules !== null ? (
+              <>
+                {/* Premium ended: more forward than may be switched on, so say both. */}
+                <KeyValue
+                  k="Rules forwarding now"
+                  v={`up to ${premium.run_max_rules}, ${graceEndText(premium)}`}
+                />
+                <KeyValue k="Rules you can switch on" v={String(premium.max_rules)} />
+                <KeyValue
+                  k="Messages per day"
+                  v={`${formatCount(premium.daily_limit)}, ${graceEndText(premium)}`}
+                />
+              </>
+            ) : (
+              <>
+                <KeyValue k="Rules allowed" v={String(premium.max_rules)} />
+                <KeyValue k="Messages per day" v={formatCount(premium.daily_limit)} />
+              </>
+            )}
             <KeyValue
               k="Renews"
               v={
@@ -120,7 +142,11 @@ export function PremiumPage() {
             <p className="ov-muted">
               {premium.is_premium
                 ? "This server has Premium. Any change to it shows up here on its own, usually within a minute."
-                : "Premium is not on sale yet. When this server has it, it shows up here on its own - there is nothing to enter."}
+                : premium.in_grace
+                  ? `This server's premium has ended. Premium features keep working ${graceEndText(premium)}, then the free limits apply (${premium.plans.free.max_rules} active rules, ${formatCount(premium.plans.free.daily_limit)} messages a day). Nothing is deleted or changed, and renewing brings everything back at once.`
+                  : premium.premium_expired
+                    ? "This server's premium has expired, so the free limits apply. Rules switched on beyond the free limit stay on but do not forward until premium is renewed; the Forwarding rules page marks them."
+                    : "Premium is not on sale yet. When this server has it, it shows up here on its own - there is nothing to enter."}
             </p>
           </Tile>
 
@@ -133,8 +159,8 @@ export function PremiumPage() {
                       <Stat
                         small
                         value={rules.active}
-                        sub={`/${premium.max_rules}`}
-                        label="Active rules"
+                        sub={`/${premium.in_grace && premium.run_max_rules !== null ? premium.run_max_rules : premium.max_rules}`}
+                        label={premium.in_grace ? "Active rules (forwarding now)" : "Active rules"}
                       />
                     </div>
                     <div className="ov-meter" style={{ marginTop: 8 }}>
@@ -166,7 +192,9 @@ export function PremiumPage() {
                 )}
                 {rules && traffic && (
                   <p className="ov-muted">
-                    {rules.active >= premium.max_rules
+                    {premium.in_grace
+                      ? `${activeRulesText(rules.active, premium)}. New rules can be switched on up to the free limit of ${premium.max_rules}.`
+                      : rules.active >= premium.max_rules
                       ? "You are at your rule limit. Pause one you are not using, or upgrade, before adding another."
                       : `${premium.max_rules - rules.active} more rule${premium.max_rules - rules.active === 1 ? "" : "s"} available on this plan.`}
                   </p>

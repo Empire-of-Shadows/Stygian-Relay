@@ -6,6 +6,7 @@ import { formatError } from "../_engine/api/formatError";
 import { GuildWebScene } from "../_engine/components/GuildWebScene";
 import { KeyValue } from "../_engine/components/overview/Tile";
 import { formatCount, formatRelative } from "../_engine/format";
+import { activeRulesText } from "../components/overview/format";
 
 /**
  * The server picker, as the shared web-of-servers scene.
@@ -252,7 +253,7 @@ function ServerActionPanel({
             <>
               <KeyValue
                 k="Active rules"
-                v={rules ? `${rules.active} of ${rules.max_rules}` : "not loaded"}
+                v={rules ? activeRulesText(rules.active, rules) : "not loaded"}
               />
               <KeyValue
                 k="Forwarded, 30 days"

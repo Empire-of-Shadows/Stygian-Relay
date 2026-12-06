@@ -8,6 +8,7 @@ from discord.ext import commands
 from commands.help.help_content import DASHBOARD_URL
 from storage.bot_specific.relay import audit_log, guild_manager
 from storage.bot_specific.relay.forwarding.rule_schema import MAX_MESSAGE_LENGTH
+from storage.bot_specific.relay.guild.guild_manager import rules_within_cap
 from storage.bot_specific.relay.utils import normalize_channel_id
 from storage.settings.user_preferences import (
     FLAG_RELAY_MESSAGES,
@@ -68,6 +69,10 @@ _AUTO_DEACTIVATE_THRESHOLD = 20
 # or rotated rule_ids would otherwise accumulate for the process lifetime; when
 # over the cap we drop the oldest-inserted entries.
 _MAX_TRACKED_RULES = 5000
+# How long the forwarding rate and branding cooldown read from bot_settings are trusted
+# before the next message re-reads them. One read per minute per process, never per message,
+# and a change made in bot_settings takes effect within a minute without a restart.
+_RUNTIME_CONFIG_TTL_SECONDS = 60
 
 
 class DestinationForbidden(Exception):
@@ -117,9 +122,10 @@ class Forwarding(commands.Cog):
 
         # Per-guild token buckets for forward rate limiting.
         self._buckets: dict[int, _TokenBucket] = {}
-        self._bucket_rate: float = 10.0  # default; resolved on first use from bot_settings
-        self._bucket_resolved: bool = False
-        self._branding_cooldown_minutes: int = 10  # default; resolved from bot_settings
+        self._bucket_rate: float = 10.0  # default; refreshed from bot_settings
+        # Monotonic time after which the next message re-reads bot_settings. 0.0 = never read.
+        self._runtime_config_refresh_at: float = 0.0
+        self._branding_cooldown_minutes: int = 10  # default; refreshed from bot_settings
 
         # Per-guild semaphore so a noisy guild can't queue unbounded dispatch tasks.
         self._guild_sems: dict[int, asyncio.Semaphore] = {}
@@ -157,21 +163,37 @@ class Forwarding(commands.Cog):
                 d.pop(next(iter(d)), None)
 
     async def _ensure_runtime_config(self):
-        """Load rate / branding cooldown from bot_settings once per process."""
-        if self._bucket_resolved:
+        """Load rate / branding cooldown from bot_settings, re-reading at most once per
+        _RUNTIME_CONFIG_TTL_SECONDS so a change applies without a restart."""
+        now = time.monotonic()
+        if now < self._runtime_config_refresh_at:
             return
+        # Claimed before the await, so the messages that arrive while this read is in
+        # flight keep the current values instead of each starting a read of their own.
+        self._runtime_config_refresh_at = now + _RUNTIME_CONFIG_TTL_SECONDS
         try:
             bot_settings = await guild_manager.db.get_collection(
                 "discord_forwarding_bot", "bot_settings"
             ).find_one({"_id": "global_config"})
             if bot_settings:
-                self._bucket_rate = float(bot_settings.get("forward_rate_per_second", 10))
                 self._branding_cooldown_minutes = int(
                     bot_settings.get("branding_cooldown_minutes", 10)
                 )
+                self._set_bucket_rate(float(bot_settings.get("forward_rate_per_second", 10)))
         except Exception as e:
-            logger.warning(f"Failed to load runtime config, using defaults: {e}")
-        self._bucket_resolved = True
+            logger.warning(f"Failed to load runtime config, keeping current values: {e}")
+
+    def _set_bucket_rate(self, rate: float) -> None:
+        """Apply a new forwarding rate to future buckets and to every live one, so a guild
+        that already has a bucket does not keep the old rate until the bot restarts."""
+        if rate == self._bucket_rate:
+            return
+        self._bucket_rate = rate
+        capacity = max(rate, 1.0)
+        for bucket in self._buckets.values():
+            bucket.rate = rate
+            bucket.capacity = capacity
+            bucket.tokens = min(bucket.tokens, capacity)
 
     def _bucket_for(self, guild_id: int) -> _TokenBucket:
         b = self._buckets.get(guild_id)
@@ -245,7 +267,7 @@ class Forwarding(commands.Cog):
         await self._ensure_runtime_config()
         gid_str = str(message.guild.id)
 
-        # Single cached fetch - settings cache (5-min TTL) covers repeats.
+        # Single cached fetch - the settings cache (60 s TTL) covers repeats.
         guild_settings = await guild_manager.get_guild_settings(gid_str)
         # A missing switch reads as ON, the same as every screen that shows it (the panel,
         # the dashboard, the overview and the member page); new servers store it ON.
@@ -268,6 +290,24 @@ class Forwarding(commands.Cog):
                 f"rules={[(r.get('rule_id'), r.get('is_active'), r.get('source_channel_id')) for r in rules]}"
             )
             return
+
+        # Premium is checked here, at use time, and nothing stored is ever switched off for
+        # it. Only the active rules within the cap that applies right now forward: the
+        # premium cap while the server has premium or is in the grace period after it
+        # lapsed, else the free cap, counting the oldest rules first. The rest stay switched
+        # on, and forward again the moment premium returns or enough rules are switched off.
+        # The limits come from the cached premium reading and the settings document already
+        # read above, so this adds no database read per message.
+        guild_limits = await guild_manager.get_guild_limits(gid_str, settings=guild_settings)
+        running = {id(r) for r in rules_within_cap(rules, guild_limits["run_max_rules"])}
+        within_cap = [r for r in matching_rules if id(r) in running]
+        if not within_cap:
+            logger.debug(
+                f"[{gid_str}] {len(matching_rules)} matching rule(s) are beyond the active-rule "
+                f"cap of {guild_limits['run_max_rules']}; skip mid={message.id}"
+            )
+            return
+        matching_rules = within_cap
 
         logger.debug(
             f"[{gid_str}] {len(matching_rules)} rule(s) matched for ch={message.channel.id} mid={message.id}"
@@ -305,6 +345,14 @@ class Forwarding(commands.Cog):
                         f"source); link-bearing messages are not being forwarded"
                     )
                     return
+                # A message read back over REST carries no member data (Discord sends it
+                # only with the gateway's MESSAGE_CREATE), and relay caches no members, so
+                # its author is a bare User: no roles, no server nickname. Keep the member
+                # the gateway delivered, or role-based author filters see no roles at all.
+                if isinstance(message.author, discord.Member) and not isinstance(
+                    refreshed.author, discord.Member
+                ):
+                    refreshed.author = message.author
                 message = refreshed
                 if message.embeds:
                     break
@@ -324,42 +372,90 @@ class Forwarding(commands.Cog):
             logger.debug(f"Rate-limited forward for guild {gid_str}")
             return
 
-        guild_limits = await guild_manager.get_guild_limits(gid_str)
+        # Daily limit. One slot per copy is taken from today's allowance BEFORE anything is
+        # sent, in one conditional write that cannot push the count past the limit, so
+        # messages racing each other (up to _GUILD_CONCURRENCY per guild, plus other
+        # processes) can never forward more than the limit between them. When fewer slots
+        # are left than rules accept this message, the rules are served in the order they
+        # are stored on the server (the order they were created, oldest first) and the rest
+        # are skipped. Slots a copy did not use are handed back below. The limit is the one
+        # read above for the rule cap (premium's while premium or its grace period lasts).
         daily_limit = guild_limits.get("daily_limit", 100)
-        daily_count = await guild_manager.get_daily_message_count(gid_str)
-        if daily_count >= daily_limit:
-            self._bump_metric(message.guild.id, METRIC_DAILY_LIMIT_HIT)
-            await guild_manager.record_denial(gid_str, METRIC_DAILY_LIMIT_HIT)
-            if guild_settings.get("features", {}).get("notify_on_error", True):
-                last_warn = await guild_manager.get_runtime_state(gid_str, "daily_warn")
-                now = datetime.now(timezone.utc)
-                if not last_warn or (now - last_warn) >= timedelta(minutes=self.DAILY_WARN_COOLDOWN_MINUTES):
-                    try:
-                        await message.channel.send(
-                            f"Daily message forwarding limit of {daily_limit} reached.", delete_after=60
-                        )
-                    except discord.HTTPException:
-                        pass
-                    await guild_manager.touch_runtime_state(gid_str, "daily_warn")
+        slots = await guild_manager.reserve_daily_slots(gid_str, len(accepted_rules), daily_limit)
+        if slots.exhausted:
+            # Every reservation attempt lost a race to other messages: the limit was not
+            # shown to be reached, so no notice and no denial. This message is skipped (not
+            # retried): retrying would re-enter the same contention, and a later message
+            # gets a fresh reservation.
+            logger.warning(
+                f"Daily-limit reservation for guild {gid_str} lost every attempt to "
+                f"concurrent writers; message {message.id} skipped"
+            )
             return
 
         # Collect log entries and write them in a single insert_many at the
         # end so a source message that fans out to N rules costs one DB round
         # trip instead of N.
         log_batch: list[dict] = []
-        for rule in accepted_rules:
-            if await self.process_rule(rule, message, guild_settings):
-                log_batch.append({
-                    "guild_id": gid_str,
-                    "rule_id": rule.get("rule_id"),
-                    "source_channel_id": str(message.channel.id),
-                    "destination_channel_id": str(rule.get("destination_channel_id")),
-                    "original_message_id": str(message.id),
-                    "success": True,
-                })
+        try:
+            for rule in accepted_rules:
+                if len(log_batch) >= slots.granted:
+                    break
+                if await self.process_rule(rule, message, guild_settings):
+                    log_batch.append({
+                        "guild_id": gid_str,
+                        "rule_id": rule.get("rule_id"),
+                        "source_channel_id": str(message.channel.id),
+                        "destination_channel_id": str(rule.get("destination_channel_id")),
+                        "original_message_id": str(message.id),
+                        "success": True,
+                        # The UTC day whose allowance paid for this copy. A copy reserved
+                        # just before midnight and logged just after it is then not counted
+                        # again when the next day's counter is first seeded from the logs.
+                        "charged_day": slots.day,
+                    })
+        finally:
+            # A copy that was skipped, refused or never reached (an error, or the task
+            # being cancelled) gives its slot back, so only delivered copies stay counted.
+            unused = slots.granted - len(log_batch)
+            if unused > 0:
+                await guild_manager.release_daily_slots(slots, unused)
         if log_batch:
             self._bump_metric(message.guild.id, METRIC_FORWARDED, len(log_batch))
             await guild_manager.log_forwarded_messages(log_batch)
+        # Only after every granted copy was sent (or refunded) and logged, so nothing the
+        # notice does can drop a copy or skip a refund.
+        if slots.granted < len(accepted_rules):
+            await self._daily_limit_reached(message, guild_settings, daily_limit)
+
+    async def _daily_limit_reached(self, message: discord.Message, guild_settings: dict,
+                                   daily_limit) -> None:
+        """Count a message the daily limit stopped (wholly or for some of its rules) and post
+        the Daily Limit Notice, at most once per DAILY_WARN_COOLDOWN_MINUTES per server."""
+        gid_str = str(message.guild.id)
+        self._bump_metric(message.guild.id, METRIC_DAILY_LIMIT_HIT)
+        await guild_manager.record_denial(gid_str, METRIC_DAILY_LIMIT_HIT)
+        if guild_settings.get("features", {}).get("notify_on_error", True):
+            # One atomic claim of the cooldown: of the messages that hit the limit at the
+            # same moment, exactly one wins and posts. A separate read and later stamp let
+            # every racing message see "no recent notice" and each post one.
+            if await guild_manager.claim_runtime_state(
+                gid_str, "daily_warn", timedelta(minutes=self.DAILY_WARN_COOLDOWN_MINUTES)
+            ):
+                try:
+                    await message.channel.send(
+                        f"Daily message forwarding limit of {daily_limit} reached.", delete_after=60
+                    )
+                except asyncio.CancelledError:
+                    # A cancellation of this message's own task is passed on (shutdown must
+                    # still stop it); one raised only by the send itself is not.
+                    task = asyncio.current_task()
+                    if task is not None and task.cancelling():
+                        raise
+                    logger.debug(f"Daily Limit Notice send was cancelled for guild {gid_str}")
+                except Exception as e:
+                    # Any failure (HTTP error, timeout, anything else) only loses the notice.
+                    logger.debug(f"Daily Limit Notice not posted for guild {gid_str}: {e}")
 
     def _rule_accepts(self, rule: dict, message: discord.Message) -> bool:
         """Whether a rule's message types, keyword/length filters and author filters let
@@ -373,15 +469,20 @@ class Forwarding(commands.Cog):
 
     async def _should_show_branding(self, guild_id: int) -> bool:
         """
-        Cooldown via runtime_state (survives restart). Probability gate after cooldown.
+        Probability gate, then the cooldown via runtime_state (survives restart).
+
+        The cooldown is claimed atomically, and claiming it IS the stamp: of the copies
+        that pass the probability gate at the same moment, exactly one carries the
+        branding line. (A separate read here and stamp after the copy was built let racing
+        copies all see "no recent branding" and all carry it.) The die is rolled first so a
+        losing roll never starts a cooldown, which keeps the old odds: shown when the
+        cooldown has passed AND the roll succeeds.
         """
-        gid_str = str(guild_id)
-        last = await guild_manager.get_runtime_state(gid_str, "branding")
-        if last:
-            elapsed = datetime.now(timezone.utc) - last
-            if elapsed < timedelta(minutes=self._branding_cooldown_minutes):
-                return False
-        return random.random() < self.BRANDING_PROBABILITY
+        if random.random() >= self.BRANDING_PROBABILITY:
+            return False
+        return await guild_manager.claim_runtime_state(
+            str(guild_id), "branding", timedelta(minutes=self._branding_cooldown_minutes)
+        )
 
     def _contains_embeddable_url(self, content: str) -> bool:
         if not content:
@@ -443,6 +544,18 @@ class Forwarding(commands.Cog):
         # Cross-guild opt-in gate. Same-guild rules bypass - destination guild
         # is the rule owner, so consent is implicit.
         if target_guild.id != message.guild.id:
+            # The destination server's own Message Forwarding switch. A server that turned
+            # forwarding off receives no copies either. That is the destination's choice,
+            # not a broken rule: no strike, and the caller refunds the daily-limit slot.
+            # The settings read is the same cached document is_inbound_allowed reads below,
+            # so this costs no extra database round trip. A missing switch reads as ON.
+            dest_settings = await guild_manager.get_guild_settings(str(target_guild.id))
+            if not ((dest_settings or {}).get("features") or {}).get("forwarding_enabled", True):
+                logger.debug(
+                    f"Skipping rule {rule_id}: destination guild {target_guild.id} has "
+                    f"forwarding switched off"
+                )
+                return False
             if not await guild_manager.is_inbound_allowed(
                 str(target_guild.id), message.guild.id
             ):
@@ -821,17 +934,19 @@ class Forwarding(commands.Cog):
 
         # Branding (free SOURCE guilds only, with cooldown). A premium source
         # forwards ad-free regardless of where the destination lives - the
-        # rule owner pays for the suppression, not the recipient guild.
+        # rule owner pays for the suppression, not the recipient guild. Premium is
+        # read at use time: the grace period after a lapse still forwards ad-free.
+        # Cached premium reading plus the cached settings document: no database read.
         source_gid = message.guild.id if message.guild else destination.guild.id
-        is_premium = await guild_manager.is_premium_guild(str(source_gid))
-        if not is_premium and await self._should_show_branding(source_gid):
+        premium_active = (await guild_manager.get_premium_access(str(source_gid))).active
+        if not premium_active and await self._should_show_branding(source_gid):
             # The no-expiry invite to the Empire of Shadows COMMUNITY server,
             # deliberately not the support server (that invite lives in
             # commands/help/help_content.py). The previous link here had
             # expired, so the branding line on every free forward pointed nowhere.
             server_invite_link = "https://discord.gg/xx86YEhaYF"
+            # No stamp here: _should_show_branding's claim already started the cooldown.
             quoted_content += f"\n-# Powered by Empire of Shadows\n-# Gaming Community • <{server_invite_link}>"
-            await guild_manager.touch_runtime_state(str(source_gid), "branding")
 
         if not quoted_content.strip() and not files_to_send and not native_stickers:
             # Nothing to post: Discord refuses an empty message, and the refusal used to
@@ -964,6 +1079,11 @@ class Forwarding(commands.Cog):
         content = send_kwargs.get('content', '')
         embeds = send_kwargs.get('embeds', []) if formatting.get("forward_embeds", True) else []
         files = send_kwargs.get('files', [])
+        # The refused send already read every file to its end, and discord.py rewinds a
+        # file only on its own retries, never at the start of a new send. Without this
+        # the copies below would upload the attachments empty.
+        for file in files:
+            file.reset()
 
         if content and len(content) > 2000:
             await self._send_chunked_content(

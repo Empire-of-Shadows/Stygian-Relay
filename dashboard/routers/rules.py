@@ -360,7 +360,10 @@ def _validate_lengths(body: CreateRuleRequest | UpdateRuleRequest) -> None:
 @router.get("/guilds/{guild_id}/rules")
 async def list_rules(guild_id: str, session: dict = Depends(get_current_user)):
     await require_panel_access(session, guild_id)
-    rules = await rule_service.get_rules(guild_id)
+    # Each rule carries `premium_notice` (a rule switched on beyond what premium allows right
+    # now still shows as on, with why it is not forwarding, or in the grace period after
+    # premium ended, when it stops), and `premium_notice` at the top says it for the page.
+    rules, premium_notice = await rule_service.get_rules_with_premium_notices(guild_id)
     # No opt-out figure here, by owner ruling 2026-08-19. This used to return
     # `opted_out_members`, a count of accounts that asked relay to skip their messages.
     # It was honest about being account-wide rather than per-server, but it was still a
@@ -368,7 +371,7 @@ async def list_rules(guild_id: str, session: dict = Depends(get_current_user)):
     # `user_preferences` carries no guild dimension, so scoping it would have meant
     # pulling the guild's whole member list from Discord on every page load. Do not
     # reintroduce it without a way to make it about the server being viewed.
-    return {"rules": rules, "count": len(rules)}
+    return {"rules": rules, "count": len(rules), "premium_notice": premium_notice}
 
 
 @router.post("/guilds/{guild_id}/rules", status_code=201)
@@ -450,6 +453,7 @@ async def get_rule(guild_id: str, rule_id: str, session: dict = Depends(get_curr
     rule = await rule_service.get_rule(guild_id, rule_id)
     if rule is None:
         raise HTTPException(status_code=404, detail="Rule not found.")
+    rule["premium_notice"] = await rule_service.get_rule_premium_notice(guild_id, rule_id)
     return rule
 
 

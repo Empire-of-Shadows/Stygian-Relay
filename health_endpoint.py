@@ -9,9 +9,8 @@ Health Endpoint Module - centralized health-monitoring HTTP endpoint.
 
 Bot-agnostic: the entrypoint passes the bot name / service label / port to
 ``initialize_health_server``. Every service exposes ``GET /health`` on its 500xx port
-(see portsRules.md); HealthCheck polls it and classifies healthy / degraded / down from the
-reported ``status`` (liveness is not correctness; the contract lives in
-``.docs/HealthCheck/HEALTH_ENDPOINT_CONTRACT.md``).
+(see portsRules.md) and reports its own ``status`` there: healthy, degraded or unhealthy
+(liveness is not correctness).
 
 The same verdict feeds the Uptime Kuma push monitor (``status_push.py``): ``collect_health``
 builds the payload for both, and ``status_verdict`` reduces it to what a public status page
@@ -22,7 +21,7 @@ platform strings, account ids, hostnames, or exception text; counts (guilds, cog
 commands) and latencies only. Bots with extra SAFE metrics (e.g. TheHost's premium-guild
 count) pass an ``extra_fields`` callable instead of forking this file.
 
-Status semantics (per the contract):
+Status semantics:
   - Discord gateway disconnected  -> ``degraded`` (HTTP 200, amber card; the process is
     alive and usually reconnecting).
   - Database down (or its probe fails) -> ``unhealthy`` (HTTP 503, red card; the bot

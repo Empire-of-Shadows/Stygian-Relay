@@ -11,7 +11,7 @@ from datetime import datetime, timezone
 from typing import Any
 
 from dashboard import db
-from dashboard.services.premium import get_guild_limits
+from dashboard.services.premium import get_guild_limits, premium_rule_notices
 
 RULE_SCHEMA_VERSION = 4  # keep in sync with the bot-side rule_schema CURRENT_RULE_SCHEMA_VERSION
 
@@ -106,6 +106,35 @@ async def get_rules(guild_id: str) -> list[dict]:
         return []
     rules = doc.get("rules") or []
     return [_serialize_rule(_migrate_rule(r)) for r in rules]
+
+
+async def get_rules_with_premium_notices(guild_id: str) -> tuple[list[dict], str | None]:
+    """Every rule (as ``get_rules``), each carrying ``premium_notice`` (None, or why a rule
+    that is switched on is not forwarding / when it stops in the grace period after premium
+    ended), plus the page-level notice. One settings read; the order follows the bot's
+    active-rule cap (premium_rule_notices). Nothing is stored or switched off."""
+    gid = str(guild_id)
+    doc = await db.guild_settings().find_one({"guild_id": gid}, {"rules": 1})
+    raw = list((doc or {}).get("rules") or [])
+    if not raw:
+        return [], None
+    page, per_rule = premium_rule_notices(raw, await get_guild_limits(gid))
+    out = []
+    for rule in raw:
+        serialized = _serialize_rule(_migrate_rule(rule))
+        serialized["premium_notice"] = per_rule.get(str(rule.get("rule_id")))
+        out.append(serialized)
+    return out, page
+
+
+async def get_rule_premium_notice(guild_id: str, rule_id: str) -> str | None:
+    """One rule's ``premium_notice`` (see ``get_rules_with_premium_notices``)."""
+    doc = await db.guild_settings().find_one({"guild_id": str(guild_id)}, {"rules": 1})
+    raw = list((doc or {}).get("rules") or [])
+    if not raw:
+        return None
+    _page, per_rule = premium_rule_notices(raw, await get_guild_limits(str(guild_id)))
+    return per_rule.get(str(rule_id))
 
 
 async def get_rule(guild_id: str, rule_id: str) -> dict | None:
@@ -209,20 +238,24 @@ async def update_rule(guild_id: str, rule_id: str, updates: dict) -> str:
     if updates.get("is_active") is True:
         limits = await get_guild_limits(gid)
         max_rules = int(limits["max_rules"])
-        # Only match (and thus activate) when the OTHER active rules are under the cap.
-        query["$expr"] = {
-            "$lt": [
-                {"$size": {"$filter": {
-                    "input": {"$ifNull": ["$rules", []]},
-                    "as": "r",
-                    "cond": {"$and": [
-                        {"$eq": ["$$r.is_active", True]},
-                        {"$ne": ["$$r.rule_id", rule_id]},
-                    ]},
-                }}},
-                max_rules,
-            ]
-        }
+
+        def _count(cond: dict) -> dict:
+            return {"$size": {"$filter": {
+                "input": {"$ifNull": ["$rules", []]},
+                "as": "r",
+                "cond": {"$and": [{"$eq": ["$$r.is_active", True]}, cond]},
+            }}}
+
+        # Only a real off -> on change is gated, decided by MongoDB inside the write from
+        # the stored value: match when the rule is ALREADY on (an edit, which the editor
+        # always sends with is_active; never refused, so a server over its cap after
+        # premium ended can still edit and pause), or when the OTHER active rules are under
+        # the cap. Two saves racing to switch rules on still cannot pass it. Same gate as
+        # the bot's guild_manager.switch_on_gate.
+        query["$expr"] = {"$or": [
+            {"$gt": [_count({"$eq": ["$$r.rule_id", rule_id]}), 0]},
+            {"$lt": [_count({"$ne": ["$$r.rule_id", rule_id]}), max_rules]},
+        ]}
 
     result = await db.guild_settings().update_one(query, {"$set": set_fields})
     if result.modified_count > 0:
@@ -231,9 +264,10 @@ async def update_rule(guild_id: str, rule_id: str, updates: dict) -> str:
     rule = await get_rule(gid, rule_id)
     if rule is None:
         return "not_found"
-    if updates.get("is_active") is True:
-        # The rule exists, so the only clause the gated query can have missed on
-        # is the cap $expr: the OTHER active rules already fill the limit.
+    if updates.get("is_active") is True and not rule.get("is_active"):
+        # The rule exists and is off, so the only clause the gated query can have
+        # missed on is the cap $expr: the OTHER active rules already fill the limit.
+        # (A rule that is already on always passes the gate.)
         return "limit_reached"
     return "error"
 

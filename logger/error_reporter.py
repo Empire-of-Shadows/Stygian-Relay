@@ -17,12 +17,12 @@ from typing import Dict, List, Optional, Any, Tuple, Set
 import certifi, ssl, smtplib
 import discord
 from discord.ext import commands
-from dotenv import load_dotenv
+from utils.env import load_project_env
 
 from .email_templates import EmailTemplate
 from .reporting_types import Severity, ErrorCategory, ErrorContext
 
-load_dotenv()
+load_project_env()
 
 email = os.getenv("EMAIL")
 password = os.getenv("PASSWORD")

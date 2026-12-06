@@ -103,6 +103,28 @@ function describe(entry: AuditLogEntry): string {
     }
     case "revoke":
       return "Removed the manually granted premium.";
+    case "premium_lapse_grace": {
+      const ends = Number(p.grace_ends_at);
+      const known = Number.isFinite(ends) && ends > 0;
+      const when = known ? ` until ${new Date(ends * 1000).toLocaleString()}` : "";
+      const graceOver = known && ends * 1000 <= Date.now();
+      const verb = graceOver ? "kept" : "keep";
+      // Where the "Premium has ended" log-channel notice went (written by the bot). Once
+      // the grace is over a notice still owed ("due", or "not_sent": the lapse was first
+      // seen after it) is never posted. "sending" means the bot stopped mid-send, so the
+      // notice may or may not have gone out.
+      const notice = str("notice");
+      const posted = notice === "nowhere"
+        ? " No notice was posted: no log channel is set, or the bot cannot post in it."
+        : notice === "gave_up"
+          ? " The notice could not be posted in the log channel (Discord kept failing)."
+          : graceOver && (notice === "due" || notice === "not_sent")
+            ? " No notice was posted."
+            : graceOver && notice === "sending"
+              ? " The notice may not have been posted."
+              : "";
+      return `Premium ended. Premium features ${verb} working${when}, then the free limits apply until premium is renewed. Nothing was deleted or changed.${posted}`;
+    }
     default: {
       // The Discord panel's own entries: "<action>:<section>.<setting>".
       const panel = /^(\w+):([\w-]+)\.([\w-]+)$/.exec(entry.action);

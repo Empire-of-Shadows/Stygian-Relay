@@ -24,7 +24,7 @@ import {
   formatRelative,
 } from "../../_engine/format";
 import { fromOverview } from "../AdminNav";
-import { planLabel, reasonHelp, reasonLabel } from "./format";
+import { activeRulesText, graceEndText, planLabel, reasonHelp, reasonLabel } from "./format";
 
 /**
  * The relay admin home.
@@ -278,7 +278,7 @@ function Routes({
       title="Your routes"
       chips={
         <span className={rules.active > 0 ? "ov-chip ov-chip--good" : "ov-chip ov-chip--warn"}>
-          {rules.active} of {rules.max_rules} active
+          {activeRulesText(rules.active, rules)}
         </span>
       }
       action={
@@ -551,8 +551,8 @@ function Plan({
         <Stat
           small
           value={rules ? rules.active : "-"}
-          sub={`/${plan.max_rules}`}
-          label="Rules in use"
+          sub={`/${plan.in_grace && plan.run_max_rules !== null ? plan.run_max_rules : plan.max_rules}`}
+          label={plan.in_grace ? "Rules in use (forwarding now)" : "Rules in use"}
         />
         <Stat small value={formatCount(plan.daily_limit)} label="Messages per day" />
       </div>
@@ -562,7 +562,9 @@ function Plan({
           ? plan.expires_at
             ? `Premium runs until ${formatDate(plan.expires_at)}.`
             : "Premium is active with no end date."
-          : "Premium raises the rule limit and the daily message allowance, and removes the credit line from copies. It is not on sale yet."}
+          : plan.in_grace
+            ? `Premium has ended. Up to ${plan.run_max_rules ?? plan.max_rules} active rules and ${formatCount(plan.daily_limit)} messages a day keep working ${graceEndText(plan)}, then the free limits apply. New rules can be switched on up to ${plan.max_rules}.`
+            : "Premium raises the rule limit and the daily message allowance, and removes the credit line from copies. It is not on sale yet."}
       </p>
     </Tile>
   );

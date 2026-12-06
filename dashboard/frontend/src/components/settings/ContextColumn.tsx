@@ -1,7 +1,7 @@
 import { Component, type ReactNode } from "react";
 import type { Channel, GuildOverview, Role } from "../../api/types";
 import { formatCount, formatRelative } from "../../_engine/format";
-import { reasonLabel } from "../overview/format";
+import { activeRulesText, reasonLabel } from "../overview/format";
 
 /*
  * The right-hand column on the settings page: what the selected area is
@@ -109,7 +109,7 @@ function ContextBody({ slug, draft, channels, roles, overview }: ContextProps) {
       ["Daily limit notice", onOff(draft.notify_on_error)],
     ];
     if (rules) {
-      rows.push(["Active rules", `${rules.active} of ${rules.max_rules}`]);
+      rows.push(["Active rules", activeRulesText(rules.active, rules)]);
     }
     if (traffic) {
       rows.push(["Forwarded today", `${formatCount(traffic.today_forwarded)} of ${formatCount(traffic.daily_limit)}`]);

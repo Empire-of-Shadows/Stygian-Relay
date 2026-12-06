@@ -15,8 +15,8 @@ dataclass for typed access (see ``.docs/storage_engine/guild-config.md``).
 Caching & coherency are delegated to the ``CollectionManager`` it is constructed with:
 reads pass ``cache_key=f"guild:{gid}"`` so they share the manager's pluggable
 ``CacheBackend``; every write invalidates that collection's cache namespace, and the
-engine's ``ChangeStreamWatcher`` invalidates on external writes when the collection is
-listed in ``bindings.WATCHED_COLLECTIONS``. No second cache layer is introduced.
+engine's ``ChangeStreamWatcher`` invalidates on external writes when the collection's
+registry key is listed in ``bindings.WATCHED_COLLECTIONS``. No second cache layer is introduced.
 
 ``guild_id`` is coerced to ``str`` at every boundary (the ecosystem-wide convention; run
 ``config.migration.normalize_guild_id_to_str`` once on bots that stored it as an int).

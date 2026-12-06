@@ -8,6 +8,7 @@ own (they used to, which put two entries in the change history for every save).
 """
 
 import re
+from datetime import datetime, timezone
 
 import discord
 
@@ -16,7 +17,7 @@ from storage.bot_specific.relay import guild_manager
 from ..auth import manage_guild_pre_check
 from ..permission_checks import check_delegation_role
 from ..views.panel_engine import PanelNode
-from .forwarding_actions import make_forwarding_rules_node
+from .forwarding_actions import make_forwarding_rules_node, premium_cap_notes
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -90,6 +91,49 @@ def _make_toggle_set(feature_key: str):
     return _set
 
 
+# Each feature switch is a two-choice picker drawn on the Feature Toggles page itself
+# (owner ruling 2026-12-04: no sub-menu that holds nothing but an on/off button). The
+# choice is stored exactly as before: a real bool at features.<key>, a missing key
+# reading as on, through the toggle helpers above.
+_SWITCH_ON = "on"
+_SWITCH_OFF = "off"
+_SWITCH_OPTIONS = [(_SWITCH_ON, "Enabled"), (_SWITCH_OFF, "Disabled")]
+
+# The Feature Toggles children that are switches. bindings.audit_log_entry records
+# their changes as booleans, as the old Enable/Disable button did, because the
+# dashboard's change history reads new_value as on/off.
+FEATURE_SWITCH_KEYS = frozenset({"forwarding", "notify_on_error"})
+
+
+def _make_switch_get(feature_key: str):
+    is_on = _make_toggle_get(feature_key)
+
+    async def _get(guild_id: int) -> list:
+        return [_SWITCH_ON if await is_on(guild_id) else _SWITCH_OFF]
+    return _get
+
+
+def _make_switch_set(feature_key: str):
+    write = _make_toggle_set(feature_key)
+
+    async def _set(guild_id: int, values: list) -> bool:
+        if not values or values[0] not in (_SWITCH_ON, _SWITCH_OFF):
+            return False
+        return await write(guild_id, values[0] == _SWITCH_ON)
+    return _set
+
+
+def switch_choice_as_bool(value):
+    """A switch's choice list (``["on"]`` / ``["off"]``) as the bool it stores.
+
+    Anything else is returned unchanged, so a value that is not a switch choice is
+    recorded as it came.
+    """
+    if isinstance(value, (list, tuple)) and len(value) == 1 and value[0] in (_SWITCH_ON, _SWITCH_OFF):
+        return value[0] == _SWITCH_ON
+    return value
+
+
 # ─── Cross-guild inbound allowlist ───────────────────────────────────────────
 
 async def _get_inbound_allow(guild_id: int) -> list:
@@ -135,28 +179,70 @@ async def _forwarding_rules_description(guild: discord.Guild) -> str:
     daily = await guild_manager.get_daily_message_count(gid)
     active = [r for r in rules if r.get("is_active")]
 
+    if limits.get("in_grace"):
+        # Premium ended: more may be forwarding than may be switched on, so say both.
+        ends = limits.get("grace_ends_at")
+        until = f"until <t:{int(ends)}:f>" if ends else "for 3 days after premium ended"
+        rules_line = (
+            f"**Active rules:** {len(active)} switched on; up to {limits['run_max_rules']} "
+            f"forward {until}, then {limits['free_max_rules']}. New rules can be switched on "
+            f"up to {limits['max_rules']}."
+        )
+    else:
+        rules_line = f"**Active rules:** {len(active)} / {limits['max_rules']}"
     parts = [
-        f"**Active rules:** {len(active)} / {limits['max_rules']}",
+        rules_line,
         f"**Messages forwarded today:** {daily:,} / {limits['daily_limit']:,}",
         "",
-        "**Add Rule** creates one; the menu below deletes one. A paused rule is resumed "
-        "from the dashboard's Forwarding rules page.",
     ]
+    # Rules switched on beyond what premium allows right now stay on; this says which are
+    # not forwarding (or stop soon, in the grace period) and goes away by itself.
+    premium_note, _ = premium_cap_notes(rules, limits)
+    if premium_note:
+        parts += [premium_note, ""]
+    parts.append(
+        "**Add Rule** creates one; the menu below deletes one. A paused rule is resumed "
+        "from the dashboard's Forwarding rules page."
+    )
     return "\n".join(parts)
 
 
 async def _premium_description(guild: discord.Guild) -> str:
     gid = str(guild.id)
-    state = await guild_manager.get_premium_state(gid)
+    # The plan shown comes from the same premium reading as the limits, so a server that is
+    # premium by a live entitlement (its stored state not recomputed yet) never reads "Free".
+    plan = await guild_manager.get_premium_plan(gid)
     limits = await guild_manager.get_guild_limits(gid)
     limits_line = (
         f"**Limits:** {limits['max_rules']} active rules, "
         f"{limits['daily_limit']:,} forwarded messages a day"
     )
 
-    # is_premium_guild re-checks the expiry; the stored state keeps saying premium after a
+    if limits.get("in_grace"):
+        ends = limits.get("grace_ends_at")
+        until = f"until <t:{int(ends)}:f>" if ends else "for 3 days after it ended"
+        return (
+            "**Status:** Premium has ended\n"
+            f"**Now:** up to {limits['run_max_rules']} active rules forward and "
+            f"{limits['daily_limit']:,} messages a day, {until}\n"
+            f"**After that:** {limits['free_max_rules']} active rules and "
+            f"{limits['free_daily_limit']:,} messages a day, until premium is renewed\n"
+            f"**Switching rules on:** up to {limits['max_rules']} active rules (the free limit)\n\n"
+            "Nothing is deleted or changed, and renewing premium brings everything back at once.\n"
+            "Run `/premium status` for full details."
+        )
+    if limits.get("premium_expired"):
+        return (
+            "**Status:** Free Tier (premium has expired)\n"
+            f"{limits_line}\n\n"
+            "Rules switched on beyond the free limit stay on but do not forward until premium "
+            "is renewed; **Forwarding Rules** marks them.\n"
+            "Run `/premium status` for full details."
+        )
+
+    # The plan re-checks the expiry; the stored state keeps saying premium after a
     # time-limited grant lapses until something recomputes it.
-    if not state or not await guild_manager.is_premium_guild(gid):
+    if not plan["premium"]:
         return (
             "**Status:** Free Tier\n"
             f"{limits_line}\n\n"
@@ -165,9 +251,8 @@ async def _premium_description(guild: discord.Guild) -> str:
             "Run `/premium status` for full details."
         )
 
-    tiers = state.get("tiers") or []
-    tier_str = ", ".join(tiers) if tiers else (state.get("tier") or "Premium")
-    expires = state.get("expires_at")
+    tier_str = ", ".join(plan["tiers"])
+    expires = plan["expires_at"]
     if not expires:
         return (
             f"**Status:** ✨ Premium ({tier_str})\n"
@@ -175,7 +260,7 @@ async def _premium_description(guild: discord.Guild) -> str:
             f"{limits_line}\n\n"
             f"Run `/premium status` for full details."
         )
-    expiry_str = expires.strftime("%Y-%m-%d %H:%M UTC")
+    expiry_str = datetime.fromtimestamp(int(expires), timezone.utc).strftime("%Y-%m-%d %H:%M UTC")
     return (
         f"**Status:** Premium ({tier_str})\n"
         f"**Expires:** {expiry_str}\n"
@@ -254,28 +339,39 @@ FEATURES_NODE = PanelNode(
     label="Feature Toggles",
     kind="menu",
     description="Enable or disable individual bot features.",
+    # The two switches are Enabled/Disabled choices drawn on this page, under the
+    # settings list; the allowlist text box opens over it as before.
+    inline_pickers=True,
     children={
         "forwarding": PanelNode(
             key="forwarding",
             label="Message Forwarding",
-            kind="menu",
+            kind="option_select",
             description="Master switch for the message-forwarding feature. When disabled, no rules fire.",
-            toggle_get=_make_toggle_get("forwarding_enabled"),
-            toggle_set=_make_toggle_set("forwarding_enabled"),
+            # No "(Default)" label: the engine would then summarize the default choice
+            # as "Default", and this page must say Enabled or Disabled.
+            options=_SWITCH_OPTIONS,
+            get_values=_make_switch_get("forwarding_enabled"),
+            set_values=_make_switch_set("forwarding_enabled"),
+            min_values=1,
+            max_values=1,
         ),
         "notify_on_error": PanelNode(
             key="notify_on_error",
             label="Daily Limit Notice",
-            kind="menu",
+            kind="option_select",
             # The stored key keeps its historical name (persisted data, renaming
             # it would need a migration for nothing), but the label and the
-            # description say what the toggle actually gates: its only runtime
+            # description say what the switch actually gates: its only runtime
             # reader is the daily-forward-limit notice in
             # commands/forward/forward.py. Do not wire other notices to it
             # without renaming both again.
-            description="When enabled, the bot posts a notice in the channel when this server's daily forwarding limit is reached.",
-            toggle_get=_make_toggle_get("notify_on_error"),
-            toggle_set=_make_toggle_set("notify_on_error"),
+            description="When enabled, the bot posts a notice in the channel when the daily forwarding limit is reached.",
+            options=_SWITCH_OPTIONS,
+            get_values=_make_switch_get("notify_on_error"),
+            set_values=_make_switch_set("notify_on_error"),
+            min_values=1,
+            max_values=1,
         ),
         "inbound_allowlist": PanelNode(
             key="inbound_allowlist",

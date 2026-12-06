@@ -17,6 +17,7 @@ Exposes the module-level singletons the rest of the bot imports (same names the 
     from storage.bot_specific.relay import db_manager, guild_manager, audit_log
 """
 
+import logging
 from typing import Any, Dict
 
 from ...settings.collections import db_manager
@@ -30,12 +31,25 @@ from .exceptions import DatabaseConnectionError, DatabaseOperationError
 guild_manager = GuildManager(db_manager)
 audit_log = AuditLog(db_manager)
 
+logger = logging.getLogger(__name__)
 
-def _on_premium_state_change(scope: str, scope_id: str) -> None:
+
+async def _on_premium_state_change(scope: str, scope_id: str) -> None:
     """Drop GuildManager's cached premium/limits for a guild whose state just changed, so a
-    grant/revoke/entitlement event is reflected on the next read instead of after the TTL."""
-    if scope == SCOPE_GUILD:
-        guild_manager._invalidate_premium(str(scope_id))
+    grant/revoke/entitlement event is reflected on the next read instead of after the TTL.
+
+    Then record (or clear) the guild's premium lapse straight away, so a lapse found by a
+    reconcile or an expiry refresh - which fire no bot event - starts its grace period at
+    once instead of the server running free until the next lapse sweep. The admins are told
+    by that sweep (commands/forward/premium_lapse.py). A failure here only delays the
+    record to the sweep."""
+    if scope != SCOPE_GUILD:
+        return
+    guild_manager._invalidate_premium(str(scope_id))
+    try:
+        await guild_manager.check_premium_lapse(str(scope_id))
+    except Exception as e:
+        logger.warning(f"Premium lapse check after a state change failed for guild {scope_id}: {e}")
 
 
 # Entitlement-backed premium (per-guild today, per-user ready). Recompute invalidates the

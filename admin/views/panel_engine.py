@@ -436,17 +436,27 @@ def _option_summary(node: PanelNode, values: list, guild: discord.Guild | None) 
     rather than clipped: full summary -> guild-independent count form
     ("3 role(s) assigned") -> a generic pointer at the body text.
     """
-    full = _child_summary(node, values, guild)
+    full = _child_summary(node, values, guild, markdown=False)
     if len(full) <= OPTION_TEXT_LIMIT:
         return full
-    compact = _child_summary(node, values, None)
+    compact = _child_summary(node, values, None, markdown=False)
     if len(compact) <= OPTION_TEXT_LIMIT:
         return compact
     return "Configured - see the summary above"
 
 
-def _child_summary(node: PanelNode, values: list, guild: discord.Guild | None = None) -> str:
-    """Return a short human-readable summary of a child node's current value."""
+def _child_summary(
+    node: PanelNode, values: list, guild: discord.Guild | None = None, *, markdown: bool = True,
+) -> str:
+    """Return a short human-readable summary of a child node's current value.
+
+    ``markdown`` (the default) is for text rendered as markdown: role and channel names are
+    escaped, so a ``*`` or ``_`` in one shows as typed. Pass False for plain-text places
+    such as a select option's description, where an escape would show as a backslash."""
+
+    def _name(obj) -> str:
+        return discord.utils.escape_markdown(obj.name) if markdown else obj.name
+
     # A node with a summary_builder had its text precomputed in _gather_summaries
     # and carried through the summary map behind this sentinel - render verbatim.
     if (
@@ -465,7 +475,7 @@ def _child_summary(node: PanelNode, values: list, guild: discord.Guild | None = 
         names = []
         for rid in values:
             role = guild.get_role(int(rid))
-            names.append(f"@{role.name}" if role is not None else f"Unknown ({rid})")
+            names.append(f"@{_name(role)}" if role is not None else f"Unknown ({rid})")
         return ", ".join(names)
     if kind == "channel_select":
         is_category_only = (
@@ -484,9 +494,9 @@ def _child_summary(node: PanelNode, values: list, guild: discord.Guild | None = 
             if ch is None:
                 names.append(f"Unknown ({cid})")
             elif is_category_only:
-                names.append(ch.name)
+                names.append(_name(ch))
             else:
-                names.append(f"#{ch.name}")
+                names.append(f"#{_name(ch)}")
         return ", ".join(names)
     if kind == "option_select":
         if not n:
@@ -910,7 +920,7 @@ def build_select_view(
                 if ch is None:
                     parts.append(f"Unknown ({_cid})")
                 elif is_category_only:
-                    parts.append(ch.name)
+                    parts.append(discord.utils.escape_markdown(ch.name))
                 else:
                     parts.append(ch.mention)
             label = f"Current {noun}" if len(parts) == 1 else f"Current {noun}s"
@@ -1841,7 +1851,7 @@ def build_dict_value_role_view(
             default_values = []
 
     current_text = (
-        f"**Current role:** {_dict_role_name(guild, current_role_id)}"
+        f"**Current role:** {discord.utils.escape_markdown(_dict_role_name(guild, current_role_id))}"
         if current_role_id
         else "*No role set for this entry yet.*"
     )

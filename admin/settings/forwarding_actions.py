@@ -27,6 +27,7 @@ import uuid
 import discord
 
 from storage.bot_specific.relay import audit_log, guild_manager
+from storage.bot_specific.relay.guild.guild_manager import rules_beyond_cap
 
 from ..views.base import (
     AdminLayoutBuilder,
@@ -97,6 +98,86 @@ def _join_perm_names(names: list[str]) -> str:
     if len(names) == 1:
         return names[0]
     return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+# ─── Premium: rules switched on beyond the cap that applies ──────────────────
+
+def _rules_word(n: int) -> str:
+    return f"{n} active rule" + ("" if n == 1 else "s")
+
+
+def premium_cap_notes(rules: list, limits: dict) -> tuple[str | None, dict[int, tuple[str, str]]]:
+    """What the panel says about rules switched on beyond the cap premium allows right now.
+
+    Nothing is ever switched off for premium: a rule stays exactly as the admin left it,
+    and only the forwarding of the rules beyond the cap stops (``forward.py`` counts the
+    oldest rules first, ``rules_within_cap``). This returns the section summary (None when
+    there is nothing to say) and, per rule (keyed by ``id(rule)``), a short tag for the
+    option label (plain text) and a suffix for its list line (markdown). The text goes
+    away by itself when premium returns or enough rules are deleted or paused.
+
+    - Rules beyond the cap that applies right now (``run_max_rules``) are marked as switched
+      on but not forwarding: over the premium limit while premium or its grace lasts, or
+      "premium expired" after the grace.
+    - In the grace period, the rules that still forward but are beyond the FREE cap are
+      marked with the date they stop.
+    - A server with no run-time cap (it never had premium) gets no notes: every rule it has
+      switched on forwards. The dashboard says the same (premium_rule_notices).
+    """
+    run_cap = limits["run_max_rules"]
+    if run_cap is None:
+        return None, {}
+    run_cap = int(run_cap)
+    free_cap = int(limits["free_max_rules"])
+    not_running = rules_beyond_cap(rules, run_cap)
+    held_back = {id(r) for r in not_running}
+    stopping = (
+        [r for r in rules_beyond_cap(rules, free_cap) if id(r) not in held_back]
+        if limits.get("in_grace") else []
+    )
+    if not not_running and not stopping:
+        return None, {}
+
+    notes: dict[int, tuple[str, str]] = {}
+    sentences: list[str] = []
+    if stopping:
+        ends = limits.get("grace_ends_at")
+        until = f"until <t:{int(ends)}:f>" if ends else "for 3 days after premium ended"
+        stops = f"stops forwarding <t:{int(ends)}:R>" if ends else "stops when the grace period ends"
+        sentences.append(
+            f"{_rules_word(len(stopping))} beyond the free limit of {free_cap} keep forwarding "
+            f"{until}, then stop until premium is renewed."
+        )
+        notes.update({id(r): ("[premium ending] ", f" - {stops}") for r in stopping})
+    if not_running:
+        if limits.get("premium_expired"):
+            sentences.append(
+                f"{_rules_word(len(not_running))} beyond the free limit of {run_cap} are "
+                "switched on but not forwarding."
+            )
+            suffix = " - not forwarding: premium expired"
+        else:
+            sentences.append(
+                f"{_rules_word(len(not_running))} beyond the premium limit of {run_cap} are "
+                "switched on but not forwarding."
+            )
+            suffix = " - not forwarding: over the premium limit"
+        notes.update({id(r): ("[not forwarding] ", suffix) for r in not_running})
+
+    if limits.get("in_grace"):
+        head = "**Premium has ended.**"
+    elif limits.get("premium_expired"):
+        head = "**Premium has expired.**"
+    else:
+        head = "**Over the premium limit.**"
+    tail = "They are marked below. Nothing is deleted or changed."
+    if not_running:
+        tail += (
+            " Delete some here or pause them on the dashboard"
+            + (", or renew premium," if limits.get("premium_expired") else ",")
+            + " and the rest forward again."
+        )
+    return " ".join([head, *sentences, tail]), notes
 
 
 # ─── Add Rule: step wizard ───────────────────────────────────────────────────
@@ -742,7 +823,17 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         await flow.render_source(interaction)
 
     async def _items(guild_id) -> list:
-        return await guild_manager.get_guild_rules(str(guild_id))
+        rules = await guild_manager.get_guild_rules(str(guild_id))
+        # Rules switched on beyond the cap premium allows right now still show as "on",
+        # with a note that they are not forwarding (or stop soon, in the grace period).
+        # Copies, so the note never reaches a cached settings document.
+        limits = await guild_manager.get_guild_limits(str(guild_id))
+        _summary, notes = premium_cap_notes(rules, limits)
+        out = []
+        for rule in rules:
+            tag, suffix = notes.get(id(rule), ("", ""))
+            out.append({**rule, "_cap_tag": tag, "_cap_note": suffix})
+        return out
 
     async def _count(guild_id) -> int:
         return len(await guild_manager.get_guild_rules(str(guild_id)))
@@ -752,11 +843,11 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         src = item.get("source_channel_id")
         dst = item.get("destination_channel_id")
         status = "on" if item.get("is_active") else "off"
-        return f"**{name}** ({status}) - <#{src}> -> <#{dst}>"
+        return f"**{name}** ({status}) - <#{src}> -> <#{dst}>{item.get('_cap_note', '')}"
 
     def _option_label(item: dict, _abs_index: int) -> str:
         name = item.get("rule_name") or "(unnamed)"
-        marker = "" if item.get("is_active") else "[off] "
+        marker = item.get("_cap_tag", "") if item.get("is_active") else "[off] "
         return f"{marker}{name}"[:100]
 
     def _item_value(item: dict) -> str:

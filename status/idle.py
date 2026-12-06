@@ -6,13 +6,13 @@ from typing import Dict, List, Optional
 import discord
 from discord.ext import tasks
 
-from dotenv import load_dotenv
+from utils.env import load_project_env
 
 import logging
 from startup.bot import bot
 from storage.log import log_performance, log_context
 
-load_dotenv()
+load_project_env()
 
 logger = logging.getLogger("idle")
 

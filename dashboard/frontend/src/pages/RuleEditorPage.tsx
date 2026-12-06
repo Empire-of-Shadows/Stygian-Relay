@@ -121,6 +121,9 @@ export function RuleEditorPage() {
   const [destGuildId, setDestGuildId] = useState("");
   const [crossServer, setCrossServer] = useState(false);
   const [isActive, setIsActive] = useState(true);
+  // Why this rule, switched on, is not forwarding under the server's premium right now
+  // (or when it stops, in the grace period after premium ended). Null when nothing to say.
+  const [premiumNotice, setPremiumNotice] = useState<string | null>(null);
 
   const [filters, setFilters] = useState<AuthorFilters>(DEFAULT_FILTERS);
   const [messageTypes, setMessageTypes] = useState<MessageTypes>(DEFAULT_MESSAGE_TYPES);
@@ -157,6 +160,7 @@ export function RuleEditorPage() {
         setDestGuildId(destGuild);
         setCrossServer(destGuild !== "" && destGuild !== guildId);
         setIsActive(rule.is_active);
+        setPremiumNotice(rule.premium_notice ?? null);
         // Every section is defaulted rather than assumed present: a rule written before
         // the section existed simply has no key for it, and the API's own migration fills
         // the same defaults on read.
@@ -364,6 +368,11 @@ export function RuleEditorPage() {
                   description="A paused rule keeps everything you set here and copies nothing. Only active rules count towards your plan's rule limit."
                 />
               </FRow>
+              {isActive && premiumNotice && (
+                <FRow full>
+                  <Alert kind="warning">{premiumNotice}</Alert>
+                </FRow>
+              )}
             </Fieldset>
 
             <Fieldset title="What gets copied">

@@ -71,7 +71,7 @@ full storage engine syncs like any other bot - there is no `--scope` restriction
 | `startup/` | `bot.py` (instance/intents/token), `sync.py` (parallel+priority cog loader, command table), `phases.py` (startup metrics/summary). Canonical ecosystem startup package. |
 | `commands/` | Relay's own slash-command cogs only: `common/`, `forward/`, `premium/`. Cog discovery is `COG_DIRECTORIES = ["commands", "admin"]`. `premium/` is the **entitlement-based premium cog** (Discord monetization: gateway events + a reconciliation safety net + interaction backfill, plus owner `/premium-admin grant` for manual grants). Public `/premium status` is global; the management commands are a separate **guild-scoped `/premium-admin` group** (registered only in `ADMIN_GUILD_IDS`, owner-gated; the cog syncs those guilds itself since the entrypoint only does a global `tree.sync()`). It is portable across bots - all data logic lives in the shared engine (`storage.premium`, the bot-agnostic `PremiumManager` promoted out of `bot_specific/relay/`; the relay singleton is wired in `bot_specific/relay/__init__.py`); the only per-bot file is the **`commands/premium/settings/` seam** (`config.py`: `APPLICATION_ID` + SKU->tier map + `ADMIN_GUILD_IDS`/`OWNER_IDS`). The old code-redemption model (`/premium-generate`/`/redeem`) is retired. |
 | `admin/` | **Vendored `admin_engine`** (the shared `/admin panel`), at the repo root. `admin/settings/` is the bot-owned seam: `bindings.py`, `panel_configs.py`, and `forwarding_actions.py` (the Add-Rule wizard and the Forwarding Rules list with its Delete action; the section opens straight into the list). The Manager Role leaf is gated on Manage Server (`manage_guild_pre_check`, corrected 2026-09-13), and the seam handlers write no audit entries of their own - the engine audits every panel write; `bindings.audit_log_entry` files the Forwarding Rules section under category `rules`. Branding text + tier resolution are inlined in `bindings.py` (valid variant - the engine reads them through the bindings seam, so there is no separate `panel_branding.py` / `role_auth.py`). The panel is **ADMIN-ONLY**: `bindings.resolve_panel_role` returns exactly `"admin"` or `"none"` (Administrator / Manage Server, or the configured `manager_role_id`). There is no Mod tier, no `MOD_ALLOWED_CATEGORIES` binding, and no `PanelNode.mod_allowed` flags in relay's tree; `manager_role_id` is a **full delegation** of admin access (relay's equivalent of the fleet's Panel Access Roles), never a limited tier. (The engine's mod machinery was stripped from the masters fleet-wide on 2026-08-06 - `PanelNode.mod_allowed` and `MOD_ALLOWED_CATEGORIES` no longer exist anywhere, so do not go looking for them.) `admin/admin_cog.py` is the only `def setup(...)` under `admin/`, so discovery picks up exactly it. |
-| `storage/` | **Vendored `storage_engine`**. `storage/settings/` is the bot-owned seam: `bindings.py`, `collections.py` (the collection registry plus the concrete `DatabaseManager` and the shared `db_manager`), and `user_preferences.py` (members' privacy choices, read on the forwarding path). (Corrected 2026-09-13: this row named `define_collections.py` and `manager.py`, which no longer exist.) The bespoke `database/` package it replaced is gone; `database_properties.py` is gone too - the engine base builds the per-collection accessor map (`db_manager.<key>`) itself. |
+| `storage/` | **Vendored `storage_engine`**. `storage/settings/` is the bot-owned seam: `bindings.py`, `collections.py` (the collection registry plus the concrete `DatabaseManager` and the shared `db_manager`), and `user_preferences.py` (members' privacy choices, read on the forwarding path). (Corrected 2026-09-13: this row named `define_collections.py` and `manager.py`, which no longer exist.) The bespoke `database/` package it replaced is gone; `database_properties.py` is gone too - the engine base builds the per-collection accessor map (`db_manager.<key>`) itself. Change watchers (2026-12-05): `WATCHED_COLLECTIONS` = `guild_settings` + `user_preferences`; with a live change stream a dashboard save drops the engine's cached settings at once and a listener in `user_preferences.py` empties the privacy cache. `guild_settings.watch_ignore_fields = ("lifetime_forwarded",)` so the forwarder's own counter bump drops nothing. Without a replica set the engine logs one warning, retries in the background, and the TTLs apply. |
 | `storage/bot_specific/relay/` | Relay's domain layer - **master-owned**, authored in `../../EmpireSystems/storage_engine/bot_specific/relay/` and vendored here. Grouped by feature: `guild/` (`guild_manager.py`, `constants.py`, `permissions.py`), `forwarding/` (`rule_schema.py`), `audit/` (`writer.py`), plus flat `exceptions.py` / `utils.py` (plumbing, deliberately not directories). Reaches Mongo through the engine's pymongo connection. Import the singletons from the facade: `from storage.bot_specific.relay import db_manager, guild_manager, audit_log, premium_manager`. Entitlement-backed premium was **promoted out of here into the shared engine** (`storage.premium` - bot-agnostic `PremiumManager` + `PremiumState`, DB name injected); this package's `__init__.py` still wires the relay-specific singleton (`db_name="discord_forwarding_bot"`, opt-in `premium_subscriptions` legacy migration, and the premium-cache-invalidation hook into `GuildManager`). |
 | `logger/` | Bot-owned email `ErrorReporter` add-on (`error_reporter.py`, `email_templates.py`, `reporting_types.py`) - the survivor of the old logging package; wired onto the root logger in `Relay.py` (ERROR+ → email). Structured logging comes from the vendored loguru `storage.log`; `Relay.py` calls `setup_application_logging` (loguru sinks + stdlib→loguru intercept on root) and then hangs the email `ReportingHandler` off root, so an ERROR renders once via loguru and is queued for email. (Email transport is moving to Proton.) |
 | `status/` | Presence / idle rotation. |
@@ -156,7 +156,9 @@ the fleet is vendored; relay matches it.
 ## Forwarding switch, audit categories, migrations (2026-09-13)
 
 - `features.forwarding_enabled` is the one master switch: the forwarder, the panel and the
-  dashboard all read and write it, and a missing key means ON everywhere. The old top-level
+  dashboard all read and write it, and a missing key means ON everywhere. Since 2026-12-04 a
+  cross-server copy also honours the DESTINATION server's switch: off means the copy is
+  skipped, with no broken-rule strike and no daily-limit charge. The old top-level
   `is_enabled` field is no longer read or written by anything (older documents may still
   carry it).
 - Audit categories: `rules` for anything about a rule (wizard create, panel delete, bot
@@ -165,4 +167,169 @@ the fleet is vendored; relay matches it.
 - Relay's migrations live in `../../TestsAndMigrations/Stygian-Relay/migrations/scripts/`
   (dry run by default, `--apply`, `--rollback <backup>`; run from that folder with
   `python -m migrations.scripts.<name>`).
+
+## Daily limit, premium lapse, runtime config (2026-12-04)
+
+- **The daily limit is reserved before sending.** `forward.py` calls
+  `guild_manager.reserve_daily_slots(gid, n_accepted_rules, daily_limit)`: a conditional `$inc`
+  on `daily_counters` that only matches while `count + take <= limit` (partial grants when
+  fewer are left, never an upsert; a missing day doc is seeded by `get_daily_message_count`
+  first). Rules are served in stored order (creation order) until the grant runs out; unused
+  slots go back through `release_daily_slots` in a `finally`. `log_forwarded_messages` no longer
+  touches `daily_counters` - counting there too would charge every copy twice. Each log entry
+  carries `charged_day` (the UTC day whose allowance paid for it), and the first-of-day seed
+  skips entries charged to another day, so a copy reserved before midnight and logged after
+  it is not charged to both days (entries without the field count by `forwarded_at`). The
+  stored count can only exceed the limit when that seed already does (for example a premium
+  server that lapsed mid-day). The reservation and the refund run under `asyncio.shield`: a
+  message cancelled mid-write still gets its granted slots handed back. Running out of
+  reservation attempts returns `exhausted=True`; `forward.py` then skips the message with a
+  warning, posting no notice and counting no denial. The Daily Limit Notice is posted only
+  after the copies were sent, refunded and logged, and its send swallows every error.
+- **Premium is checked at use time; nothing is switched off when it lapses** (owner ruling
+  2026-12-05, replacing the 2026-12-04 switch-off design, which never shipped). A lapsed
+  server's rules and settings are never written. `guild_manager.get_guild_limits(gid,
+  settings=...)` returns two rule caps: `max_rules` (how many may be switched ON - paid
+  premium only, so the grace never lets more on; `add_rule`, the panel wizard and the
+  dashboard's create gate on it) and `run_max_rules` (how many active rules FORWARD now, or
+  None for no run-time cap). Switching an existing rule on (`update_rule` on both sides) is
+  gated by `switch_on_gate`, a `$expr` evaluated inside the write: it matches when the rule
+  is ALREADY on as stored (an edit, never refused; the rule editor always sends `is_active`)
+  or the OTHER active rules are under `max_rules`, so only a real off -> on change is gated
+  and two saves cannot race past it. `run_max_rules` applies only to a server with premium
+  HISTORY (`PremiumAccess.capped`): the premium cap while paid or in grace, else the free
+  cap. A server that never had premium, and an unreadable premium state, have no run-time
+  cap: everything stored as on forwards (owner ruling 2026-12-05: never-premium servers are
+  only blocked from switching on). `daily_limit` and the branding check
+  (`get_premium_access(...).active`) use the same effective state. `forward.py` serves only
+  `rules_within_cap(rules, run_max_rules)`: the oldest active rules by `created_at` (a rule
+  without one counts as oldest, ties by stored order); `rules_beyond_cap` is the rest. The
+  dashboard mirrors the decision in `dashboard/services/premium.py` (`premium_access`,
+  `premium_rule_notices`, its own `PREMIUM_LAPSE_GRACE_DAYS` copy) and a test pins both
+  sides to the same answers, including the exact instant the grace ends.
+- **What premium is decided from.** `premium_reading_from(state_doc, records, now)` reads
+  the `premium_state` doc and the guild's `entitlements` records into `{flagged, expires_at,
+  history, ended_at, live, live_until, latest_grant}`, cached as one value in
+  `premium_cache`; `premium_access_from(reading, lapse, now_ts)` decides at use time. Paid =
+  the state flagged and unexpired, OR a live record (not deleted, not used up, started, its
+  `ends_at` not passed), so a stale `premium_state` (a recompute that failed after the
+  upsert) never caps or brands a paying server; a deleted, used-up, ended or not-yet-started
+  record never grants. History = an entitlement record that ACTUALLY granted premium for
+  some time, or a state flagged premium; a `premium_state` doc saying NOT premium is not
+  evidence (`recompute_state` upserts one for any scope). `granted_span(record, now)` (bot)
+  / `_granted_span` (dashboard) judge it by the engine's own rule (`premium/state.py`
+  `entitlement_is_active`) over the record's life: start = `starts_at` but never before
+  `first_seen_at` (the engine writes it on every insert; a record with no `starts_at`, such
+  as a Discord test entitlement, started when first stored; with neither the start is
+  unknown: history, but it opens no new episode); end = the earliest of its passed
+  `ends_at` and its removal (the engine's set-once `deleted_at`, else `swept_at` /
+  `last_updated_at`). It never granted when not started, or ended at or before its start
+  (removed before it started, stored already removed): such a server is never-premium. A
+  used-up (consumed) record never granted, whenever it was used up (decided 2026-12-05):
+  relay uses a consumable up right after recording it (`commands/premium/cog.py`
+  `_maybe_consume`) and grants nothing in exchange, and judging it by `consumed_at` made a
+  use in the same second "never premium" but one a second later a lapse with a grace and a
+  notice. While unused it is live, so the server is premium for that moment (state.py). An
+  unmapped SKU (tier "unknown") grants like any other. `ended_at` = the latest end over the
+  granting records and the state's own expiry once passed. `latest_grant` = the latest
+  `granted_until` over the records: a record's end when firm (its `ends_at` or set-once
+  `deleted_at`), else its start (a removal known only from re-stampable `swept_at` /
+  `last_updated_at` proves only the start). An episode is premium granted again after the
+  recorded end, however it shows: a later start, or the SAME record renewed (its `ends_at`
+  moved later, or live again and removed later with a new `deleted_at`); a re-stamp of a
+  record that already ended moves neither, so it opens nothing. The lapse record's
+  `ended_at` caps the end (min) and stands in when no end exists, but only within the same
+  episode: `lapse_end_in_episode` ignores an end before `latest_grant`.
+  Every plan label and tier shown comes from the same reading: `premium_plan_from` /
+  `guild_manager.get_premium_plan` on the bot (`/premium status`, the panel's premium
+  description) and `premium_plan` on the dashboard (`get_premium_status`, so the Plan page
+  and the overview chip), pinned to each other by a test. Premium exactly when
+  `PremiumAccess.premium`; by the stored state it shows the state's tiers and expiry, by a
+  live record alone that record's `tier`, else `PREMIUM_TIER_LABEL` ("premium"), and its
+  end. Never "free" while premium.
+- **The grace and the one notice per lapse.** Grace is `PREMIUM_LAPSE_GRACE_DAYS` (3) in the
+  master `guild/constants.py`, from `ended_at`: in grace while `now < ended_at + 3 days`. So
+  neither a restart nor kicking and re-inviting the bot (which deletes the settings document)
+  restarts it, and a premium that ended long ago gets no fresh grace. State is
+  `guild_settings.premium_lapse` (`first_seen_at`, `ended_at` = the earliest end seen this
+  episode and only ever lowered, `history_claim_at`, `settled_at`; Unix seconds, no TTL),
+  written only by `check_premium_lapse` (every write conditional on what it read; a record
+  from an earlier episode is replaced) and removed when premium returns. `settled_at` is
+  set once the grace is over and the history entry is written. The sweep reads only what
+  CHANGED (2026-12-05): `PremiumLapse.sweep` keeps a mark in `bot_settings` (`_id`
+  `PREMIUM_SWEEP_MARK_ID`: `since` = the previous run's start less
+  `PREMIUM_SWEEP_OVERLAP_SECONDS` (300), plus `retry` = servers whose check raised),
+  saved only after every candidate was checked. With a mark,
+  `find_premium_lapse_candidates(now, since=...)` returns the unsettled lapse records, the
+  `premium_state` docs rewritten after `since` that are not premium now, states whose
+  `expires_at` fell in `(since, now]`, entitlement records whose `ends_at` fell in it or
+  that were removed (`last_updated_at`) after `since` (for a state a failed
+  recompute left stale), and settings documents created after `since` (a re-invite after a
+  kick, which deletes the lapse record); each is a range read on an index declared in
+  `storage/settings/collections.py` (`premium_lapse_open` partial, `relay_settings_created`,
+  `relay_premium_changed`, `relay_premium_expiry`, `relay_entitlement_ends`,
+  `relay_entitlement_changed`), so a run costs what changed, not the server count: a
+  never-premium or long-lapsed server is not read at all. A mark that cannot be right
+  (`since` missing, not a time, or later than now; `retry` not a list of ids) is ignored
+  with one warning (`get_premium_sweep_mark(now)`). Without a usable mark (first run, or
+  lost) it is the full scan: every not-premium state AND every guild with an entitlement
+  record that no longer grants (removed or past its `ends_at`, not used up), so a lapse
+  that shows only in the records (no state doc after a failed recompute) is found; it
+  skips settled lapses whose state doc and records did not change after `settled_at`.
+  That record scan reads every such record once, which is acceptable only because it runs
+  only without a mark. The premium events and the state-change hook
+  still check a server at once. The history lookup
+  reads at most one entry (`guild_id` + action + `payload.ended_at >= latest_grant`,
+  earliest first, projected to `payload.ended_at` / `payload.notice`), served by the
+  partial index `premium_lapse_history` that `storage/settings/collections.py` declares on
+  `audit_logs` (built by the engine at startup). Note `audit_logs` has a 365-day TTL, so
+  after a year the entry no longer carries the end across a kick and re-invite. Each lapse episode gets exactly one
+  change-history entry (`audit_logs`, `premium_lapse_grace` under `premium`, written directly
+  by `_write_lapse_history` behind the `history_claim_at` claim, taken over after
+  `PREMIUM_LAPSE_HISTORY_CLAIM_SECONDS`), whether or not the notice is ever delivered. It
+  carries `ended_at` / `grace_ends_at` (lowered with `$min`, never raised) and the notice's
+  state `payload.notice`: `due`, `sending`, `posted`, `nowhere`, `gave_up`, `not_sent`.
+  After kicking and re-inviting the bot the new record takes its `ended_at` from the entry,
+  so a re-stamped entitlement record moves neither the grace nor the notice.
+  `commands/forward/premium_lapse.py` sweeps every 30 minutes and on the premium cog's
+  `premium_expired` / `premium_revoked` / `premium_granted` events; the facade's premium
+  state-change hook also runs the check at once. The notice is owed only inside the grace
+  (a lapse first seen after it is `not_sent`; the panel and dashboard notes cover it), is
+  claimed on the entry (`due` -> `sending`, `claim_premium_lapse_notice`) before it is
+  posted, so it never goes out twice (a crash while `sending` means no post, never a second
+  one), and settled by `finish_premium_lapse_notice`: no log channel, a missing or foreign
+  channel, 403 or 404 = `nowhere`, never retried; a 5xx, 429, timeout or a failure before
+  the send = back to `due` for a later sweep, `gave_up` after `PREMIUM_LAPSE_NOTICE_ATTEMPTS`
+  (6). The dashboard's Change history says when no notice could be posted (including an
+  entry still `due` or `not_sent` after the grace; `sending` after it reads "may not have
+  been posted", since the bot stopped mid-send). The
+  Forwarding rules list in the panel and on the dashboard marks rules beyond `run_max_rules`
+  as not forwarding ("over the premium limit", or "premium expired" after the grace) and, in
+  the grace, the ones beyond the free cap with the date they stop; the notes disappear once
+  those rules are paused or deleted or premium returns. A server with no run-time cap gets
+  no notes.
+- **Premium reads fail safe and are not retried per message.** `_premium_reading` and
+  `get_plan_caps` keep the last good value in-process; a failed read falls back to it, so a
+  paying server is never cut off by an outage, and since the reading carries `expires_at`
+  a time-limited grant still ends on time (then its grace). With no earlier reading (cold
+  start, DB down) the "unknown" reading fails OPEN: premium limits, no run-time cap, nothing
+  recorded or posted; plan caps fall back to `DEFAULT_BOT_SETTINGS`. After a failed read no
+  new read is tried for `PREMIUM_READ_RETRY_SECONDS` (45) per guild (`_monotonic` is the
+  clock, overridable in tests). The hot path adds no DB read: premium comes from
+  `premium_cache` (300 s) and the settings document is the one `forward.py` already read.
+- **Cooldowns are claimed, not read then stamped.** The Daily Limit Notice (`daily_warn`, 10 min)
+  and the branding line (`branding`, `branding_cooldown_minutes`) go through
+  `guild_manager.claim_runtime_state`: one upsert on `_id = "{guild_id}:{key}"` filtered on
+  `updated_at <= now - cooldown`; a recent entry makes the upsert collide on `_id` and the
+  `DuplicateKeyError` means "someone else holds it". `_id` is always unique, so this does not
+  depend on the `(guild_id, key)` index. Entries written before 2026-12-04 have a random `_id`;
+  while the unique index exists they make that key's claim collide until the 24h TTL removes
+  them (fewer notices for at most a day after deploy, never more). Branding rolls its 20
+  percent first, so a losing roll never starts the cooldown. `get_runtime_state` /
+  `touch_runtime_state` remain (touch writes the same `_id`) but nothing in forward.py calls them.
+- `_ensure_indexes` builds each index in its own try with its own log line, so one failure
+  never skips the TTL indexes after it.
+- `forward.py` re-reads `forward_rate_per_second` / `branding_cooldown_minutes` from
+  `bot_settings` at most once per `_RUNTIME_CONFIG_TTL_SECONDS` (60), and applies a new rate to
+  live per-guild buckets.
 

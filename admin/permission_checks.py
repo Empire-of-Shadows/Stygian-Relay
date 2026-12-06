@@ -140,13 +140,19 @@ def dangerous_role_permissions(role: discord.Role) -> list[str]:
     return [_DANGEROUS_LABELS[p] for p in DANGEROUS_ROLE_PERMISSIONS if getattr(perms, p, False)]
 
 
+def _md_name(role: discord.Role) -> str:
+    """A role's name for a markdown message: a ``*`` or ``_`` in it is shown as typed
+    instead of turning the rest of the message bold or italic."""
+    return discord.utils.escape_markdown(role.name)
+
+
 def dangerous_role_message(role: discord.Role) -> str | None:
     """The refusal for a bot-assigned role that carries dangerous permissions, or None."""
     found = dangerous_role_permissions(role)
     if not found:
         return None
     return (
-        f"**@{role.name}** has {', '.join(found)}, so the bot will not hand it out: "
+        f"**@{_md_name(role)}** has {', '.join(found)}, so the bot will not hand it out: "
         f"members would get those powers without an admin choosing them.\n\n"
         f"Pick a role without them, or remove them from the role in Server Settings > Roles."
     )
@@ -189,7 +195,7 @@ def check_assignable_role(
 
     if role.managed:
         return False, (
-            f"**@{role.name}** is managed by an integration (a bot role, the "
+            f"**@{_md_name(role)}** is managed by an integration (a bot role, the "
             f"Server Booster role, or a subscription role), so Discord does not "
             f"allow anyone to assign it.\n\n"
             f"Pick a normal role instead."
@@ -198,9 +204,9 @@ def check_assignable_role(
     if role >= guild.me.top_role:
         bot_role = guild.me.top_role
         return False, (
-            f"The bot's highest role must be **above** **@{role.name}** in the role hierarchy.\n\n"
-            f"**@{role.name}** is at position {role.position}, but the bot's top role "
-            f"(**@{bot_role.name}**) is at position {bot_role.position}.\n"
+            f"The bot's highest role must be **above** **@{_md_name(role)}** in the role hierarchy.\n\n"
+            f"**@{_md_name(role)}** is at position {role.position}, but the bot's top role "
+            f"(**@{_md_name(bot_role)}**) is at position {bot_role.position}.\n"
             f"Move the bot's role higher in Server Settings > Roles."
         )
 
@@ -244,7 +250,7 @@ def check_delegation_role(
 
     if role.managed:
         return False, (
-            f"**@{role.name}** is managed by an integration (a bot role, the "
+            f"**@{_md_name(role)}** is managed by an integration (a bot role, the "
             f"Server Booster role, or a subscription role). Discord grants it "
             f"automatically, so access through it would not be under your "
             f"control.\n\nPick a normal role instead."

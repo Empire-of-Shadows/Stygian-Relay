@@ -122,11 +122,20 @@ export interface Rule {
   schema_version: number;
   created_at: string | null;
   updated_at: string | null;
+  /**
+   * Set when this rule is switched on beyond what the server's premium allows right now:
+   * why it is not forwarding, or (in the grace period after premium ended) when it stops.
+   * Nothing is ever switched off for premium. Sent by the rules list and the single-rule
+   * read; absent on a create's response.
+   */
+  premium_notice?: string | null;
 }
 
 export interface RulesResponse {
   rules: Rule[];
   count: number;
+  /** The page-level version of the rules' premium_notice, or null. */
+  premium_notice: string | null;
 }
 
 export interface DailyCount {
@@ -205,6 +214,14 @@ export interface PremiumStatus {
   expires_at: string | null;
   max_rules: number;
   daily_limit: number;
+  /** How many active rules forward right now; null for no run-time cap. */
+  run_max_rules: number | null;
+  /** Premium ended and its features still work until grace_ends_at. */
+  in_grace: boolean;
+  /** Premium ended and the grace period is over: the free limits apply. */
+  premium_expired: boolean;
+  /** Unix seconds; null while no end time is known yet. */
+  grace_ends_at: number | null;
   plans: PlanLimits;
 }
 
@@ -290,6 +307,12 @@ export interface RulesOverview {
   paused: number;
   cross_guild: number;
   max_rules: number;
+  /** How many active rules forward right now; null for no run-time cap. */
+  run_max_rules: number | null;
+  /** Premium ended and its features still work until grace_ends_at. */
+  in_grace: boolean;
+  /** Unix seconds; null while no end time is known yet. */
+  grace_ends_at: number | null;
   idle_active: number;
   newest_at: string | null;
   routes: OverviewRoute[];
@@ -316,6 +339,12 @@ export interface PlanOverview {
   expires_at: string | null;
   max_rules: number;
   daily_limit: number;
+  /** How many active rules forward right now; null for no run-time cap. */
+  run_max_rules: number | null;
+  /** Premium ended and its features still work until grace_ends_at. */
+  in_grace: boolean;
+  /** Unix seconds; null while no end time is known yet. */
+  grace_ends_at: number | null;
 }
 
 export interface ConfigOverview {

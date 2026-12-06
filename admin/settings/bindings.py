@@ -160,7 +160,19 @@ async def audit_log_entry(
 
     A change to the Forwarding Rules list (a panel delete) is filed under "rules", the
     category the dashboard's "Forwarding rules" filter reads; everything else is "settings".
+
+    A Feature Toggles switch is an Enabled/Disabled choice whose saves the engine reports
+    as choice lists (``["off"]``); they are recorded as the bools the setting stores, the
+    same values its old Enable/Disable button recorded, because the dashboard's change
+    history reads ``new_value`` as on/off and a non-empty list would always read as on.
     """
+    if section == "features":
+        # Lazy, as the engine's own seam lookups are: panel_configs pulls in the whole
+        # panel engine, which this module must not load just by being imported.
+        from .panel_configs import FEATURE_SWITCH_KEYS, switch_choice_as_bool
+        if key in FEATURE_SWITCH_KEYS:
+            old_value = switch_choice_as_bool(old_value)
+            new_value = switch_choice_as_bool(new_value)
     await audit_log.log(
         "rules" if section == "forwarding_rules" else "settings",
         str(guild_id),

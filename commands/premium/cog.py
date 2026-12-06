@@ -324,29 +324,69 @@ class PremiumCog(commands.Cog):
         # time-limited grant has lapsed; reading the stored state alone kept showing
         # "Premium Active" with an expiry in the past.
         await self.premium_manager.is_premium_guild(gid)
-        state = await self.premium_manager.get_guild_state(gid)
-        limits = await self.guild_manager.get_guild_limits(gid) if self.guild_manager else {}
+        if self.guild_manager:
+            # The same premium reading the limits come from, so the label always matches
+            # what the server gets (premium by a live entitlement even when the stored
+            # state was not recomputed).
+            plan = await self.guild_manager.get_premium_plan(gid)
+            limits = await self.guild_manager.get_guild_limits(gid)
+        else:
+            state = await self.premium_manager.get_guild_state(gid)
+            plan = {
+                "premium": state.is_premium,
+                "tiers": list(state.tiers) or [state.tier],
+                "expires_at": int(state.expires_at.timestamp()) if state.expires_at else None,
+            }
+            limits = {}
 
         embed = discord.Embed(
             title="Premium Status",
-            color=discord.Color.gold() if state.is_premium else discord.Color.blurple(),
+            color=discord.Color.gold() if plan["premium"] else discord.Color.blurple(),
         )
-        if state.is_premium:
+        if plan["premium"]:
             embed.add_field(name="Status", value="✅ Premium Active", inline=True)
-            embed.add_field(name="Tier", value=", ".join(state.tiers) or state.tier, inline=True)
+            embed.add_field(name="Tier", value=", ".join(plan["tiers"]), inline=True)
             embed.add_field(
                 name="Expires",
-                value=(f"<t:{int(state.expires_at.timestamp())}:R>" if state.expires_at else "🌟 Never"),
+                value=(f"<t:{int(plan['expires_at'])}:R>" if plan["expires_at"] else "🌟 Never"),
                 inline=True,
             )
             embed.set_footer(text="Thank you for supporting Stygian Relay!")
+        elif limits.get("in_grace"):
+            # Premium ended, but its features keep working through the grace period.
+            ends = limits.get("grace_ends_at")
+            until = f"until <t:{int(ends)}:F>" if ends else "for 3 days after it ended"
+            embed.add_field(name="Status", value="Premium has ended", inline=True)
+            embed.description = (
+                f"Premium features keep working {until}: up to "
+                f"{limits.get('run_max_rules', '-')} active rules forward and "
+                f"{limits.get('daily_limit', '-')} messages a day. After that the free limits "
+                f"apply ({limits.get('free_max_rules', '-')} active rules, "
+                f"{limits.get('free_daily_limit', '-')} messages a day). New rules can only be "
+                f"switched on up to the free limit of {limits.get('max_rules', '-')}. Nothing "
+                "is deleted or changed, and renewing premium brings everything back at once."
+            )
         else:
             embed.add_field(name="Status", value="Free Tier", inline=True)
             embed.description = (
                 "Premium raises the rule and daily limits and removes the credit line from "
                 "forwarded copies. It is not on sale yet."
             )
-        if limits:
+            if limits.get("premium_expired"):
+                embed.description += (
+                    "\n\nThis server's premium has expired. Rules switched on beyond the free "
+                    "limit stay on but do not forward until premium is renewed."
+                )
+        if limits and limits.get("in_grace"):
+            # More may be forwarding than may be switched on until the grace ends: say both.
+            embed.add_field(
+                name="Rules Forwarding Now", value=str(limits.get("run_max_rules", "-")), inline=True,
+            )
+            embed.add_field(
+                name="Rules You Can Switch On", value=str(limits.get("max_rules", "-")), inline=True,
+            )
+            embed.add_field(name="Daily Limit Now", value=str(limits.get("daily_limit", "-")), inline=True)
+        elif limits:
             embed.add_field(name="Max Rules", value=str(limits.get("max_rules", "-")), inline=True)
             embed.add_field(name="Daily Limit", value=str(limits.get("daily_limit", "-")), inline=True)
         await interaction.followup.send(embed=embed, ephemeral=True)

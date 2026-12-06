@@ -48,6 +48,37 @@ export function reasonColor(reason: string): string {
   return REASON_META[reason]?.color ?? "var(--muted)";
 }
 
+/** The rule caps a page shows, as the API sends them. */
+export interface RuleCaps {
+  /** How many rules may be switched on. */
+  max_rules: number;
+  /** How many active rules forward right now; null for no run-time cap. */
+  run_max_rules: number | null;
+  /** Premium ended and its features still work until grace_ends_at. */
+  in_grace: boolean;
+  /** Unix seconds; null while no end time is known yet. */
+  grace_ends_at: number | null;
+}
+
+/** When the grace period after premium ended runs out, in words. */
+export function graceEndText(caps: RuleCaps): string {
+  return caps.grace_ends_at
+    ? `until ${new Date(caps.grace_ends_at * 1000).toLocaleString()}`
+    : "for 3 days after premium ended";
+}
+
+/**
+ * "5 of 15 active", or, in the grace period after premium ended (when more rules forward
+ * than may be switched on), both numbers in words: "5 on, up to 40 forward until <date>;
+ * 3 can be switched on".
+ */
+export function activeRulesText(active: number, caps: RuleCaps): string {
+  if (caps.in_grace && caps.run_max_rules !== null) {
+    return `${active} on, up to ${caps.run_max_rules} forward ${graceEndText(caps)}; ${caps.max_rules} can be switched on`;
+  }
+  return `${active} of ${caps.max_rules} active`;
+}
+
 /** "premium, extra" -> "Premium, Extra". Falls back to "Free". */
 export function planLabel(tier: string, tiers: string[]): string {
   const parts = tiers.length > 0 ? tiers : [tier || "free"];

@@ -40,7 +40,12 @@ export function guildSignals(
     {
       key: "rules",
       value: rules ? formatCount(rules.active) : "-",
-      label: rules ? `Active rules - of ${rules.max_rules}` : "Active rules",
+      // In the grace period after premium ended more forward than may be switched on.
+      label: rules
+        ? rules.in_grace && rules.run_max_rules !== null
+          ? `Active rules - up to ${rules.run_max_rules} forward until premium's grace ends`
+          : `Active rules - of ${rules.max_rules}`
+        : "Active rules",
     },
     {
       key: "blocked",

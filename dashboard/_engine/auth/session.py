@@ -39,11 +39,33 @@ logger = logging.getLogger(__name__)
 
 SESSION_SCHEMA_VERSION = 2
 
+# Sliding expiry is written at most once per this many seconds per session (2026-12-05, the
+# same interval and rule as the main site's SESSION_TOUCH_INTERVAL_SECONDS). Every signed-in
+# request used to write the shared session; a page and its follow-up calls now share one
+# write. Each write sets the expiry this much PAST the lifetime, so a session still never ends
+# sooner than SESSION_MAX_AGE_DAYS after its latest request (see get_session). The throttle
+# keeps no memory of its own: it is read off the stored expires_at.
+SESSION_TOUCH_INTERVAL_SECONDS = 300
+
 # How long a session's cached guild list is trusted before a transparent refresh.
 GUILDS_REFRESH_TTL_SECONDS = 300
 
+# How long one process's claim on a session's guild refresh holds (2026-12-05, the same
+# lease the main site uses). The claim makes the snapshot look fresh to every other
+# dashboard process and the main site for this long; a process that dies mid-refresh is
+# retried once it lapses, like the 60 s back-off after a failed refresh.
+GUILDS_REFRESH_LEASE_SECONDS = 60
+
 _TOKEN_URL = f"{DISCORD_API_BASE}/oauth2/token"
 _HTTP_TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+
+# Total bound on each Discord call in the guild refresh (2026-12-05, the main site uses the
+# same 15 s). ``_HTTP_TIMEOUT`` is per phase (connect, each read, ...), so on its own a slow
+# answer could keep one call going indefinitely. A refresh makes at most two calls, so with
+# this bound it always finishes well inside its own GUILDS_REFRESH_LEASE_SECONDS claim and no
+# other process can claim the same session while it is still running. A call that runs out
+# counts as a failed call and takes the usual back-off.
+DISCORD_CALL_TOTAL_SECONDS = 15
 
 # Single-flight locks per session token so concurrent requests don't stampede
 # Discord. Bounded LRU: a token seen once would otherwise leave a Lock in memory
@@ -102,7 +124,17 @@ async def create_session(
 
 
 async def get_session(token: str) -> dict[str, Any] | None:
-    """Look up session, slide expiration, return doc or None."""
+    """Look up session, slide expiration (throttled, see below), return doc or None.
+
+    Sliding expiration is written only when the stored expiry is less than a full lifetime
+    away. A throttled write (this one or the main site's) sets it a lifetime PLUS
+    SESSION_TOUCH_INTERVAL_SECONDS ahead, so that means "last written more than the interval
+    ago"; an unthrottled writer's expiry (exactly a lifetime) makes the next hit write at
+    once. Either way, after every hit the stored expiry is at least now + the lifetime, so
+    neither the expiry check here nor the TTL index on expires_at can end a session sooner
+    than SESSION_MAX_AGE_DAYS after its latest request. Writes that change real state (login,
+    logout, token rotation, guild refresh, CSRF token) are separate and never throttled.
+    """
     doc = await db.shared_sessions().find_one({"token": token})
     if doc is None:
         return None
@@ -113,13 +145,15 @@ async def get_session(token: str) -> dict[str, Any] | None:
     if expires_at < now:
         await delete_session(token)
         return None
-    new_expires = now + timedelta(days=SESSION_MAX_AGE_DAYS)
-    await db.shared_sessions().update_one(
-        {"token": token},
-        {"$set": {"last_accessed": now, "expires_at": new_expires}},
-    )
-    doc["last_accessed"] = now
-    doc["expires_at"] = new_expires
+    lifetime = timedelta(days=SESSION_MAX_AGE_DAYS)
+    if expires_at < now + lifetime:
+        new_expires = now + lifetime + timedelta(seconds=SESSION_TOUCH_INTERVAL_SECONDS)
+        await db.shared_sessions().update_one(
+            {"token": token},
+            {"$set": {"last_accessed": now, "expires_at": new_expires}},
+        )
+        doc["last_accessed"] = now
+        doc["expires_at"] = new_expires
     return doc
 
 
@@ -141,26 +175,54 @@ def _is_stale(fetched_at: datetime | None, ttl: int = GUILDS_REFRESH_TTL_SECONDS
     return (datetime.now(timezone.utc) - fetched_at).total_seconds() >= ttl
 
 
+async def _post_token_refresh(refresh_token: str):
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        return await client.post(
+            _TOKEN_URL,
+            data={
+                "client_id": DASHBOARD_CLIENT_ID,
+                "client_secret": DASHBOARD_CLIENT_SECRET,
+                "grant_type": "refresh_token",
+                "refresh_token": refresh_token,
+            },
+            headers={"Content-Type": "application/x-www-form-urlencoded"},
+        )
+
+
 async def _refresh_access_token(refresh_token: str) -> dict | None:
+    """Exchange the refresh token for new tokens. ``None`` on any failure (transport error,
+    no answer within DISCORD_CALL_TOTAL_SECONDS, non-200, unreadable body); the caller then
+    backs off and saves nothing."""
     try:
-        async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-            resp = await client.post(
-                _TOKEN_URL,
-                data={
-                    "client_id": DASHBOARD_CLIENT_ID,
-                    "client_secret": DASHBOARD_CLIENT_SECRET,
-                    "grant_type": "refresh_token",
-                    "refresh_token": refresh_token,
-                },
-                headers={"Content-Type": "application/x-www-form-urlencoded"},
-            )
+        resp = await asyncio.wait_for(
+            _post_token_refresh(refresh_token), DISCORD_CALL_TOTAL_SECONDS
+        )
+    except asyncio.TimeoutError:
+        logger.warning("OAuth token refresh timed out after %s s", DISCORD_CALL_TOTAL_SECONDS)
+        return None
     except httpx.HTTPError as e:
         logger.warning("OAuth token refresh error: %s", e)
         return None
     if resp.status_code != 200:
         logger.info("OAuth token refresh failed: %s", resp.status_code)
         return None
-    return resp.json()
+    try:
+        payload = resp.json()
+    except Exception as e:
+        logger.warning("OAuth token refresh returned an unreadable body: %s", type(e).__name__)
+        return None
+    if not isinstance(payload, dict):
+        logger.warning("OAuth token refresh returned a %s, not an object", type(payload).__name__)
+        return None
+    return payload
+
+
+async def _get_guilds(access_token: str):
+    async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
+        return await client.get(
+            f"{DISCORD_API_BASE}/users/@me/guilds",
+            headers={"Authorization": f"Bearer {access_token}"},
+        )
 
 
 async def _backoff(token: str, session: dict, updates: dict | None = None) -> dict:
@@ -173,8 +235,40 @@ async def _backoff(token: str, session: dict, updates: dict | None = None) -> di
     return session
 
 
+async def _claim_guild_refresh(token: str, latest: dict) -> bool:
+    """Atomically claim this session's guild refresh. True for exactly one caller.
+
+    Discord rotates the refresh token on every use, and the session store is shared by
+    every bot dashboard and the main site, so two processes refreshing the same session at
+    once leave one of them holding a dead token. The in-process lock only covers one
+    process; this conditional update covers all of them. It only matches while the stored
+    snapshot (``guilds_fetched_at`` and ``refresh_token``) is still the one ``latest`` read,
+    and it moves ``guilds_fetched_at`` so the snapshot looks fresh for
+    ``GUILDS_REFRESH_LEASE_SECONDS``. Any other process then finds nothing to claim. If the
+    claimant dies, the snapshot turns stale again when the lease runs out and the next
+    request claims it. Same claim as the main site's ``_claim_guild_refresh``.
+    """
+    claimed_at = datetime.now(timezone.utc) - timedelta(
+        seconds=GUILDS_REFRESH_TTL_SECONDS - GUILDS_REFRESH_LEASE_SECONDS
+    )
+    result = await db.shared_sessions().update_one(
+        {
+            "token": token,
+            # The values exactly as read; None also matches a missing field.
+            "guilds_fetched_at": latest.get("guilds_fetched_at"),
+            "refresh_token": latest.get("refresh_token"),
+        },
+        {"$set": {"guilds_fetched_at": claimed_at}},
+    )
+    return result.matched_count > 0
+
+
 async def refresh_guilds_if_stale(session: dict) -> dict:
-    """Best-effort refresh of the session's cached Discord guild list."""
+    """Best-effort refresh of the session's cached Discord guild list.
+
+    Only the process that claims the refresh calls Discord (see ``_claim_guild_refresh``);
+    every other caller keeps the cached list. A failed refresh backs off about a minute and
+    still saves a just-rotated refresh token."""
     token = session.get("token")
     if not token or not session.get("access_token"):
         return session
@@ -188,6 +282,10 @@ async def refresh_guilds_if_stale(session: dict) -> dict:
         if not _is_stale(latest.get("guilds_fetched_at")):
             session["guilds"] = latest.get("guilds", session.get("guilds"))
             session["guilds_fetched_at"] = latest.get("guilds_fetched_at")
+            return session
+        # One refresh per session across every process; the others keep the cached list.
+        if not await _claim_guild_refresh(token, latest):
+            session["guilds"] = latest.get("guilds", session.get("guilds"))
             return session
 
         access_token = latest.get("access_token")
@@ -210,21 +308,30 @@ async def refresh_guilds_if_stale(session: dict) -> dict:
                     seconds=int(new_tokens["expires_in"])
                 )
 
+        # A guild fetch that fails in ANY way (transport error, non-200, unreadable body)
+        # backs off and still saves ``updates``: if the access token was just refreshed,
+        # Discord has already spent the old refresh token, so dropping the rotated one would
+        # leave the session unable to refresh ever again (2026-12-05, as the main site does).
+        # Running out of DISCORD_CALL_TOTAL_SECONDS is one of those failures.
         try:
-            async with httpx.AsyncClient(timeout=_HTTP_TIMEOUT) as client:
-                resp = await client.get(
-                    f"{DISCORD_API_BASE}/users/@me/guilds",
-                    headers={"Authorization": f"Bearer {access_token}"},
-                )
-        except httpx.HTTPError as e:
-            logger.warning("Guild refresh error: %s", e)
+            resp = await asyncio.wait_for(
+                _get_guilds(access_token), DISCORD_CALL_TOTAL_SECONDS
+            )
+        except Exception as e:
+            logger.warning("Guild refresh error: %s: %s", type(e).__name__, e)
             return await _backoff(token, session, updates)
 
         if resp.status_code != 200:
             logger.info("Guild refresh failed: %s", resp.status_code)
             return await _backoff(token, session, updates)
 
-        updates["guilds"] = resp.json()
+        try:
+            guilds = resp.json()
+        except Exception as e:
+            logger.warning("Guild refresh returned an unreadable body: %s", type(e).__name__)
+            return await _backoff(token, session, updates)
+
+        updates["guilds"] = guilds
         updates["guilds_fetched_at"] = datetime.now(timezone.utc)
         await db.shared_sessions().update_one({"token": token}, {"$set": updates})
         session.update(updates)

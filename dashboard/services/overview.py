@@ -20,6 +20,8 @@ Data sources, and the bot-side writers that fill them:
   - ``denial_counters``  per-(guild, UTC day, reason) blocked buckets, 90-day
                          TTL (``GuildManager.record_denial``)
   - ``daily_counters``   per-(guild, UTC day) forwarded quota counter, 3-day TTL
+                         (``GuildManager.reserve_daily_slots`` / ``release_daily_slots``:
+                         charged before a copy is sent, refunded if it is not)
   - ``premium_state``    derived premium status (``PremiumManager``)
   - ``audit_logs``       admin action trail. Two writers, both live as of 2026-08-13:
                          the bot's ``AuditLog`` (the ``/admin`` panel, premium events)
@@ -279,6 +281,11 @@ async def build_rules(gid: str, settings_doc: dict) -> dict:
         "paused": len(rules) - len(active),
         "cross_guild": cross_guild,
         "max_rules": int(limits["max_rules"]),
+        # In the grace period after premium ended more rules forward than may be switched
+        # on; the pages say both (run_max_rules null: no run-time cap).
+        "run_max_rules": limits["run_max_rules"],
+        "in_grace": bool(limits["in_grace"]),
+        "grace_ends_at": limits["grace_ends_at"],
         "idle_active": idle_active,
         "newest_at": _iso(newest),
         "routes": routes[:ROUTES_LIMIT],
@@ -353,6 +360,9 @@ async def build_plan(gid: str) -> dict:
         "expires_at": _iso(status.get("expires_at")),
         "max_rules": int(limits["max_rules"]),
         "daily_limit": int(limits["daily_limit"]),
+        "run_max_rules": limits["run_max_rules"],
+        "in_grace": bool(limits["in_grace"]),
+        "grace_ends_at": limits["grace_ends_at"],
     }
 
 

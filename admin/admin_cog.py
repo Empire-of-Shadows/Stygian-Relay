@@ -104,6 +104,20 @@ logger = logging.getLogger("AdminCog")
 _ANSWERS_ITSELF_KINDS = frozenset({"modal_input", "action"})
 
 
+def _bold_name(entity) -> str:
+    """A role, channel or category name in bold for a markdown message, escaped so a
+    ``*`` or ``_`` in it is shown as typed instead of breaking the formatting."""
+    return f"**{discord.utils.escape_markdown(entity.name)}**"
+
+
+def _created_entity_display(entity, *, is_role: bool, chan_kind: str) -> str:
+    """How a role or channel the panel just created is named in its confirmation: a
+    mention, except a category (which has none), shown as its bold name."""
+    if not is_role and chan_kind == "category":
+        return _bold_name(entity)
+    return getattr(entity, "mention", _bold_name(entity))
+
+
 class _InlinePickerPage:
     """The value picker drawn open on one menu page (``PanelNode.inline_pickers``).
 
@@ -1374,9 +1388,7 @@ class AdminCog(commands.Cog):
             _view_bi: list = [None]
 
             def _entity_display(entity) -> str:
-                if not _is_role and _chan_kind == "category":
-                    return f"**{entity.name}**"
-                return getattr(entity, "mention", f"**{entity.name}**")
+                return _created_entity_display(entity, is_role=_is_role, chan_kind=_chan_kind)
 
             def _create_retry_layout(
                 body: str, previous: str, previous_category: Optional[int] = None,
@@ -1554,7 +1566,7 @@ class AdminCog(commands.Cog):
                     await node.post_save_hook(mi, guild.id, new_vals)
                 if refresh_parent:
                     await refresh_parent()
-                placed = f" under **{category.name}**" if category is not None else ""
+                placed = f" under {_bold_name(category)}" if category is not None else ""
                 body = f"Created {_entity_display(entity)}{placed} and saved it to **{node.label}**."
                 if _is_role:
                     # Discord puts a new role at the bottom of the list, under every
@@ -3033,7 +3045,9 @@ class AdminCog(commands.Cog):
             names = []
             for rid in vals:
                 role = guild.get_role(int(rid))
-                names.append(f"@{role.name}" if role else f"Unknown ({rid})")
+                # The overview renders this as markdown.
+                names.append(f"@{discord.utils.escape_markdown(role.name)}" if role
+                             else f"Unknown ({rid})")
             return ", ".join(names)
 
         if node.kind == "option_select":

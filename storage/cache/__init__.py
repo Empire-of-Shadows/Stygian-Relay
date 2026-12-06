@@ -11,12 +11,21 @@ TTL + LRU); ``RedisCache`` is a reserved slot for a future shared/cross-process 
 ``ChangeStreamWatcher`` keeps a cache coherent with MongoDB in real time via change
 streams, degrading gracefully to TTL-only when change streams are unavailable.
 
-The backend a bot uses is chosen in its ``storage/bindings.py`` (``CACHE_BACKEND``); the
-engine never hard-codes one.
+The backend a bot uses is whatever its ``storage/settings/bindings.py`` ``build_cache()``
+returns (``LocalCache`` in every bot today). Engine coroutines use the backend's async
+``a*`` methods and sync callers the plain ones; keys are namespaced
+``"eos/<database>.<collection>:<cache_key>"`` (see ``backend.py``). Swapping in a network
+backend is more than a bindings change: see ``redis_backend.py`` for what is still needed.
 """
 
-from .backend import CacheBackend
+from .backend import CacheBackend, collection_namespace, database_namespace
 from .local import LocalCache
 from .coherency import ChangeStreamWatcher
 
-__all__ = ["CacheBackend", "LocalCache", "ChangeStreamWatcher"]
+__all__ = [
+    "CacheBackend",
+    "LocalCache",
+    "ChangeStreamWatcher",
+    "collection_namespace",
+    "database_namespace",
+]

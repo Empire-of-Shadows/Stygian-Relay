@@ -11,8 +11,12 @@ existing data is reused - no migration). Indexes are intentionally omitted for t
 collections: their index shapes are created by ``GuildManager.initialize_default_settings()`` /
 ``_ensure_indexes()`` (the historical source of truth, including the TTL indexes), and
 re-declaring them here would risk duplicate-name conflicts. Registering the collections still
-gives the engine awareness + access. ``user_preferences`` is the one exception - it is new, no
-GuildManager routine touches it, so it declares its own index below and the engine builds it.
+gives the engine awareness + access. ``user_preferences`` is the exception - it is new, no
+GuildManager routine touches it, so it declares its own index below and the engine builds it -
+and so are the indexes the premium-lapse check and its sweep need (one on ``audit_logs``,
+and two each on ``guild_settings``, ``premium_state`` and ``entitlements``): none of
+GuildManager's or PremiumManager's own indexes serves them, and their key shapes differ, so
+nothing conflicts.
 
 Relay's domain layer (``storage/bot_specific/relay/{guild,audit}``) was carried over from the
 retired bespoke ``database/`` package and expresses its queries against a motor-style collection
@@ -74,6 +78,58 @@ COLLECTIONS: dict[str, CollectionConfig] = {
     name: CollectionConfig(name=name, database=RELAY_DB, connection="primary", indexes=[])
     for name in _RELAY_COLLECTIONS
 }
+
+# guild_settings is watched (bindings.WATCHED_COLLECTIONS), and the forwarder bumps each
+# server's all-time ``lifetime_forwarded`` counter in it after every forwarded message. That
+# counter is the bot's own hot write, not a settings change, so it must not drop the
+# settings cache on every message (GuildManager.log_forwarded_messages).
+COLLECTIONS["guild_settings"].watch_ignore_fields = ("lifetime_forwarded",)
+
+# The premium-lapse check reads one server's "Premium has ended" change-history entry
+# (GuildManager.check_premium_lapse: guild_id + action "premium_lapse_grace", ended at or
+# after the current premium episode's start, earliest first, one document). No
+# GuildManager routine creates an index for it (its audit_logs indexes are guild_id +
+# created_at and the TTL), so it is declared here and the engine builds it on startup
+# (DatabaseManagerBase._create_all_indexes -> createIndexes, an online build that does not
+# block the live collection's reads or writes; a failure is logged and never stops the
+# bot). Partial on the action, so it only holds those entries and stays tiny.
+COLLECTIONS["audit_logs"].indexes = [
+    IndexModel(
+        [("guild_id", 1), ("payload.ended_at", 1)],
+        name="premium_lapse_history",
+        partialFilterExpression={"action": "premium_lapse_grace"},
+    ),
+]
+
+# The premium-lapse sweep (GuildManager.find_premium_lapse_candidates) runs every 30 minutes
+# and must cost what CHANGED, not how many servers there are. Its reads, all range or
+# equality reads on these indexes (built by the engine on startup like the one above; their
+# key shapes differ from GuildManager's and PremiumManager's own indexes, so nothing
+# conflicts):
+# - servers with a lapse record: partial on premium_lapse.first_seen_at, so it holds only
+#   servers that ever lapsed (a handful), keyed by settled_at for the open ones;
+# - premium_state docs the engine rewrote since the previous sweep (scope + updated_at);
+# - grants that ran out since then (scope + expires_at);
+# - entitlement records that ran out (scope + ends_at) or were removed or used up
+#   (scope + last_updated_at) since then, for a state a failed recompute left stale;
+# - servers that (re)joined since then (guild_settings created_at), since kicking the bot
+#   deletes a server's lapse record.
+COLLECTIONS["guild_settings"].indexes = [
+    IndexModel(
+        [("premium_lapse.settled_at", 1)],
+        name="premium_lapse_open",
+        partialFilterExpression={"premium_lapse.first_seen_at": {"$exists": True}},
+    ),
+    IndexModel([("created_at", 1)], name="relay_settings_created"),
+]
+COLLECTIONS["premium_state"].indexes = [
+    IndexModel([("scope", 1), ("updated_at", 1)], name="relay_premium_changed"),
+    IndexModel([("scope", 1), ("expires_at", 1)], name="relay_premium_expiry"),
+]
+COLLECTIONS["entitlements"].indexes = [
+    IndexModel([("scope", 1), ("ends_at", 1)], name="relay_entitlement_ends"),
+    IndexModel([("scope", 1), ("last_updated_at", 1)], name="relay_entitlement_changed"),
+]
 
 COLLECTIONS[USER_PREFERENCES] = CollectionConfig(
     name=USER_PREFERENCES,

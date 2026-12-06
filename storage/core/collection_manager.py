@@ -16,7 +16,7 @@ from pymongo import UpdateOne, InsertOne, DeleteOne, ReplaceOne, ReturnDocument
 from pymongo.errors import BulkWriteError, ConnectionFailure, OperationFailure
 
 from .collection_config import CollectionConfig
-from ..cache.backend import CacheBackend
+from ..cache.backend import CacheBackend, collection_namespace
 from ..cache.local import LocalCache
 from ..logging_compat import get_logger
 
@@ -73,10 +73,19 @@ class CollectionManager:
     """Manages CRUD operations for a specific collection with caching and optimization.
 
     Caching is routed through a pluggable ``CacheBackend`` (hit-first on reads,
-    invalidated on writes). If no backend is supplied a private ``LocalCache`` is created
-    so the manager works standalone; in a DatabaseManager all managers SHARE one backend
-    so the change-stream watcher can invalidate across collections. Cache keys are
-    namespaced ``"<collection>:<cache_key>"`` so invalidation is collection-scoped.
+    invalidated on writes). Only when no backend is supplied (``cache=None``) is a private
+    ``LocalCache`` created, so the manager works standalone; a backend that is passed in is
+    always used as given, even an empty one. In a DatabaseManager every manager SHARES the
+    one backend the bot built (``bindings.build_cache()``), so its ``max_size`` bounds all
+    of the bot's collections together and the change-stream watcher invalidates them all
+    through that single backend. Cache keys are
+    namespaced ``"eos/<database>.<collection>:<cache_key>"`` (``cache_namespace`` +
+    the caller's key) so invalidation is collection-scoped and two databases holding a
+    same-named collection never share or drop each other's entries.
+
+    Coroutines here use the backend's async ``a*`` methods; the sync
+    ``_invalidate_cache`` and ``cache_stats`` remain for sync callers (the public
+    ``GuildConfigStore``/``InteractionStateStore`` wrappers and bot seams).
     """
 
     def __init__(self, collection: AsyncCollection, config: CollectionConfig,
@@ -85,12 +94,18 @@ class CollectionManager:
         self.collection = collection
         self.config = config
         self.name = config.name
+        # Key prefix of every cache entry this manager owns.
+        self.cache_namespace = collection_namespace(config.database, config.name)
         self._default_cache_duration = default_cache_duration
-        self._cache: CacheBackend = cache or LocalCache(default_ttl=default_cache_duration)
+        # ``is not None``, never ``or``: an EMPTY LocalCache is falsy (it defines
+        # ``__len__``), and ``or`` would silently swap the caller's backend for a private one.
+        self._cache: CacheBackend = (
+            cache if cache is not None else LocalCache(default_ttl=default_cache_duration)
+        )
 
     def _ckey(self, cache_key: str) -> str:
         """Namespace a caller-supplied cache key under this collection."""
-        return f"{self.name}:{cache_key}"
+        return f"{self.cache_namespace}{cache_key}"
 
     def _stamp_update(self, update_dict):
         """Return an update with ``updated_at`` stamped, WITHOUT mutating the caller's
@@ -102,10 +117,19 @@ class CollectionManager:
         stamped['$set'] = {**stamped.get('$set', {}), 'updated_at': datetime.now(tz=timezone.utc)}
         return stamped
 
+    def _invalidate_scope(self, pattern: str = None) -> str:
+        """The invalidation pattern for this collection (optionally a sub-pattern)."""
+        return self._ckey(pattern) if pattern else self.cache_namespace
+
     def _invalidate_cache(self, pattern: str = None) -> None:
-        """Invalidate this collection's cached entries (optionally a sub-pattern)."""
-        scope = self._ckey(pattern) if pattern else f"{self.name}:"
-        self._cache.invalidate(scope)
+        """Invalidate this collection's cached entries (optionally a sub-pattern).
+
+        Sync form, for sync callers. Coroutines use ``_ainvalidate_cache``."""
+        self._cache.invalidate(self._invalidate_scope(pattern))
+
+    async def _ainvalidate_cache(self, pattern: str = None) -> None:
+        """Async form of ``_invalidate_cache``, used by this manager's write methods."""
+        await self._cache.ainvalidate(self._invalidate_scope(pattern))
 
     # CREATE Operations
 
@@ -119,7 +143,7 @@ class CollectionManager:
             result = await self.collection.insert_one(document, **kwargs)
             logger.debug(f"Inserted document with ID {result.inserted_id} into {self.name}")
 
-            self._invalidate_cache()
+            await self._ainvalidate_cache()
             return result.inserted_id
         except Exception as e:
             logger.error(f"Error creating document in {self.name}: {e}")
@@ -141,14 +165,14 @@ class CollectionManager:
             result = await self.collection.insert_many(documents, ordered=ordered, **kwargs)
             logger.debug(f"Inserted {len(result.inserted_ids)} documents into {self.name}")
 
-            self._invalidate_cache()
+            await self._ainvalidate_cache()
             return result.inserted_ids
         except BulkWriteError as bwe:
             logger.error(f"Bulk write error in {self.name}: {bwe.details}")
             inserted = [oid for oid in bwe.details.get('insertedIds', {}).values()]
             # Partial success still wrote documents -> the cache must be invalidated.
             if inserted:
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
             return inserted
         except Exception as e:
             logger.error(f"Error creating documents in {self.name}: {e}")
@@ -164,7 +188,7 @@ class CollectionManager:
                        **kwargs) -> Optional[Dict[str, Any]]:
         """Find a single document, hitting the cache first when ``cache_key`` is given."""
         if cache_key:
-            cached = self._cache.get(self._ckey(cache_key))
+            cached = await self._cache.aget(self._ckey(cache_key))
             if cached is not None:
                 logger.debug(f"Cache hit for {cache_key} in {self.name}")
                 # Copy-on-read: callers must never receive a live reference to the
@@ -177,7 +201,7 @@ class CollectionManager:
 
             if cache_key and result:
                 duration = cache_duration or self._default_cache_duration
-                self._cache.set(self._ckey(cache_key), result, ttl=duration)
+                await self._cache.aset(self._ckey(cache_key), result, ttl=duration)
                 return copy.deepcopy(result)
 
             return result
@@ -197,7 +221,7 @@ class CollectionManager:
         """Find multiple documents (cursor optimized), hitting the cache first when
         ``cache_key`` is given."""
         if cache_key:
-            cached = self._cache.get(self._ckey(cache_key))
+            cached = await self._cache.aget(self._ckey(cache_key))
             if cached is not None:
                 logger.debug(f"Cache hit for {cache_key} in {self.name}")
                 # Copy-on-read: hand back a private copy so a caller mutating a
@@ -220,7 +244,7 @@ class CollectionManager:
 
             if cache_key:
                 duration = cache_duration or self._default_cache_duration
-                self._cache.set(self._ckey(cache_key), documents, ttl=duration)
+                await self._cache.aset(self._ckey(cache_key), documents, ttl=duration)
                 return copy.deepcopy(documents)
 
             return documents
@@ -268,7 +292,7 @@ class CollectionManager:
             success = result.modified_count > 0 or (upsert and result.upserted_id is not None)
             if success:
                 logger.debug(f"Updated document in {self.name}")
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
 
             return success
         except Exception as e:
@@ -287,7 +311,7 @@ class CollectionManager:
 
             if result.modified_count > 0:
                 logger.debug(f"Updated {result.modified_count} documents in {self.name}")
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
 
             return result.modified_count
         except Exception as e:
@@ -311,7 +335,7 @@ class CollectionManager:
             success = result.modified_count > 0 or (upsert and result.upserted_id is not None)
             if success:
                 logger.debug(f"Replaced document in {self.name}")
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
 
             return success
         except Exception as e:
@@ -328,7 +352,7 @@ class CollectionManager:
 
             if result.deleted_count > 0:
                 logger.debug(f"Deleted document from {self.name}")
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
                 return True
 
             return False
@@ -344,7 +368,7 @@ class CollectionManager:
 
             if result.deleted_count > 0:
                 logger.debug(f"Deleted {result.deleted_count} documents from {self.name}")
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
 
             return result.deleted_count
         except Exception as e:
@@ -390,7 +414,7 @@ class CollectionManager:
                          f"deleted={result.deleted_count}")
 
             if result.inserted_count > 0 or result.modified_count > 0 or result.deleted_count > 0:
-                self._invalidate_cache()
+                await self._ainvalidate_cache()
 
             return {
                 'inserted_count': result.inserted_count,
@@ -479,7 +503,7 @@ class CollectionManager:
             upsert=True,
             return_document=ReturnDocument.BEFORE,
         )
-        self._invalidate_cache()
+        await self._ainvalidate_cache()
         if before is None:
             return {"action": "added", "new_value": vote_value}
         if before.get(vote_field) == vote_value:
@@ -611,5 +635,6 @@ class CollectionManager:
     # CACHE Management
 
     def cache_stats(self) -> Dict[str, Any]:
-        """Return the underlying cache backend's statistics."""
+        """Return the underlying cache backend's statistics. In a DatabaseManager the
+        backend is shared, so these figures cover every collection, not just this one."""
         return self._cache.get_stats()

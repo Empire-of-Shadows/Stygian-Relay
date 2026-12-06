@@ -21,10 +21,20 @@ Persists two collections in the injected DB:
 
 Reconcile health (last run, counts) is a subkey of the ``bot_settings`` global_config doc.
 
+``deleted_at`` on an entitlement record is WHEN it was removed: stamped once, in the same
+write that turns a record from live (``deleted`` false or absent) into ``deleted: True``,
+whichever writer does it (an ENTITLEMENT_DELETE event, ``mark_deleted``, ``revoke_manual``,
+the reconcile sweep, a reconcile or event payload that arrives deleted), and also on a
+record first stored already deleted. Later writes to a deleted record (a duplicate or late
+delete, a reconcile refresh) never move it, unlike ``last_updated_at``, which every write
+re-stamps. It is removed when a record is written live again. Records removed before the
+field existed simply lack it; it is never back-filled with a later time.
+
 The one-shot legacy-subscription migration is opt-in: a bot that retired an older
 code-redemption store passes ``legacy_subscriptions_collection`` and the manager folds those
 still-active subscriptions into manual entitlements on ``initialize``; bots without such a
-store leave it ``None`` and the step is skipped.
+store leave it ``None`` and the step is skipped. It only ever creates the entitlement of a
+subscription that has none, so a migrated grant the owner revoked stays revoked.
 """
 from __future__ import annotations
 
@@ -34,6 +44,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, List, Optional
 
 from pymongo import UpdateOne
+from pymongo.errors import BulkWriteError
 
 from ._time import ensure_utc
 from .constants import (
@@ -51,9 +62,13 @@ from .state import PremiumState, compute_state
 
 logger = logging.getLogger("PremiumManager")
 
+# mark_deleted tries its two conditional writes again only when another writer flipped the
+# record between them; each further round needs another such flip, so a handful is plenty.
+_MARK_DELETED_ROUNDS = 5
+
 # Canonical entitlement fields the manager mirrors from Discord (or a manual grant). Bookkeeping
-# fields (first_seen_at / last_updated_at / fulfilled / consumed_at) are owned by the manager and
-# are NOT overwritten from an incoming payload here.
+# fields (first_seen_at / last_updated_at / deleted_at / fulfilled / consumed_at) are owned by
+# the manager and are NOT overwritten from an incoming payload here.
 _MIRRORED_FIELDS = (
     "sku_id",
     "application_id",
@@ -197,6 +212,42 @@ class PremiumManager:
         set_fields.setdefault("consumed", bool(entitlement.get("consumed", False)))
         return set_fields
 
+    @staticmethod
+    def _upsert_writes(set_fields: Dict[str, Any], now: datetime) -> List[tuple]:
+        """The writes, as ``(filter, update, upsert)``, that store one built record
+        (``_build_set``) under its id.
+
+        A live record is one upsert, which also clears ``deleted_at``. A deleted one is
+        three writes, each deciding inside the database, that MUST run in the order given
+        (``record_entitlement`` awaits them one by one, ``reconcile`` runs them as three
+        bulk phases):
+
+        1. insert the record if it does not exist yet, already deleted and stamped;
+        2. turn a live record deleted, stamping ``deleted_at``;
+        3. refresh a record that is already deleted, leaving its ``deleted_at`` alone.
+
+        Inserting first is what makes a concurrent live write safe. After step 1 the record
+        exists, so a live write for the same id that lands before step 2 is turned deleted
+        (and stamped) by step 2, and one that lands after step 2 wins, which is right: it
+        is the later write. In the reverse order (transition, refresh, insert) a live write
+        that created the record between the first write and the last left it live with the
+        delete lost. Run out of order, these writes are NOT safe."""
+        eid = set_fields["entitlement_id"]
+        if not set_fields.get("deleted"):
+            return [(
+                {"_id": eid},
+                {"$set": set_fields, "$unset": {"deleted_at": ""},
+                 "$setOnInsert": {"first_seen_at": now}},
+                True,
+            )]
+        return [
+            ({"_id": eid},
+             {"$setOnInsert": {**set_fields, "first_seen_at": now, "deleted_at": now}}, True),
+            ({"_id": eid, "deleted": {"$ne": True}},
+             {"$set": {**set_fields, "deleted_at": now}}, False),
+            ({"_id": eid, "deleted": True}, {"$set": set_fields}, False),
+        ]
+
     # ── writes ────────────────────────────────────────────────────────────────────
 
     async def record_entitlement(
@@ -211,28 +262,48 @@ class PremiumManager:
 
         ``entitlement`` must carry ``entitlement_id`` and enough to resolve a scope (either
         ``scope``+``scope_id`` or ``guild_id``/``user_id``). ``source``/``tier`` override the
-        payload's own values. Returns the stored record.
+        payload's own values. Returns the stored record. A payload with ``deleted: True``
+        stamps ``deleted_at`` only if the record was live (see the module docstring).
         """
         now = _now()
         set_fields = self._build_set(entitlement, source=source, tier=tier, now=now)
         eid = set_fields["entitlement_id"]
-        await self._entitlements().update_one(
-            {"_id": eid},
-            {"$set": set_fields, "$setOnInsert": {"first_seen_at": now}},
-            upsert=True,
-        )
+        for query, update, upsert in self._upsert_writes(set_fields, now):
+            await self._entitlements().update_one(query, update, upsert=upsert)
         stored = await self._entitlements().find_one({"_id": eid})
         if recompute:
             await self.recompute_state(set_fields["scope"], set_fields["scope_id"])
         return stored
 
     async def mark_deleted(self, entitlement_id: str) -> bool:
-        """Mark a single entitlement deleted (refund/removal) and recompute its scope."""
+        """Mark a single entitlement deleted (refund/removal) and recompute its scope.
+
+        Only the write that finds the record live stamps ``deleted_at``; marking an
+        already-deleted record again leaves its removal time where it was. Both writes are
+        conditional, so a live write landing between them cannot leave the record deleted
+        without a removal time: the second write then finds nothing, and the pair is tried
+        again against the record as it now is."""
         now = _now()
-        doc = await self._entitlements().find_one_and_update(
-            {"_id": str(entitlement_id)},
-            {"$set": {"deleted": True, "last_updated_at": now}},
-        )
+        eid = str(entitlement_id)
+        doc = None
+        for _ in range(_MARK_DELETED_ROUNDS):
+            doc = await self._entitlements().find_one_and_update(
+                {"_id": eid, "deleted": {"$ne": True}},
+                {"$set": {"deleted": True, "last_updated_at": now, "deleted_at": now}},
+            )
+            if doc:
+                break
+            doc = await self._entitlements().find_one_and_update(
+                {"_id": eid, "deleted": True},
+                {"$set": {"last_updated_at": now}},
+            )
+            if doc or await self._entitlements().find_one({"_id": eid}, {"_id": 1}) is None:
+                break
+        else:
+            logger.warning(
+                "mark_deleted(%s): the record changed between every attempt to mark it; "
+                "left as the other writers stored it.", eid,
+            )
         if not doc:
             return False
         await self.recompute_state(doc["scope"], doc["scope_id"])
@@ -304,7 +375,7 @@ class PremiumManager:
         now = _now()
         res = await self._entitlements().update_many(
             {"scope": scope, "scope_id": str(scope_id), "source": SOURCE_MANUAL, "deleted": False},
-            {"$set": {"deleted": True, "last_updated_at": now}},
+            {"$set": {"deleted": True, "last_updated_at": now, "deleted_at": now}},
         )
         await self.recompute_state(scope, str(scope_id))
         return int(res.modified_count)
@@ -331,24 +402,35 @@ class PremiumManager:
         now = _now()
         seen_ids: set[str] = set()
         affected: set[tuple[str, str]] = set()
-        ops: List[UpdateOne] = []
+        # One bulk phase per step of _upsert_writes: a record's writes must run in order, and
+        # each phase holds at most one write per record, so a phase may run unordered.
+        phases: List[List[UpdateOne]] = [[], [], []]
 
         for r in records:
             set_fields = self._build_set(r, source=SOURCE_RECONCILE, tier=r.get("tier"), now=now)
             eid = set_fields["entitlement_id"]
             seen_ids.add(eid)
             affected.add((set_fields["scope"], set_fields["scope_id"]))
-            ops.append(UpdateOne(
-                {"_id": eid},
-                {"$set": set_fields, "$setOnInsert": {"first_seen_at": now}},
-                upsert=True,
-            ))
+            for step, (query, update, upsert) in enumerate(self._upsert_writes(set_fields, now)):
+                phases[step].append(UpdateOne(query, update, upsert=upsert))
 
         added = updated = 0
-        if ops:
-            result = await self._entitlements().bulk_write(ops, ordered=False)
-            added = int(result.upserted_count)
-            updated = int(result.modified_count)
+        failed: Optional[BulkWriteError] = None
+        for ops in phases:
+            if not ops:
+                continue
+            try:
+                result = await self._entitlements().bulk_write(ops, ordered=False)
+            except BulkWriteError as exc:
+                # Unordered: every other write in the phase was still attempted. The later
+                # phases still run (each write is conditional, so a record whose earlier
+                # write failed is left as it was), then the first failure is raised.
+                failed = failed or exc
+                continue
+            added += int(result.upserted_count)
+            updated += int(result.modified_count)
+        if failed is not None:
+            raise failed
 
         expired = 0
         if seen_ids or sku_ids:
@@ -364,7 +446,8 @@ class PremiumManager:
                 affected.add((d.get("scope"), d.get("scope_id")))
             sweep = await self._entitlements().update_many(
                 sweep_filter,
-                {"$set": {"deleted": True, "last_updated_at": now, "swept_at": now}},
+                {"$set": {"deleted": True, "last_updated_at": now, "swept_at": now,
+                          "deleted_at": now}},
             )
             expired = int(sweep.modified_count)
         else:
@@ -509,6 +592,11 @@ class PremiumManager:
         construction (returns 0 when unset). Retiring an older code-redemption system must not
         drop premium a guild already paid for. Deterministic id (``legacy:<sub _id>``) makes this
         idempotent; the source subscription docs are preserved, not deleted.
+
+        It runs on every start, so it only ever CREATES: a subscription whose entitlement
+        already exists is left exactly as stored. An owner who revoked a migrated grant
+        (``revoke_manual``) keeps it revoked across restarts, and a subscription that turns
+        up later is still migrated on the next start.
         """
         if not self._legacy_subs_coll:
             return 0
@@ -544,9 +632,11 @@ class PremiumManager:
                 "legacy_sub_id": str(sub.get("_id")),
                 "last_updated_at": now,
             }
+            # Insert-only: every field goes in $setOnInsert, so an existing record (live,
+            # revoked or swept) is matched and left untouched.
             result = await ent.update_one(
                 {"_id": eid},
-                {"$set": set_fields, "$setOnInsert": {"first_seen_at": now}},
+                {"$setOnInsert": {**set_fields, "first_seen_at": now}},
                 upsert=True,
             )
             if result.upserted_id is not None:

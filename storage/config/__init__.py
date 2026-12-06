@@ -15,7 +15,8 @@ bot-owned (see ``.docs/storage_engine/guild-config.md``).
 
 ``GuildConfigStore`` reads hit-first through the ``CollectionManager`` it is given, so
 it shares the manager's pluggable cache and the engine's ``ChangeStreamWatcher`` (list
-the config collection in ``bindings.WATCHED_COLLECTIONS`` for real-time invalidation).
+the config collection's registry key in ``bindings.WATCHED_COLLECTIONS`` for real-time
+invalidation).
 ``guild_id`` is normalized to ``str`` at every boundary; ``migration`` ships the one-time
 int→str document sweep for bots that stored it as an int.
 """

@@ -14,7 +14,7 @@ import "./styles/EcosystemNav.css";
  * file needs zero per-repo config.
  *
  * Keep this list and the markup in sync with the hub's Jinja partial:
- *   Website/EmpiresWeb/partials/buttons/html/ecosystem-nav.html
+ *   Website/EmpiresWeb/templates/_ecosystem_nav.html
  */
 interface EcoApp {
   key: string;
@@ -22,8 +22,11 @@ interface EcoApp {
   tagline: string;
   icon: string;
   href: string;
-  /** hostname prefix used to detect the active app */
-  host: string;
+  /**
+   * Hostname used to detect the active app. Omitted for an entry that is a page of
+   * another app (Status lives on the hub's own host), so it is never marked "Here".
+   */
+  host?: string;
 }
 
 const APPS: EcoApp[] = [
@@ -34,14 +37,15 @@ const APPS: EcoApp[] = [
   { key: "reminder", name: "Reminder", tagline: "Bump reminders", icon: "⏰", href: "https://reminder.eosofficial.club", host: "reminder.eosofficial.club" },
   { key: "decree", name: "Quotes", tagline: "Scheduled quotes", icon: "💬", href: "https://decree.eosofficial.club", host: "decree.eosofficial.club" },
   { key: "relay", name: "Stygian Relay", tagline: "Message forwarding", icon: "🔀", href: "https://relay.eosofficial.club", host: "relay.eosofficial.club" },
-  { key: "health", name: "Health", tagline: "System status", icon: "🛡️", href: "https://health.eosofficial.club", host: "health.eosofficial.club" },
+  { key: "status", name: "Status", tagline: "System status", icon: "🛡️", href: "https://eosofficial.club/status" },
 ];
 
 function detectActiveKey(): string | null {
   if (typeof window === "undefined") return null;
   const h = window.location.hostname;
-  // Most specific first so "host.eosofficial.club" wins over the bare hub.
-  const match = [...APPS]
+  // Only entries with a host can be the current app. Most specific first so
+  // "host.eosofficial.club" wins over the bare hub.
+  const match = APPS.flatMap((app) => (app.host ? [{ key: app.key, host: app.host }] : []))
     .sort((a, b) => b.host.length - a.host.length)
     .find((app) => h === app.host || h.endsWith("." + app.host) || h === app.host.split(".")[0]);
   return match ? match.key : null;

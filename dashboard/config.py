@@ -9,11 +9,14 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+from utils.env import load_project_env
+
 _env_dir = Path(__file__).parent.parent / "docker"
 if (_env_dir / ".env").exists():
     load_dotenv(_env_dir / ".env")
 else:
-    load_dotenv()
+    # The bot's own fallback files only (a bare load_dotenv() walks up into parent folders).
+    load_project_env()
 # Dev override: docker/.env.local (gitignored) wins when present.
 load_dotenv(_env_dir / ".env.local", override=True)
 

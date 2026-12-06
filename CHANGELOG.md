@@ -1,5 +1,90 @@
 # Changelog
 
+## [Unreleased] - 2026-12-05 (dashboard changes apply right away)
+
+### Changed
+- **Dashboard changes apply right away.** Rules, server settings and members' privacy
+  choices saved on the dashboard now reach the bot the moment they are saved, instead of up to
+  a minute later. A member who switches off "relay my messages" is no longer copied even once
+  after saving. This works once the bot's database runs as a replica set; until then changes
+  still apply within about a minute, as before.
+
+### Fixed
+- **The Status link in the dashboard's apps menu works.** It used to be called Health and
+  pointed at an address that does not exist; it is now Status and opens
+  eosofficial.club/status.
+- **Names with symbols show correctly in admin messages.** A server owner, role, channel or
+  category name with characters like `*` or `_` no longer turns the rest of an admin panel
+  message or setup notice bold or italic.
+- **A premium grant you took back stays taken back.** Premium carried over from the old
+  redemption codes came back after the bot restarted if the owner had revoked it. It now
+  stays revoked. The bot also remembers when premium was removed, so a repeated removal
+  message from Discord no longer moves that date or starts the three days of grace over.
+- **The plan shown always matches the plan you get.** If the bot's saved premium status fell
+  behind a premium that is still active, the dashboard, `/premium status` and the admin
+  panel could say "Free" while every premium feature kept working. They now say Premium,
+  with the plan's name when it is known.
+- **Only premium you actually had can end.** A one-time purchase that gets used up never
+  counts as premium that ended, however soon after arriving it was used, and neither does a
+  grant removed before it ever started. Such a server keeps working as a server that never
+  had premium, with no "Premium has ended" message and no limit on the rules it already has
+  switched on. A test premium from Discord that is removed again now gets its three days of
+  grace and its message like any other.
+- **A renewed subscription that ends again gets its own grace and message.** If premium
+  came back by renewing the same subscription and later ended again, the bot treated it as
+  the old ending: no new three days of grace and no "Premium has ended" message. Every new
+  ending now gets both. A repeated message from Discord about premium that already ended
+  still changes nothing.
+- **The change history says when no "Premium has ended" message went out.** If the three
+  days of grace ended before the message could be posted, the entry now says so.
+
+## [Unreleased] - 2026-12-04 (daily limit, premium ending, forwarding switch)
+
+### Added
+- **When premium ends, nothing is switched off and you get three days of grace.** Your rules
+  and settings stay exactly as you left them. Everything premium gives (more rules, the higher
+  daily limit, copies without the "Powered by" line) keeps working for three days from the
+  moment premium actually ended. After that only the free plan's share runs: the oldest rules
+  up to the free limit keep forwarding, and newer ones stay switched on but do not forward.
+  The Forwarding rules list, on the dashboard and in `/admin panel`, marks those rules and
+  says when they stop or that premium has expired. The note goes away when you switch enough
+  rules off, or the moment premium returns, and then everything works again at once with
+  nothing to turn back on. The server's log channel is told once when premium ends, with the
+  date things stop. The dashboard's change history always records it, even when no message
+  could be posted, and says so. If Discord has a passing problem the bot tries again a few
+  times; if there is no log channel, or the bot is not allowed to post in it, it does not keep
+  trying. Removing and re-adding the bot, or a repeated message from Discord about the same
+  ended premium, does not start the three days over or repeat the message, and a premium that
+  ended long ago gets no late message, only the notes on the rules list.
+- **A paying server is never limited by a stale record.** If the bot's saved premium status
+  falls behind a premium that is still active, the server keeps every premium feature.
+- **During those three days the pages say both numbers.** The dashboard's Plan page and home
+  page, `/premium status` and the panel show how many rules keep forwarding and until when,
+  and how many you can switch on (the free limit), instead of showing only the free number.
+- **Rules beyond even premium's limit are marked too.** If more rules are switched on than
+  premium allows, the ones past that limit are marked as not forwarding, on the dashboard and
+  in the panel alike.
+- **You can always edit, pause and delete your rules.** Editing a rule that is already on
+  works whatever your plan, even with more rules on than the free limit. Only switching a
+  rule on past the limit needs premium, and that is checked as the change is saved.
+- **Servers that never had premium are not affected.** Rules they already have switched on
+  keep forwarding as before; they simply cannot switch on more than the free limit.
+
+### Fixed
+- **The daily forwarding limit is never passed.** When several messages arrived at once close
+  to the limit, or one message matched several rules, the bot could forward well past the
+  day's limit. Each copy now takes its place in the day's allowance before it is sent, so the
+  count stops exactly at the limit. When a message matches more rules than the day has left,
+  it goes to the oldest rules first.
+- **A server that turned Message Forwarding off no longer receives copies from other
+  servers.** Rules from another server that point into it are skipped while its switch is
+  off. This does not count as a problem with those rules, so they are not paused for it.
+- **The daily limit notice is posted once, not once per message.** When several messages hit
+  the limit at the same moment, each could post its own "Daily message forwarding limit
+  reached" notice. Now only one is posted, and the next comes no sooner than 10 minutes later,
+  as before. The same fix applies to the "Powered by Empire of Shadows" line on copies from
+  free servers: a burst of copies no longer all carries it.
+
 ## [Unreleased] - 2026-12-04 (admin panel choices on the same page)
 
 ### Changed
@@ -7,8 +92,11 @@
   admin picks the Manager Role or the Log Channel, its role or channel choices now appear right
   under the settings list on that page, instead of on a separate screen with a Back button.
   Picking the other setting swaps in its choices, and the list shows the new value as soon as it
-  is saved. In Feature Toggles, the Inbound Forward Allowlist still opens a box to type in, and
-  Message Forwarding and Daily Limit Notice still open their own page with the on/off button.
+  is saved. In Feature Toggles, the Inbound Forward Allowlist still opens a box to type in.
+- **Feature Toggles are switched on and off right on their page.** Message Forwarding and
+  Daily Limit Notice no longer open a page of their own that held nothing but an on/off button.
+  Pick one in Feature Toggles and an Enabled or Disabled choice appears right there, and the list
+  on that page shows whether each one is on. Your current settings are kept as they are.
 - **Shorter notes on those choices.** The note under the Manager Role and Log Channel choices is
   now one short line that says only what the name does not, such as who can change the Manager
   Role and what the bot posts in the Log Channel.
@@ -17,8 +105,14 @@
 - **The admin panel responds to a click straight away.** Moving between pages, going back, or
   switching a feature on or off in `/admin panel` is now answered the moment you click, and the
   page updates right after. Opening a section from the top of the panel no longer waits for the
-  bot to tidy up the panel's other messages first. This stops the occasional "This interaction
+  bot to tidy up the panel's other messages first. This removes the main cause of the occasional "This interaction
   failed" message when the bot was slow to finish.
+- **Role filters work on messages with links.** A rule that blocks or allows members by role
+  ignored their roles whenever the message held a link with a preview, such as a YouTube link.
+  A blocked member's link could be copied, and an allowed member's link could be dropped. Copies
+  of those messages also show the member's server nickname again.
+- **Long messages keep their attachments.** When a message too long for one post was copied in
+  parts, its pictures and files could arrive broken. They now arrive whole.
 
 ## [Unreleased] - 2026-12-04 (wiki links)
 

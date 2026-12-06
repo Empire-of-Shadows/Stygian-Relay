@@ -9,6 +9,7 @@ import { AdminNav, useAdminHref } from "../components/AdminNav";
 import SignalStrip, { type Signal } from "../_engine/components/overview/SignalStrip";
 import { KeyValue, Rule as Divider, Tile } from "../_engine/components/overview/Tile";
 import { formatCount, formatDate, formatRelative } from "../_engine/format";
+import { activeRulesText } from "../components/overview/format";
 
 /*
  * Forwarding rules.
@@ -37,6 +38,18 @@ export function RulesPage() {
   const [toggling, setToggling] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<string | null>(null);
   const [pendingDelete, setPendingDelete] = useState<Rule | null>(null);
+  // Rules switched on beyond what premium allows right now: the page-level notice. Each
+  // rule carries its own (rule.premium_notice).
+  const [premiumNotice, setPremiumNotice] = useState<string | null>(null);
+
+  /** Re-read the list after a pause, resume or delete: which rules are beyond the cap
+   *  depends on every other rule, so one change can clear or move another's notice. */
+  function refreshRules() {
+    if (!guildId) return;
+    api.rules(guildId)
+      .then((r) => { setRules(r.rules); setPremiumNotice(r.premium_notice ?? null); })
+      .catch(() => {});
+  }
 
   useEffect(() => {
     if (!guildId) return;
@@ -45,6 +58,7 @@ export function RulesPage() {
       .then((r) => {
         if (cancelled) return;
         setRules(r.rules);
+        setPremiumNotice(r.premium_notice ?? null);
       })
       .catch((e) => { if (!cancelled) setError(formatError(e)); });
 
@@ -86,6 +100,7 @@ export function RulesPage() {
       setRules((prev) =>
         prev?.map((r) => r.rule_id === rule.rule_id ? { ...r, is_active: res.is_active } : r) ?? null
       );
+      refreshRules();
     } catch (e) {
       setError(formatError(e));
     } finally {
@@ -101,6 +116,7 @@ export function RulesPage() {
     try {
       await api.deleteRule(guildId, rule.rule_id);
       setRules((prev) => prev?.filter((r) => r.rule_id !== rule.rule_id) ?? null);
+      refreshRules();
     } catch (e) {
       setError(formatError(e));
     } finally {
@@ -129,7 +145,11 @@ export function RulesPage() {
     {
       key: "active",
       value: formatCount(active),
-      label: maxRules !== null ? `Active - of ${maxRules}` : "Active rules",
+      label: maxRules === null
+        ? "Active rules"
+        : overview?.rules?.in_grace && overview.rules.run_max_rules !== null
+          ? `Active - up to ${overview.rules.run_max_rules} forward until premium's grace ends`
+          : `Active - of ${maxRules}`,
     },
     { key: "paused", value: formatCount(paused), label: "Paused" },
     { key: "cross", value: formatCount(crossServer), label: "To another server" },
@@ -163,6 +183,7 @@ export function RulesPage() {
       </div>
 
       {error && <Alert kind="danger">{error}</Alert>}
+      {premiumNotice && <Alert kind="warning">{premiumNotice}</Alert>}
 
       {rules === null && !error && (
         <div className="ov-grid" role="status" aria-busy="true">
@@ -226,7 +247,7 @@ export function RulesPage() {
               <>
                 <KeyValue
                   k="Rules in use"
-                  v={maxRules !== null ? `${active} of ${maxRules}` : String(active)}
+                  v={overview?.rules ? activeRulesText(active, overview.rules) : String(active)}
                 />
                 <KeyValue k="Messages per day" v={formatCount(plan.daily_limit)} />
                 <KeyValue k="Plan" v={plan.is_premium ? "Premium" : "Free"} />
@@ -354,6 +375,14 @@ function RuleCard({
           v={rule.updated_at ? formatRelative(rule.updated_at) : "never"}
         />
       </div>
+
+      {/* Still shown as active: nothing is switched off for premium. This says why it is
+          not forwarding, or when it stops in the grace period after premium ended. */}
+      {rule.is_active && rule.premium_notice && (
+        <p className="ov-muted" role="note">
+          <span className="ov-chip ov-chip--warn">Premium</span> {rule.premium_notice}
+        </p>
+      )}
 
       <div className="admin-actions" style={{ marginTop: "auto" }}>
         <Link

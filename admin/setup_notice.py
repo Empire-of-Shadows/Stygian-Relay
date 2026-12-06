@@ -101,10 +101,11 @@ def _as_ids(values: Any) -> Set[int]:
 
 
 def _owner_name(guild: Optional[discord.Guild]) -> str:
-    """Owner's display name, as plain text. Falls back when the member is uncached."""
+    """Owner's display name in bold, its markdown escaped (a name with ``*`` or ``_`` must
+    not break the bold or the rest of the notice). Falls back when the member is uncached."""
     owner = getattr(guild, "owner", None)
     if owner is not None:
-        return f"**{owner.display_name}**"
+        return f"**{discord.utils.escape_markdown(owner.display_name)}**"
     return "the server owner"
 
 
