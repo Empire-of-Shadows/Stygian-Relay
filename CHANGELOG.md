@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-12-06 (privacy controls in Discord)
+
+### Added
+- **Manage your privacy and data from `/privacy`.** Run `/privacy` in any server to see what
+  Stygian Relay stores, opt out of message relaying or author names directly in Discord, or
+  remove your ID from forwarding rule filters for this server or all servers (confirmed by
+  typing `DELETE`).
+
 ## [Unreleased] - 2026-12-05 (dashboard changes apply right away)
 
 ### Changed
