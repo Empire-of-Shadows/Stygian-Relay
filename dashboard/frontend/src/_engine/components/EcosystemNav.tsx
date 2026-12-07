@@ -29,15 +29,17 @@ interface EcoApp {
   host?: string;
 }
 
+const ICON_BASE = "https://eosofficial.club/partials/img/bot_profile_pics";
+
 const APPS: EcoApp[] = [
-  { key: "hub", name: "Empire", tagline: "Main site", icon: "🏰", href: "https://eosofficial.club", host: "eosofficial.club" },
-  { key: "host", name: "TheHost", tagline: "Events & games", icon: "🎉", href: "https://host.eosofficial.club", host: "host.eosofficial.club" },
-  { key: "codex", name: "TheCodex", tagline: "Guide, polls & profiles", icon: "📖", href: "https://codex.eosofficial.club", host: "codex.eosofficial.club" },
-  { key: "ecom", name: "Ecom", tagline: "Leveling & economy", icon: "💰", href: "https://ecom.eosofficial.club", host: "ecom.eosofficial.club" },
-  { key: "reminder", name: "Reminder", tagline: "Bump reminders", icon: "⏰", href: "https://reminder.eosofficial.club", host: "reminder.eosofficial.club" },
-  { key: "decree", name: "Quotes", tagline: "Scheduled quotes", icon: "💬", href: "https://decree.eosofficial.club", host: "decree.eosofficial.club" },
-  { key: "relay", name: "Stygian Relay", tagline: "Message forwarding", icon: "🔀", href: "https://relay.eosofficial.club", host: "relay.eosofficial.club" },
-  { key: "status", name: "Status", tagline: "System status", icon: "🛡️", href: "https://eosofficial.club/status" },
+  { key: "hub", name: "Empire", tagline: "Main site", icon: `${ICON_BASE}/Empire.svg`, href: "https://eosofficial.club", host: "eosofficial.club" },
+  { key: "codex", name: "TheCodex", tagline: "Guide, polls & profiles", icon: `${ICON_BASE}/Codex.svg`, href: "https://codex.eosofficial.club", host: "codex.eosofficial.club" },
+  { key: "host", name: "TheHost", tagline: "Events & games", icon: `${ICON_BASE}/Host.svg`, href: "https://host.eosofficial.club", host: "host.eosofficial.club" },
+  { key: "ecom", name: "Ecom", tagline: "Leveling & economy", icon: `${ICON_BASE}/Ecom.svg`, href: "https://ecom.eosofficial.club", host: "ecom.eosofficial.club" },
+  { key: "decree", name: "TheDecree", tagline: "Scheduled quotes", icon: `${ICON_BASE}/Decree.svg`, href: "https://decree.eosofficial.club", host: "decree.eosofficial.club" },
+  { key: "reminder", name: "Reminder", tagline: "Bump reminders", icon: `${ICON_BASE}/Reminder.svg`, href: "https://reminder.eosofficial.club", host: "reminder.eosofficial.club" },
+  { key: "relay", name: "Stygian Relay", tagline: "Message forwarding", icon: `${ICON_BASE}/Relay.svg`, href: "https://relay.eosofficial.club", host: "relay.eosofficial.club" },
+  { key: "status", name: "Status", tagline: "System status", icon: `${ICON_BASE}/Status.svg`, href: "https://eosofficial.club/status" },
 ];
 
 function detectActiveKey(): string | null {
@@ -107,7 +109,9 @@ export function EcosystemNav() {
                   tabIndex={isActive ? -1 : 0}
                   onClick={isActive ? (e) => e.preventDefault() : undefined}
                 >
-                  <span className="eco-nav__icon" aria-hidden="true">{app.icon}</span>
+                  <span className="eco-nav__icon" aria-hidden="true">
+                    <img src={app.icon} alt="" />
+                  </span>
                   <span className="eco-nav__text">
                     <span className="eco-nav__name">{app.name}</span>
                     <span className="eco-nav__tagline">{app.tagline}</span>

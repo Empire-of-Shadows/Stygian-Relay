@@ -138,6 +138,13 @@
   background: var(--glass-light, rgba(255, 255, 255, 0.04));
   border: 1px solid var(--border-subtle, rgba(255, 255, 255, 0.10));
   border-radius: var(--radius-sm, 10px);
+  overflow: hidden;
+}
+.eco-nav__icon img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
 }
 
 .eco-nav__text {
