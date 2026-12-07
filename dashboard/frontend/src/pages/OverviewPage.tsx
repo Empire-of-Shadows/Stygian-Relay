@@ -169,23 +169,25 @@ export function OverviewPage() {
         />
       </div>
 
-      <div className="page-header">
-        <div>
-          <span className="eyebrow">{guild?.name ?? "Server"}</span>
-          <h1 style={{ marginTop: 4 }}>Overview</h1>
+      <section className="dash-hero">
+        <div className="dash-hero__orb" />
+        <img className="dash-hero__sigil" src="/brand/bot-avatar.svg" alt="" />
+        <div className="dash-hero__copy">
+          <span className="dash-hero__eyebrow">{guild?.name ?? "Server"}</span>
+          <h1 className="dash-hero__title">Overview</h1>
+          <p className="dash-hero__sub">
+            {guild === null
+              ? "Loading this server..."
+              : guild.setup_required
+                ? "Stygian Relay has not been added to this server yet."
+                : canShowOverview
+                  ? "You manage this server, so its own figures are below your own."
+                  : "You are a member here, so this page is about your messages."}
+          </p>
         </div>
-      </div>
+      </section>
 
       <div className="ov-command">
-        <span className="ov-muted" style={{ maxWidth: "46ch" }}>
-          {guild === null
-            ? "Loading this server..."
-            : guild.setup_required
-              ? "Stygian Relay has not been added to this server yet."
-              : canShowOverview
-                ? "You manage this server, so its own figures are below your own."
-                : "You are a member here, so this page is about your messages."}
-        </span>
         <SignalStrip signals={guildSignals(overview, memberView)} />
       </div>
 

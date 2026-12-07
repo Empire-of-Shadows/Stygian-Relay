@@ -129,6 +129,18 @@ export function DashboardPage({ me }: { me: Me | null }) {
 
   return (
     <div className="page">
+      <section className="dash-hero">
+        <div className="dash-hero__orb" />
+        <img className="dash-hero__sigil" src="/brand/bot-avatar.svg" alt="" />
+        <div className="dash-hero__copy">
+          <span className="dash-hero__eyebrow">Empire Overview</span>
+          <h1 className="dash-hero__title">Welcome back, {displayName}.</h1>
+          <p className="dash-hero__sub">
+            Message forwarding rules and relays across every server you share with Stygian Relay.
+          </p>
+        </div>
+      </section>
+
       <div className="ov-command">
         <ServerPicker
           guilds={guilds}

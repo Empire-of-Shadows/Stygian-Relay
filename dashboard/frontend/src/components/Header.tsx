@@ -16,6 +16,7 @@ export function Header({ me }: { me: Me | null }) {
       brand={
         <Link to={me ? "/me" : "/"} style={{ textDecoration: "none", color: "inherit" }}>
           <h1>
+            <img src="/brand/bot-avatar.svg" alt="" />
             <span className="app-header__title-text">Stygian Relay</span>
           </h1>
         </Link>

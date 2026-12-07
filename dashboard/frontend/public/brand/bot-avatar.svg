@@ -1,0 +1,148 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="26 26 460 460">
+  <defs><clipPath id="eos-circle-clip"><circle cx="256" cy="256" r="230"/></clipPath></defs>
+  <g clip-path="url(#eos-circle-clip)">
+
+      <defs>
+        <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#7a3df0"/>
+          <stop offset="50%" stop-color="#22d3ee"/>
+          <stop offset="100%" stop-color="#6366f1"/>
+        </linearGradient>
+        <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#22d3ee" stop-opacity="0.30"/>
+          <stop offset="55%" stop-color="#6366f1" stop-opacity="0.10"/>
+          <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="eos-bg" cx="20%" cy="15%" r="75%">
+          <stop offset="0%" stop-color="#4d0eb3" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#090d16" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="neck-sheen" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#22d3ee"/>
+          <stop offset="55%" stop-color="#6366f1"/>
+          <stop offset="100%" stop-color="#7a3df0"/>
+        </linearGradient>
+        <linearGradient id="trail-grad" x1="0" y1="1" x2="1" y2="0">
+          <stop offset="0%" stop-color="#6366f1" stop-opacity="0.12"/>
+          <stop offset="100%" stop-color="#22d3ee" stop-opacity="0.95"/>
+        </linearGradient>
+        <clipPath id="scene-clip">
+          <circle cx="256" cy="256" r="204"/>
+        </clipPath>
+        <filter id="soft-glow" x="-50%" y="-50%" width="200%" height="200%">
+          <feGaussianBlur stdDeviation="5" result="blur"/>
+          <feMerge>
+            <feMergeNode in="blur"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+      </defs>
+
+      <!-- Unified clean dark Empire backdrop (matches TheCodex, TheHost, TheEcom, The Decree) -->
+      <rect width="512" height="512" fill="#090d16"/>
+      <rect width="512" height="512" fill="url(#eos-bg)"/>
+      <circle cx="256" cy="256" r="224" fill="url(#glow)"/>
+
+      <!-- Clipped content inside crest ring -->
+      <g clip-path="url(#scene-clip)">
+        <!-- Crisp Architectural Building Roof Edge / Stone Ledge (bottom-left) -->
+        <g id="building-ledge">
+          <!-- Main dark stone building facade -->
+          <rect x="44" y="294" width="154" height="178" fill="#12182b" stroke="#6366f1" stroke-width="2.5"/>
+          <!-- Overhanging flat parapet cornice ledge (where the pigeon perches at y=282) -->
+          <rect x="44" y="280" width="164" height="14" rx="2" fill="#1a2440" stroke="#22d3ee" stroke-width="2.5"/>
+          <!-- Subtle stone brick courses on the building wall -->
+          <g stroke="#243154" stroke-width="1.4">
+            <line x1="46" y1="316" x2="196" y2="316"/>
+            <line x1="46" y1="340" x2="196" y2="340"/>
+            <line x1="46" y1="364" x2="196" y2="364"/>
+            <line x1="46" y1="388" x2="196" y2="388"/>
+            <line x1="46" y1="412" x2="196" y2="412"/>
+            <!-- Staggered vertical brick joints -->
+            <line x1="92" y1="294" x2="92" y2="316"/>
+            <line x1="146" y1="294" x2="146" y2="316"/>
+            <line x1="118" y1="316" x2="118" y2="340"/>
+            <line x1="172" y1="316" x2="172" y2="340"/>
+            <line x1="88" y1="340" x2="88" y2="364"/>
+            <line x1="154" y1="364" x2="154" y2="388"/>
+            <line x1="112" y1="388" x2="112" y2="412"/>
+          </g>
+          <!-- Glowing cyan architectural lancet window on the building face -->
+          <rect x="134" y="326" width="22" height="44" rx="11" fill="#0d1528" stroke="#22d3ee" stroke-width="2" opacity="0.8"/>
+          <rect x="141" y="334" width="8" height="28" rx="4" fill="#22d3ee" opacity="0.45"/>
+          <!-- Subtle cyan edge rim along the right corner of the building -->
+          <line x1="198" y1="294" x2="198" y2="462" stroke="#22d3ee" stroke-width="2" opacity="0.55"/>
+        </g>
+
+        <!-- Glowing cyan relay flight trail & carrier pigeon -->
+        <polyline points="251.7,235.8 245.3,238.9 238.9,241.9 232.6,244.8 226.4,247.7 220.3,250.4 214.2,253.1 208.2,255.7 202.2,258.2 196.3,260.6 190.5,263.0 184.7,265.2 179.1,267.4 173.4,269.5" fill="none" stroke="url(#trail-grad)" stroke-width="3.4" stroke-linecap="round" stroke-dasharray="7 6" opacity="0.82"/><polygon points="238.9,237.8 243.0,241.9 238.9,246.0 234.8,241.9" fill="#22d3ee" opacity="0.80" filter="url(#soft-glow)"/><polygon points="220.3,246.9 223.8,250.4 220.3,254.0 216.7,250.4" fill="#22d3ee" opacity="0.65" filter="url(#soft-glow)"/><polygon points="196.3,257.9 199.1,260.6 196.3,263.4 193.5,260.6" fill="#22d3ee" opacity="0.45" filter="url(#soft-glow)"/><polygon points="173.4,267.5 175.4,269.5 173.4,271.5 171.4,269.5" fill="#22d3ee" opacity="0.25" filter="url(#soft-glow)"/>
+        <g opacity="1.000">
+      <g transform="translate(251.7 228.7) rotate(-17.0) scale(1.0980)">
+        <!-- Far Wing (pointed pigeon wing, darker slate with dark primary tip) -->
+        <path d="M 6 -4 Q 10.0 -24.2 18.0 -52.3
+                 Q 0 -42.3 -14 -2 Z"
+              fill="#475569" stroke="#94a3b8" stroke-width="1.1" stroke-linejoin="round"/>
+        <path d="M 10 -17.0 L 18 -52.3 Q 6 -45.3 0 -13.3 Z"
+              fill="#0f172a" opacity="0.8"/>
+
+        <!-- Broad fanned pigeon tail with dark terminal band -->
+        <polygon points="-16,1 -46,-8 -49,1 -45,10 -15,7" fill="#64748b" stroke="#94a3b8" stroke-width="1.1" stroke-linejoin="round"/>
+        <polygon points="-38,-6 -46,-8 -49,1 -45,10 -37,8" fill="#0f172a"/>
+        <line x1="-20" y1="3" x2="-46" y2="-2" stroke="#334155" stroke-width="1"/>
+        <line x1="-20" y1="5" x2="-46" y2="5" stroke="#334155" stroke-width="1"/>
+
+        <!-- Tucked coral legs + glowing cyan message capsule -->
+        <line x1="-4" y1="9" x2="-16" y2="14" stroke="#d98a8c" stroke-width="2" stroke-linecap="round"/>
+        <rect x="-19" y="12" width="9" height="4.5" rx="2" transform="rotate(-14 -14 14)" fill="#22d3ee" filter="url(#soft-glow)"/>
+
+        <!-- Plump streamlined pigeon torso -->
+        <path d="M -18 2 C -14 -7, 4 -9, 18 -6 C 24 -4, 26 2, 20 8 C 12 13, -6 12, -18 6 Z"
+              fill="#64748b" stroke="#cbd5e1" stroke-width="1.3"/>
+        <path d="M 4 -5 C 16 -4, 22 2, 14 8 C 6 10, -4 9, -8 6 C 4 6, 10 2, 4 -5 Z"
+              fill="#94a3b8" opacity="0.55"/>
+
+        <!-- Iridescent pigeon neck collar -->
+        <path d="M 12 -7 C 19 -8, 25 -4, 24 2 C 19 5, 14 3, 10 -2 Z" fill="url(#neck-sheen)"/>
+
+        <!-- Small sleek pigeon head with white cere & slim dark beak -->
+        <ellipse cx="26" cy="-4.5" rx="6.6" ry="5.5" fill="#475569" stroke="#cbd5e1" stroke-width="1.1"/>
+        <path d="M 31.5 -5.5 L 40 -3.2 L 39.5 -2 L 31.5 -2.2 Z" fill="#1e293b" stroke="#94a3b8" stroke-width="0.5"/>
+        <ellipse cx="32.2" cy="-5.4" rx="2.3" ry="1.5" fill="#f8fafc"/>
+        <circle cx="28" cy="-5.4" r="1.9" fill="#f59e0b"/>
+        <circle cx="28.2" cy="-5.4" r="0.9" fill="#0f172a"/>
+        <circle cx="28.6" cy="-5.8" r="0.5" fill="#ffffff"/>
+
+        <!-- Near Wing (foreground pointed pigeon wing: pale grey coverts, 2 black wing bars, dark primary tips) -->
+        <path d="M 10 -2
+                 C 8 -26.0, -2.0 -56.0, -14.0 -56.0
+                 C -30.0 -40.3, -20 -14.3, -12 4 Z"
+              fill="#94a3b8" stroke="#e2e8f0" stroke-width="1.3" stroke-linejoin="round"/>
+        <!-- Dark charcoal primary wingtip section -->
+        <path d="M -8.0 -34.7
+                 L -14.0 -56.0
+                 C -27.0 -42.6, -30.0 -32.5, -20.0 -29.1 Z"
+              fill="#1e293b"/>
+        <!-- Signature double black wing bars across mid-wing -->
+        <line x1="2" y1="-10.9" x2="-22.0" y2="-16.1"
+              stroke="#0f172a" stroke-width="2.4" stroke-linecap="round"/>
+        <line x1="-3" y1="-6.5" x2="-25.0" y2="-10.9"
+              stroke="#0f172a" stroke-width="2.2" stroke-linecap="round"/>
+        <!-- Subtle cyan moonlight rim along leading wing edge -->
+        <path d="M 9 -2 Q -6.0 -26.0 -14.0 -56.0"
+              fill="none" stroke="#22d3ee" stroke-width="1.6" opacity="0.8" stroke-linecap="round"/>
+      </g>
+    </g>
+      </g>
+
+      <!-- Shared Empire of Shadows circular crest frame -->
+      <circle cx="256" cy="256" r="226" fill="none" stroke="url(#ring)" stroke-width="8"/>
+      <g transform="rotate(6.75 256 256)">
+        <circle cx="256" cy="256" r="206" fill="none" stroke="#1c2a44" stroke-width="2" stroke-dasharray="6 8" opacity="0.75"/>
+      </g>
+      <polygon points="256,18 266,30 256,42 246,30" fill="#7a3df0" stroke="#090d16" stroke-width="3"/>
+      <polygon points="256,470 266,482 256,494 246,482" fill="#22d3ee" stroke="#090d16" stroke-width="3"/>
+      <polygon points="18,256 30,246 42,256 30,266" fill="#22d3ee" stroke="#090d16" stroke-width="3"/>
+      <polygon points="470,256 482,246 494,256 482,266" fill="#6366f1" stroke="#090d16" stroke-width="3"/>
+    
+  </g>
+</svg>
