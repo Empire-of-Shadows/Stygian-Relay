@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { DashHero } from "../_engine/components/DashHero";
 
 // Published terms, adapted from TheCodex's for Stygian Relay's actual service
 // (cross-channel message forwarding). Ruled published by the owner on 2026-08-13; the
@@ -10,15 +11,12 @@ const EFFECTIVE_DATE = "August 13, 2026";
 
 export function TermsPage() {
   return (
-    <div className="dash-page">
-      <section className="dash-hero">
-        <div className="dash-hero__orb" />
-        <div className="dash-hero__copy">
-          <span className="dash-hero__eyebrow">Legal</span>
-          <h1 className="dash-hero__title">Terms of Service</h1>
-          <p className="dash-hero__sub">Effective {EFFECTIVE_DATE}</p>
-        </div>
-      </section>
+    <div className="page">
+      <DashHero
+        eyebrow="Legal"
+        title="Terms of Service"
+        sub={`Effective ${EFFECTIVE_DATE}`}
+      />
 
       <div className="legal-doc">
         <section className="section card">

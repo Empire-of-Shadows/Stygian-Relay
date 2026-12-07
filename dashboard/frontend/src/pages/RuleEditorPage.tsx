@@ -15,6 +15,8 @@ import type {
 } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
+import { useGuilds } from "../_engine/components/overview/GuildContext";
 import {
   ChannelField,
   Fieldset,
@@ -107,6 +109,8 @@ function parseIds(raw: string): string[] {
 
 export function RuleEditorPage() {
   const { guildId, ruleId } = useParams<{ guildId: string; ruleId: string }>();
+  const { guilds } = useGuilds();
+  const guildName = guilds.find((g) => g.id === guildId)?.name ?? "Server";
   const navigate = useNavigate();
   const adminHref = useAdminHref();
   const isNew = ruleId === "new";
@@ -261,10 +265,20 @@ export function RuleEditorPage() {
   }
 
   if (!guildId) return null;
+
+  const hero = (
+    <DashHero
+      eyebrow={guildName}
+      title={isNew ? "New rule" : "Edit rule"}
+      sub="Configure source, destination, filters, and formatting for this forwarding route."
+    />
+  );
+
   if (loading) {
     return (
       <div className="page">
-        <div style={{ paddingTop: 16 }}><AdminNav guildId={guildId} /></div>
+        {hero}
+        <AdminNav guildId={guildId} />
         <div className="ov-grid" role="status" aria-busy="true">
           <div className="skeleton-card s12" />
           <span className="visually-hidden">Loading this rule</span>
@@ -275,23 +289,19 @@ export function RuleEditorPage() {
 
   return (
     <div className="page">
+      {hero}
       {/* The Forwarding rules tab stays lit here: this editor is a page within that
           area, not a seventh one, and NavLink matches on the path prefix. */}
-      <div style={{ paddingTop: 16 }}>
-        <AdminNav guildId={guildId} />
-      </div>
+      <AdminNav guildId={guildId} />
 
       <div className="page-header">
-        <div>
-          <Link
-            to={adminHref(`/settings/guilds/${guildId}/rules`)}
-            className="muted"
-            style={{ fontSize: 13 }}
-          >
-            &larr; Forwarding rules
-          </Link>
-          <h1 style={{ marginTop: 4 }}>{isNew ? "New rule" : "Edit rule"}</h1>
-        </div>
+        <Link
+          to={adminHref(`/settings/guilds/${guildId}/rules`)}
+          className="muted"
+          style={{ fontSize: 13 }}
+        >
+          &larr; Forwarding rules
+        </Link>
       </div>
 
       {error && <Alert kind="danger">{error}</Alert>}

@@ -768,93 +768,9 @@ tr:hover td {
   padding: 0;
 }
 
-/* ── Dashboard hero (mirrors TheCodex .dash-hero) ─────────────────── */
-
-.dash-hero {
-  position: relative;
-  /* Negative horizontal margin cancels the .container gutter so the hero spans
-     edge to edge; its own 24px padding then sets the content inset. Works the
-     same whether the hero sits directly in .container or inside .dash-page. */
-  margin: 0 -24px 1.5rem;
-  padding: 40px 24px 28px;
-  display: flex;
-  align-items: center;
-  gap: 28px;
-  overflow: hidden;
-}
-.dash-hero__orb {
-  position: absolute;
-  top: -120px;
-  right: -80px;
-  width: 360px;
-  height: 360px;
-  border-radius: 50%;
-  background:
-    radial-gradient(circle at 30% 30%, rgba(169, 125, 255, 0.40) 0%, transparent 65%),
-    radial-gradient(circle at 70% 70%, rgba(77, 14, 179, 0.30) 0%, transparent 70%);
-  filter: blur(20px);
-  pointer-events: none;
-  animation: heroOrb 8s ease-in-out infinite;
-}
-@keyframes heroOrb {
-  0%, 100% { transform: scale(1) translate(0, 0); opacity: 0.9; }
-  50% { transform: scale(1.08) translate(-12px, 8px); opacity: 1; }
-}
-@media (prefers-reduced-motion: reduce) {
-  .dash-hero__orb { animation: none; }
-}
-.dash-hero__sigil {
-  width: 96px;
-  height: 96px;
-  border-radius: 16px;
-  object-fit: cover;
-  filter: drop-shadow(0 8px 24px rgba(77, 14, 179, 0.55));
-  position: relative;
-  z-index: 1;
-  flex-shrink: 0;
-}
-.dash-hero__copy {
-  position: relative;
-  z-index: 1;
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-  min-width: 0;
-}
-.dash-hero__eyebrow {
-  font-size: 11px;
-  font-weight: 700;
-  letter-spacing: 0.32em;
-  color: var(--eos-fg-accent);
-  text-transform: uppercase;
-}
-.dash-hero__title {
-  font-family: var(--eos-font-display);
-  font-size: clamp(28px, 4vw, 40px);
-  font-weight: 700;
-  line-height: 1.05;
-  color: var(--text-1);
-  letter-spacing: 0.02em;
-  margin: 0;
-}
-.dash-hero__sub {
-  font-size: 15px;
-  color: var(--text-2);
-  max-width: 540px;
-  margin: 0;
-}
-.dash-hero__strip {
-  margin-left: auto;
-  position: relative;
-  z-index: 1;
-  display: flex;
-  gap: 12px;
-  flex-wrap: wrap;
-}
-@media (max-width: 900px) {
-  .dash-hero { flex-direction: column; align-items: flex-start; }
-  .dash-hero__strip { margin-left: 0; }
-}
+/* Dashboard hero (.dash-hero* and @keyframes heroOrb) is owned by the shared
+   engine (_engine/styles/eos-layout.css). Bot-local copies were removed so
+   every page uses the invariant engine hero geometry. */
 
 /* ── Empire stat tile (full version w/ pulse + delta) ─────────────── */
 

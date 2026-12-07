@@ -4,6 +4,7 @@ import { api, UnauthorizedError } from "../api/client";
 import type { Channel, Guild, GuildOverview, RelayViewResponse } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
 import SignalStrip from "../_engine/components/overview/SignalStrip";
 import { fromOverview } from "../components/AdminNav";
 import { GuildNav } from "../components/GuildNav";
@@ -150,7 +151,8 @@ export function OverviewPage() {
   if (error) {
     return (
       <div className="page">
-        <div style={{ paddingTop: 16 }}><GuildNav guildId={guildId} /></div>
+        <DashHero eyebrow="Server" title="Overview" />
+        <GuildNav guildId={guildId} />
         <Alert kind="danger">{error}</Alert>
       </div>
     );
@@ -158,23 +160,19 @@ export function OverviewPage() {
 
   return (
     <div className="page">
-      <section className="dash-hero">
-        <div className="dash-hero__orb" />
-        <img className="dash-hero__sigil" src="/brand/bot-avatar.svg" alt="" />
-        <div className="dash-hero__copy">
-          <span className="dash-hero__eyebrow">{guild?.name ?? "Server"}</span>
-          <h1 className="dash-hero__title">Overview</h1>
-          <p className="dash-hero__sub">
-            {guild === null
-              ? "Loading this server..."
-              : guild.setup_required
-                ? "Stygian Relay has not been added to this server yet."
-                : canShowOverview
-                  ? "You manage this server, so its own figures are below your own."
-                  : "You are a member here, so this page is about your messages."}
-          </p>
-        </div>
-      </section>
+      <DashHero
+        eyebrow={guild?.name ?? "Server"}
+        title="Overview"
+        sub={
+          guild === null
+            ? "Loading this server..."
+            : guild.setup_required
+              ? "Stygian Relay has not been added to this server yet."
+              : canShowOverview
+                ? "You manage this server, so its own figures are below your own."
+                : "You are a member here, so this page is about your messages."
+        }
+      />
 
       <GuildNav
         guildId={guildId}

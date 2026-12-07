@@ -4,6 +4,7 @@ import { api, UnauthorizedError } from "../api/client";
 import type { Guild, Me, RelayViewResponse } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
 import MemberRelayView from "../components/overview/MemberRelayView";
 import ServerPicker, { pickerMeta } from "../_engine/components/overview/ServerPicker";
 import SignalStrip from "../_engine/components/overview/SignalStrip";
@@ -100,6 +101,11 @@ export function DashboardPage({ me }: { me: Me | null }) {
   if (guilds.length === 0) {
     return (
       <div className="page">
+        <DashHero
+          eyebrow="Empire Overview"
+          title={`Welcome back, ${displayName}.`}
+          sub="Message forwarding rules and relays across every server you share with Stygian Relay."
+        />
         <div className="ov-grid">
           <section className="ov-card ov-card--quiet s12">
             <div className="ov-card__head">
@@ -129,17 +135,11 @@ export function DashboardPage({ me }: { me: Me | null }) {
 
   return (
     <div className="page">
-      <section className="dash-hero">
-        <div className="dash-hero__orb" />
-        <img className="dash-hero__sigil" src="/brand/bot-avatar.svg" alt="" />
-        <div className="dash-hero__copy">
-          <span className="dash-hero__eyebrow">Empire Overview</span>
-          <h1 className="dash-hero__title">Welcome back, {displayName}.</h1>
-          <p className="dash-hero__sub">
-            Message forwarding rules and relays across every server you share with Stygian Relay.
-          </p>
-        </div>
-      </section>
+      <DashHero
+        eyebrow="Empire Overview"
+        title={`Welcome back, ${displayName}.`}
+        sub="Message forwarding rules and relays across every server you share with Stygian Relay."
+      />
 
       <div className="ov-command">
         <ServerPicker

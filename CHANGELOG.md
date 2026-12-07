@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-12-07 (steady dashboard layout)
+
+### Changed
+- **Headers, hero banners, and the server picker stay in place across pages.** Moving between
+  the main overview, server pages, settings, forwarding rules, analytics, plan, change history,
+  privacy, and staff pages no longer shifts or resizes the top navigation, hero banner, or
+  server selector.
+
 ## [Unreleased] - 2026-12-06 (privacy controls in Discord)
 
 ### Added

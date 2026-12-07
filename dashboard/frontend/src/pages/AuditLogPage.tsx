@@ -4,6 +4,8 @@ import { api } from "../api/client";
 import type { AuditLogEntry } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
+import { useGuilds } from "../_engine/components/overview/GuildContext";
 import { KeyValue, Rule as Divider, Tile } from "../_engine/components/overview/Tile";
 import { formatDateTime, formatRelative } from "../_engine/format";
 import { AdminNav } from "../components/AdminNav";
@@ -198,6 +200,8 @@ function actorLabel(entry: AuditLogEntry): string {
 
 export function AuditLogPage() {
   const { guildId } = useParams<{ guildId: string }>();
+  const { guilds } = useGuilds();
+  const guildName = guilds.find((g) => g.id === guildId)?.name ?? "Server";
   const [searchParams, setSearchParams] = useSearchParams();
 
   const category = searchParams.get("category") ?? "";
@@ -284,15 +288,13 @@ export function AuditLogPage() {
 
   return (
     <div className="page">
-      <div style={{ paddingTop: 16 }}>
-        <AdminNav guildId={guildId} />
-      </div>
+      <DashHero
+        eyebrow={guildName}
+        title="Change history"
+        sub="Every change to this server's relay - from the dashboard and from the bot's Discord panel."
+      />
 
-      <div className="page-header">
-        <div>
-          <h1 style={{ marginTop: 4 }}>Change history</h1>
-        </div>
-      </div>
+      <AdminNav guildId={guildId} />
 
       <div className="ov-command">
         <span className="ov-muted" style={{ maxWidth: "44ch" }}>

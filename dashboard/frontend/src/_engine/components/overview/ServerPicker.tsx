@@ -80,7 +80,7 @@ export default function ServerPicker({
             All
           </span>
         )}
-        <span>
+        <span className="serverpick__body">
           <span className="serverpick__name">{name}</span>
           <span className="serverpick__meta">{meta}</span>
         </span>

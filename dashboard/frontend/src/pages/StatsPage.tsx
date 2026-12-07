@@ -4,6 +4,8 @@ import { api } from "../api/client";
 import type { Channel, StatsResponse, PerRuleStat, PerSourceStat } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
+import { useGuilds } from "../_engine/components/overview/GuildContext";
 import SignalStrip, { type Signal } from "../_engine/components/overview/SignalStrip";
 import { KeyValue, Rule as Divider, Stat, Tile } from "../_engine/components/overview/Tile";
 import { formatCount } from "../_engine/format";
@@ -288,6 +290,8 @@ function RouteCards({
 
 export function StatsPage() {
   const { guildId } = useParams<{ guildId: string }>();
+  const { guilds } = useGuilds();
+  const guildName = guilds.find((g) => g.id === guildId)?.name ?? "Server";
   const adminHref = useAdminHref();
   const [days, setDays] = useState<number>(30);
   const [stats, setStats] = useState<StatsResponse | null>(null);
@@ -394,24 +398,15 @@ export function StatsPage() {
 
   return (
     <div className="page">
-      <div style={{ paddingTop: 16 }}>
-        <AdminNav guildId={guildId} />
-      </div>
+      <DashHero
+        eyebrow={guildName}
+        title="Forwarding analytics"
+        sub="Daily forwarding volume, busiest hours, top routes, and blocked reasons."
+      />
+
+      <AdminNav guildId={guildId} />
 
       <div className="page-header">
-        <div>
-          <h1 style={{ marginTop: 4 }}>Forwarding analytics</h1>
-        </div>
-        <div className="seg" role="group" aria-label="Time range">
-          {RANGES.map((r) => (
-            <button key={r} className={r === days ? "active" : ""} onClick={() => setDays(r)}>
-              {r}d
-            </button>
-          ))}
-        </div>
-      </div>
-
-      <div className="ov-command">
         <span className="ov-muted">
           Last {days} days
           {stats && (
@@ -424,6 +419,16 @@ export function StatsPage() {
             </>
           )}
         </span>
+        <div className="seg" role="group" aria-label="Time range">
+          {RANGES.map((r) => (
+            <button key={r} className={r === days ? "active" : ""} onClick={() => setDays(r)}>
+              {r}d
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="ov-command">
         <SignalStrip signals={signals} />
       </div>
 

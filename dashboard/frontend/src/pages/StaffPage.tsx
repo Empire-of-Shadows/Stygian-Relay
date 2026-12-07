@@ -15,6 +15,7 @@ import type {
   UsageWindowDays,
 } from "../api/types";
 import { formatCount } from "../_engine/format";
+import { DashHero } from "../_engine/components/DashHero";
 import PageSkeleton from "../_engine/components/PageSkeleton";
 import SignalStrip, { type Signal } from "../_engine/components/overview/SignalStrip";
 import NeedsAttention from "../components/staff/NeedsAttention";
@@ -200,23 +201,24 @@ export function StaffPage() {
 
   return (
     <div className="page">
-      <section className="dash-hero staff-hero" style={{ margin: 0, padding: "24px 0 12px" }}>
-        <div className="dash-hero__copy">
-          <span className="dash-hero__eyebrow">Staff</span>
-          <h1 className="dash-hero__title">Stygian Relay</h1>
-          <p className="dash-hero__sub">{heroSentence(holdsStats)}</p>
-        </div>
-        <div className="staff-hero__act">
-          <button
-            type="button"
-            className="btn btn-secondary"
-            disabled={anyLoading}
-            onClick={refresh}
-          >
-            {anyLoading ? "Loading..." : "Refresh"}
-          </button>
-        </div>
-      </section>
+      <DashHero
+        className="staff-hero"
+        eyebrow="Staff"
+        title="Stygian Relay"
+        sub={heroSentence(holdsStats)}
+        actions={
+          <div className="staff-hero__act">
+            <button
+              type="button"
+              className="btn btn-secondary"
+              disabled={anyLoading}
+              onClick={refresh}
+            >
+              {anyLoading ? "Loading..." : "Refresh"}
+            </button>
+          </div>
+        }
+      />
 
       <div className="ov-command">
         <SignalStrip signals={signals} />

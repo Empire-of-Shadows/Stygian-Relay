@@ -3,6 +3,7 @@ import { Link } from "react-router-dom";
 import { api } from "../api/client";
 import type { Guild, PrivacyFeatures, ScopeGuild } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
+import { DashHero } from "../_engine/components/DashHero";
 import ServerPicker from "../_engine/components/overview/ServerPicker";
 import { Rule, Tile } from "../_engine/components/overview/Tile";
 import { ToggleField } from "../_engine/components/settings/fields";
@@ -173,17 +174,11 @@ export function PrivacyPage() {
 
   return (
     <div className="page">
-      <section className="dash-hero">
-        <div className="dash-hero__orb" />
-        <div className="dash-hero__copy">
-          <span className="dash-hero__eyebrow">Account control</span>
-          <h1 className="dash-hero__title">Privacy &amp; data</h1>
-          <p className="dash-hero__sub">
-            Choose whether your messages are relayed and whether your name goes with them,
-            download what relay holds for you, or have it removed.
-          </p>
-        </div>
-      </section>
+      <DashHero
+        eyebrow="Account control"
+        title="Privacy & data"
+        sub="Choose whether your messages are relayed and whether your name goes with them, download what relay holds for you, or have it removed."
+      />
 
       <h2 className="section-title" style={{ margin: "24px 0 12px" }}>
         Your messages

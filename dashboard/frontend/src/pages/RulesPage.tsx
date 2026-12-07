@@ -4,6 +4,8 @@ import { api } from "../api/client";
 import type { Channel, GuildOverview, Rule } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
+import { useGuilds } from "../_engine/components/overview/GuildContext";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
 import SignalStrip, { type Signal } from "../_engine/components/overview/SignalStrip";
@@ -30,6 +32,8 @@ import { activeRulesText } from "../components/overview/format";
 
 export function RulesPage() {
   const { guildId } = useParams<{ guildId: string }>();
+  const { guilds } = useGuilds();
+  const guildName = guilds.find((g) => g.id === guildId)?.name ?? "Server";
   const adminHref = useAdminHref();
   const [rules, setRules] = useState<Rule[] | null>(null);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
@@ -162,23 +166,18 @@ export function RulesPage() {
 
   return (
     <div className="page">
-      <div style={{ paddingTop: 16 }}>
-        <AdminNav guildId={guildId} />
-      </div>
+      <DashHero
+        eyebrow={guildName}
+        title="Forwarding rules"
+        sub="Each rule is one route: a channel to watch, and a channel to copy into."
+      />
 
-      <div className="page-header">
-        <div>
-          <h1 style={{ marginTop: 4 }}>Forwarding rules</h1>
-        </div>
+      <AdminNav guildId={guildId} />
+
+      <div className="ov-command">
         <Link to={adminHref(`/settings/guilds/${guildId}/rules/new`)} className="btn btn-primary">
           New rule
         </Link>
-      </div>
-
-      <div className="ov-command">
-        <span className="ov-muted" style={{ maxWidth: "46ch" }}>
-          Each rule is one route: a channel to watch, and a channel to copy into.
-        </span>
         <SignalStrip signals={signals} />
       </div>
 

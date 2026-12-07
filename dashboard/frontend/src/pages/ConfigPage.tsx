@@ -3,6 +3,8 @@ import { Link, useParams, useSearchParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { Channel, ConfigPatch, GuildConfig, GuildOverview, Role } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
+import { DashHero } from "../_engine/components/DashHero";
+import { useGuilds } from "../_engine/components/overview/GuildContext";
 import {
   ChannelField,
   Fieldset,
@@ -201,6 +203,8 @@ function withSavedOption<T extends { id: string; name: string }>(
 
 export function ConfigPage() {
   const { guildId } = useParams<{ guildId: string }>();
+  const { guilds } = useGuilds();
+  const guildName = guilds.find((g) => g.id === guildId)?.name ?? "Server";
   const [searchParams, setSearchParams] = useSearchParams();
   const adminHref = useAdminHref();
 
@@ -273,10 +277,19 @@ export function ConfigPage() {
 
   if (!guildId) return null;
 
+  const hero = (
+    <DashHero
+      eyebrow={guildName}
+      title="Server settings"
+      sub="Configure forwarding, cross-server access, activity logging, and manager permissions."
+    />
+  );
+
   if (loadError) {
     return (
       <div className="page">
-        <div style={{ paddingTop: 16 }}><AdminNav guildId={guildId} /></div>
+        {hero}
+        <AdminNav guildId={guildId} />
         <div className="alert danger" role="alert">{loadError}</div>
       </div>
     );
@@ -285,7 +298,8 @@ export function ConfigPage() {
   if (!config || !draft || !saved) {
     return (
       <div className="page">
-        <div style={{ paddingTop: 16 }}><AdminNav guildId={guildId} /></div>
+        {hero}
+        <AdminNav guildId={guildId} />
         <p className="muted">Loading settings...</p>
       </div>
     );
@@ -387,15 +401,8 @@ export function ConfigPage() {
 
   return (
     <div className="page">
-      <div style={{ paddingTop: 16 }}>
-        <AdminNav guildId={guildId} />
-      </div>
-
-      <div className="page-header">
-        <div>
-          <h1 style={{ marginTop: 4 }}>Server settings</h1>
-        </div>
-      </div>
+      {hero}
+      <AdminNav guildId={guildId} />
 
       {message && (
         // A failed save is announced as an alert, not a status: a screen reader must

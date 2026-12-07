@@ -181,6 +181,8 @@ const SELF_WIDTH = [
   // branch is listed once rather than one pattern per page.
   /^\/settings\/guilds\/[^/]+\//,
   /^\/staff$/,
+  /^\/terms$/,
+  /^\/privacy$/,
 ];
 
 function PageShell({ children }: { children: ReactNode }) {

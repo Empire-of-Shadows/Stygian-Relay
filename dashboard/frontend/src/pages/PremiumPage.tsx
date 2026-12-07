@@ -4,6 +4,8 @@ import { api } from "../api/client";
 import type { GuildOverview, PremiumStatus } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
+import { DashHero } from "../_engine/components/DashHero";
+import { useGuilds } from "../_engine/components/overview/GuildContext";
 import { KeyValue, Rule as Divider, Stat, Tile } from "../_engine/components/overview/Tile";
 import { formatCount, formatDate } from "../_engine/format";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
@@ -26,6 +28,8 @@ import { activeRulesText, graceEndText, planLabel, reasonLabel } from "../compon
 
 export function PremiumPage() {
   const { guildId } = useParams<{ guildId: string }>();
+  const { guilds } = useGuilds();
+  const guildName = guilds.find((g) => g.id === guildId)?.name ?? "Server";
   const adminHref = useAdminHref();
   const [premium, setPremium] = useState<PremiumStatus | null>(null);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
@@ -68,15 +72,13 @@ export function PremiumPage() {
 
   return (
     <div className="page">
-      <div style={{ paddingTop: 16 }}>
-        <AdminNav guildId={guildId} />
-      </div>
+      <DashHero
+        eyebrow={guildName}
+        title="Plan"
+        sub="Current plan limits, daily forwarding allowance, and usage for this server."
+      />
 
-      <div className="page-header">
-        <div>
-          <h1 style={{ marginTop: 4 }}>Plan</h1>
-        </div>
-      </div>
+      <AdminNav guildId={guildId} />
 
       {error && <Alert kind="danger">{error}</Alert>}
 

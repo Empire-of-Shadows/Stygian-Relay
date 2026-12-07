@@ -1,4 +1,5 @@
 import { Link } from "react-router-dom";
+import { DashHero } from "../_engine/components/DashHero";
 
 // Adapted from TheCodex's Privacy Policy for Stygian Relay's actual data practices.
 //
@@ -29,15 +30,12 @@ const EFFECTIVE_DATE = "December 7, 2026";
 
 export function PrivacyPolicyPage() {
   return (
-    <div className="dash-page">
-      <section className="dash-hero">
-        <div className="dash-hero__orb" />
-        <div className="dash-hero__copy">
-          <span className="dash-hero__eyebrow">Legal</span>
-          <h1 className="dash-hero__title">Privacy Policy</h1>
-          <p className="dash-hero__sub">Effective {EFFECTIVE_DATE}</p>
-        </div>
-      </section>
+    <div className="page">
+      <DashHero
+        eyebrow="Legal"
+        title="Privacy Policy"
+        sub={`Effective ${EFFECTIVE_DATE}`}
+      />
 
       <div className="legal-doc">
         <section className="section card">

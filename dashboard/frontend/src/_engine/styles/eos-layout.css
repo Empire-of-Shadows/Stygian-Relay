@@ -245,6 +245,12 @@
    it goes in the signal strip.
    ══════════════════════════════════════════════════════════════════════ */
 
+/* Reserve the vertical scrollbar gutter so centered `.page` columns never
+   shift horizontally when navigating between tall and short pages. */
+html {
+  scrollbar-gutter: stable;
+}
+
 .page {
   width: 100%;
   max-width: 1400px;
@@ -252,26 +258,122 @@
   padding: 0 28px;
 }
 
-/* ── Command row: which server, and the numbers that are only numbers ── */
+/* ── Dashboard hero - THE ENGINE OWNS THIS ───────────────────────────
+   One invariant geometry across every bot and every page: header -> hero
+   -> command/nav row (with server picker). Never compact, never bleed,
+   never override padding per route so nothing moves when navigating. */
 
-.ov-command {
+.dash-hero {
+  position: relative;
+  margin: 0 0 24px;
+  padding: 40px 0 28px;
+  min-height: 164px;
+  display: flex;
+  align-items: center;
+  gap: 28px;
+  overflow: hidden;
+}
+.dash-hero__orb {
+  position: absolute;
+  top: -120px;
+  right: -80px;
+  width: 360px;
+  height: 360px;
+  border-radius: 50%;
+  background:
+    radial-gradient(circle at 30% 30%, rgba(169, 125, 255, 0.40) 0%, transparent 65%),
+    radial-gradient(circle at 70% 70%, rgba(77, 14, 179, 0.30) 0%, transparent 70%);
+  filter: blur(20px);
+  pointer-events: none;
+  animation: eosHeroOrb 8s ease-in-out infinite;
+}
+@keyframes eosHeroOrb {
+  0%, 100% { transform: scale(1) translate(0, 0); opacity: 0.9; }
+  50% { transform: scale(1.08) translate(-12px, 8px); opacity: 1; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dash-hero__orb { animation: none; }
+}
+.dash-hero__sigil {
+  width: 96px;
+  height: 96px;
+  border-radius: 16px;
+  object-fit: cover;
+  filter: drop-shadow(0 8px 24px rgba(77, 14, 179, 0.55));
+  position: relative;
+  z-index: 1;
+  flex-shrink: 0;
+}
+.dash-hero__copy {
+  position: relative;
+  z-index: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+  flex: 1;
+}
+.dash-hero__eyebrow {
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.32em;
+  color: var(--eos-fg-accent);
+  text-transform: uppercase;
+  line-height: 1.2;
+}
+.dash-hero__title {
+  font-family: var(--eos-font-display);
+  font-size: clamp(28px, 4vw, 40px);
+  font-weight: 700;
+  line-height: 1.05;
+  color: var(--eos-fg-1);
+  letter-spacing: 0.02em;
+  margin: 0;
+}
+.dash-hero__sub {
+  font-size: 15px;
+  line-height: 1.375;
+  color: var(--eos-fg-2);
+  max-width: 680px;
+  margin: 0;
+}
+.dash-hero__strip {
+  margin-left: auto;
+  position: relative;
+  z-index: 1;
+  display: flex;
+  gap: 12px;
+  flex-wrap: wrap;
+  flex-shrink: 0;
+}
+@media (max-width: 900px) {
+  .dash-hero { flex-direction: column; align-items: flex-start; min-height: 0; }
+  .dash-hero__strip { margin-left: 0; }
+}
+
+/* ── Command row: which server, and the numbers or tabs beside it ────
+   `.ov-command` and `.guild-nav-bar` share the exact same vertical rhythm
+   so the server picker never jumps when moving between /me and per-guild
+   pages. */
+
+.ov-command,
+.guild-nav-bar {
   display: flex;
   align-items: center;
   gap: 20px;
   padding: 22px 0 16px;
+  margin: 0;
   flex-wrap: wrap;
-}
-
-.guild-nav-bar {
-  display: flex;
-  align-items: center;
-  gap: 16px;
-  flex-wrap: wrap;
-  margin-bottom: 20px;
 }
 
 .guild-nav-bar .nav-links {
   margin-bottom: 0;
+}
+
+/* When a signal strip sits directly beneath a guild nav bar, keep the gap
+   tight instead of stacking a second 22px top padding. */
+.guild-nav-bar + .ov-command {
+  padding-top: 4px;
 }
 
 .serverpick {
@@ -286,7 +388,9 @@
   font: inherit;
   color: inherit;
   text-align: left;
+  width: 272px;
   max-width: 100%;
+  flex-shrink: 0;
 }
 .serverpick:hover { border-color: rgba(122, 61, 240, 0.45); }
 .serverpick__icon {
@@ -296,15 +400,22 @@
   font-weight: 700; color: #fff; font-size: 13px; overflow: hidden;
 }
 .serverpick__icon img { width: 100%; height: 100%; object-fit: cover; }
-.serverpick__name { font-weight: 700; color: var(--eos-fg-1); font-size: 15px; display: block; }
-.serverpick__meta { font-size: 12px; color: var(--eos-fg-muted); display: block; }
-.serverpick__chev { color: var(--eos-fg-muted); font-size: 11px; margin-left: 4px; flex-shrink: 0; }
+.serverpick__body { min-width: 0; flex: 1; }
+.serverpick__name {
+  font-weight: 700; color: var(--eos-fg-1); font-size: 15px; line-height: 1.25;
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.serverpick__meta {
+  font-size: 12px; line-height: 1.25; color: var(--eos-fg-muted);
+  display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+}
+.serverpick__chev { color: var(--eos-fg-muted); font-size: 11px; margin-left: auto; flex-shrink: 0; }
 
 /* Server list popover - replaces the old horizontally-scrolling pill bar,
    which grew unusably long once a user was in more than a handful of guilds. */
 .serverlist {
   position: absolute; z-index: 70; margin-top: 6px;
-  min-width: 260px; max-height: 340px; overflow-y: auto;
+  min-width: 272px; max-height: 340px; overflow-y: auto;
   background: var(--eos-bg-0);
   border: 1px solid var(--eos-border-subtle);
   border-radius: var(--eos-radius-sm);
