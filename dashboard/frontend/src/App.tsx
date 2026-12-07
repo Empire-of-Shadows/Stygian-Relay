@@ -18,6 +18,7 @@ import { ConfigPage } from "./pages/ConfigPage";
 import { TermsPage } from "./pages/TermsPage";
 import { PrivacyPolicyPage } from "./pages/PrivacyPolicyPage";
 import { PrivacyPage } from "./pages/PrivacyPage";
+import { StaffPage } from "./pages/StaffPage";
 
 interface AuthState {
   loading: boolean;
@@ -116,6 +117,13 @@ export default function App() {
               element={<RequireAuth me={auth.me}><AuditLogPage /></RequireAuth>}
             />
 
+            {/* Fleet staff dashboard (relay.* permissions). The server enforces
+                every staff route; non-staff are redirected away to /me. */}
+            <Route
+              path="/staff"
+              element={<RequireAuth me={auth.me}><StaffPage /></RequireAuth>}
+            />
+
             {/* Public legal pages */}
             <Route path="/terms" element={<TermsPage />} />
             <Route path="/privacy" element={<PrivacyPolicyPage />} />
@@ -172,6 +180,7 @@ const SELF_WIDTH = [
   // Every management page under a server uses the engine's `.page` column, so the whole
   // branch is listed once rather than one pattern per page.
   /^\/settings\/guilds\/[^/]+\//,
+  /^\/staff$/,
 ];
 
 function PageShell({ children }: { children: ReactNode }) {

@@ -441,3 +441,79 @@ export interface RelayViewResponse {
     name_hidden: boolean;
   };
 }
+
+/** GET /api/staff/me - an empty list for anyone who is not staff. */
+export interface StaffMe {
+  permissions: string[];
+}
+
+/* ── The staff dashboard ────────────────────────────────────────────────
+ *
+ * Any `relay.*` staff permission opens the summary; only `relay.stats` opens
+ * the server list and the usage figures. Every figure is null while the bot has
+ * not recorded it yet ("not known yet"), never a made-up zero. Nothing here is
+ * about an individual member.
+ */
+
+/** One responsibility: something that needs a person. Only items the viewer holds. */
+export interface StaffItem {
+  id: string;
+  label: string;
+  /** How many are waiting; null when it could not be counted. */
+  count: number | null;
+  /** Where it is handled, as an app path. */
+  path: string;
+}
+
+/** GET /api/staff/summary */
+export interface StaffSummary {
+  /** The viewer's own Stygian-Relay staff permissions. */
+  permissions: string[];
+  /** Servers the bot is in. Null until the bot has filled its server list. */
+  servers: number | null;
+  /** Members across the servers whose member count is known. */
+  members: number | null;
+  /** How many servers `members` covers. */
+  members_known_for: number | null;
+  items: StaffItem[];
+}
+
+/** One server in GET /api/staff/servers - these fields and nothing else. */
+export interface StaffServer {
+  guild_id: string;
+  name: string | null;
+  icon_url: string | null;
+  member_count: number | null;
+  /** ISO-8601: when the bot first recorded this server. */
+  first_seen_at: string | null;
+  /** Uses of any command or button in the last 30 days; null until any use is recorded. */
+  usage_30d: number | null;
+}
+
+export interface StaffServerList {
+  servers: StaffServer[];
+  /** Servers the bot has left (not listed). Null until the server list is filled. */
+  left_count: number | null;
+}
+
+/** One command or button, ranked by use. `name` is the raw name the bot records. */
+export interface UsageFeature {
+  name: string;
+  count: number;
+  /** How many servers used it in the window. */
+  servers: number;
+}
+
+/** GET /api/staff/usage */
+export interface StaffUsage {
+  days: number;
+  /** Null while the bot has not recorded any use yet; then every list is empty. */
+  total: number | null;
+  /** Every day of the window, oldest first, zero days included. */
+  daily: { date: string; total: number }[];
+  commands: UsageFeature[];
+  components: UsageFeature[];
+  top_servers: { guild_id: string; name: string | null; total: number }[];
+}
+
+export type UsageWindowDays = 7 | 30 | 90;

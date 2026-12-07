@@ -1,5 +1,6 @@
+import { useEffect, useState } from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
-import { signInUrl } from "../api/client";
+import { isRelayStaff, signInUrl, staffPermissions } from "../api/client";
 import type { Me } from "../api/types";
 import { AppShell } from "../_engine/components/AppShell";
 
@@ -10,6 +11,22 @@ function navClass({ isActive }: { isActive: boolean }) {
 /** Stygian Relay header: the shared AppShell wired with relay's brand + nav. */
 export function Header({ me }: { me: Me | null }) {
   const { pathname, search } = useLocation();
+  // Staff holding any of Stygian-Relay's staff permissions get a Staff link. Asked
+  // once per page load (staffPermissions shares one request), and only once
+  // somebody is signed in.
+  const [isStaff, setIsStaff] = useState(false);
+  useEffect(() => {
+    if (!me) {
+      setIsStaff(false);
+      return;
+    }
+    let alive = true;
+    staffPermissions().then((permissions) => {
+      if (alive) setIsStaff(isRelayStaff(permissions));
+    });
+    return () => { alive = false; };
+  }, [me]);
+
   return (
     <AppShell
       user={me}
@@ -34,6 +51,12 @@ export function Header({ me }: { me: Me | null }) {
           <NavLink to="/me/privacy" className={navClass}>Privacy</NavLink>
           {me.can_access_settings_any && (
             <NavLink to="/settings" className={navClass}>Manage</NavLink>
+          )}
+          {/* Only for Empire of Shadows staff holding a relay.* permission.
+              Hiding it is not the gate: the server refuses the staff routes to
+              anyone else. */}
+          {isStaff && (
+            <NavLink to="/staff" className={navClass}>Staff</NavLink>
           )}
         </>
       ) : null}

@@ -142,6 +142,37 @@ COLLECTIONS[USER_PREFERENCES] = CollectionConfig(
     indexes=[IndexModel([("user_id", 1)], unique=True, name="user_id_unique")],
 )
 
+# How often each command and component is used, per server per UTC day (the engine
+# ``storage.usage.UsageCounter``, fed by ``commands/common/usage_tracking.py``; read by the
+# dashboard for fleet staff). One document per (guild_id, date): ``total`` plus
+# ``commands`` / ``components`` count maps. Never records who used anything.
+# ``guild_id`` is a STRING. TTL: a day's document is removed 400 days after that day
+# (``expires_at``, set on insert).
+COLLECTIONS["usage_daily"] = CollectionConfig(
+    name="UsageDaily",
+    database=RELAY_DB,
+    connection="primary",
+    indexes=[
+        IndexModel([("guild_id", 1), ("date", 1)], unique=True, name="usage_guild_date_uq"),
+        IndexModel([("date", 1)], name="usage_date_idx"),
+        IndexModel([("expires_at", 1)], name="usage_ttl", expireAfterSeconds=0),
+    ],
+)
+
+# The bot's own list of the servers it is in (the engine ``storage.usage.GuildDirectory``,
+# kept by ``commands/common/usage_tracking.py``): name, icon hash, member count, present/left.
+# Lets the dashboard show the server and member totals without asking Discord. ``guild_id``
+# is a STRING like ``usage_daily``.
+COLLECTIONS["guild_directory"] = CollectionConfig(
+    name="GuildDirectory",
+    database=RELAY_DB,
+    connection="primary",
+    indexes=[
+        IndexModel([("guild_id", 1)], unique=True, name="guild_directory_guild_id_uq"),
+        IndexModel([("present", 1)], name="guild_directory_present_idx"),
+    ],
+)
+
 
 class DatabaseManager(DatabaseManagerBase):
     """Relay's MongoDB manager: engine core + compat seam for the motor-era domain layer."""

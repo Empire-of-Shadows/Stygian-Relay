@@ -16,7 +16,12 @@ import type {
   RulesResponse,
   RuleWriteBody,
   ScopeGuild,
+  StaffMe,
+  StaffServerList,
+  StaffSummary,
+  StaffUsage,
   StatsResponse,
+  UsageWindowDays,
 } from "./types";
 import { apiFetch, discordLoginUrl } from "../_engine/api/http";
 
@@ -123,4 +128,49 @@ export const api = {
     apiFetch<RelayViewResponse>(
       gid ? `/api/user/relay-view?guild=${encodeURIComponent(gid)}` : "/api/user/relay-view",
     ),
+
+  /* The staff dashboard. The summary answers any Relay staff member; the
+   * server list and usage answer only `relay.stats`. All three are 404 for
+   * everyone else. */
+  staffSummary: () => apiFetch<StaffSummary>("/api/staff/summary"),
+  staffServers: () => apiFetch<StaffServerList>("/api/staff/servers"),
+  /** Omit the server to count across every server. */
+  staffUsage: (days: UsageWindowDays, guildId?: string | null) => {
+    const params = new URLSearchParams();
+    params.set("days", String(days));
+    if (guildId) params.set("guild_id", guildId);
+    return apiFetch<StaffUsage>(`/api/staff/usage?${params.toString()}`);
+  },
 };
+
+/** The staff permission that opens server-level figures: the server list and usage. */
+export const STAFF_STATS_PERMISSION = "relay.stats";
+
+/** True when any of `permissions` is one of Stygian-Relay's (the Staff page opens). */
+export function isRelayStaff(permissions: string[]): boolean {
+  return permissions.some((p) => p.startsWith("relay."));
+}
+
+let staffPermissionsRequest: Promise<string[]> | null = null;
+
+/**
+ * The signed-in user's staff permissions, asked for once per page load and
+ * shared by every caller (the header asks on every page). Anyone who is not
+ * staff, and any failure, reads as no permissions: the link stays hidden, and
+ * the server refuses the staff routes regardless of what this says.
+ *
+ * suppressAuthHandler: a 401 here means "not signed in", which the page itself
+ * handles; it must not bounce the visitor to /login.
+ */
+export function staffPermissions(): Promise<string[]> {
+  if (!staffPermissionsRequest) {
+    staffPermissionsRequest = apiFetch<StaffMe>("/api/staff/me", { suppressAuthHandler: true })
+      .then((r) => (Array.isArray(r.permissions) ? r.permissions : []))
+      .catch(() => {
+        // Not cached on failure, so a later page can ask again.
+        staffPermissionsRequest = null;
+        return [];
+      });
+  }
+  return staffPermissionsRequest;
+}

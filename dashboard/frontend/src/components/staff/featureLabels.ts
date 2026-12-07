@@ -1,0 +1,55 @@
+/*
+ * The ONE place a recorded feature name becomes words a person reads.
+ *
+ * The bot records each slash command by its qualified name ("admin panel") and
+ * each button or menu by a stable prefix of its id ("relay:help:category");
+ * the API hands those raw names over unchanged. Anything not listed here is
+ * shown as its raw name, so a feature the bot starts counting tomorrow still
+ * appears, just without a friendly label until one is added below.
+ */
+
+const COMMAND_LABELS: Record<string, string> = {
+  help: "/help",
+  privacy: "/privacy",
+  "admin panel": "/admin panel",
+  "premium status": "/premium status",
+  "premium-admin reconcile": "/premium-admin reconcile",
+  "premium-admin health": "/premium-admin health",
+  "premium-admin list": "/premium-admin list",
+  "premium-admin grant": "/premium-admin grant",
+  "premium-admin revoke": "/premium-admin revoke",
+  "premium-admin test grant": "/premium-admin test grant",
+  "premium-admin test revoke": "/premium-admin test revoke",
+};
+
+const COMPONENT_LABELS: Record<string, string> = {
+  "relay:help:category": "Help topic menu",
+  "relay:help:close": "Help close button",
+  "eos:privacy:tab": "Privacy tab",
+  "eos:privacy:toggle": "Privacy toggle",
+  "eos:privacy:scope": "Privacy scope switch",
+  "eos:privacy:delete": "Privacy erase button",
+  "eos:privacy:close": "Privacy close button",
+};
+
+/** "panel_roles" -> "panel roles". */
+function words(part: string): string {
+  return part.replace(/[_-]+/g, " ").trim();
+}
+
+/** A readable label for a recorded command or button name; the raw name when unknown. */
+export function featureLabel(name: string): string {
+  const known = COMMAND_LABELS[name] ?? COMPONENT_LABELS[name];
+  if (known) return known;
+  // The admin panel's own buttons: eos:<module>:<action>.
+  const panel = /^eos:([^:]+):([^:]+)$/.exec(name);
+  if (panel) {
+    if (panel[1] === "relayrule") {
+      const action = words(panel[2]);
+      return action ? `Rule wizard: ${action}` : name;
+    }
+    const label = `${words(panel[1])} ${words(panel[2])}`.trim();
+    return label ? `Admin panel: ${label}` : name;
+  }
+  return name;
+}

@@ -59,6 +59,15 @@ def oauth_states():
     return shared_client()["WebSessions"]["OAuthStates"]
 
 
+def staff_registry():
+    """WebSessions.Staff - the fleet staff registry (one document per staff member).
+
+    Shared by every dashboard and written only by the main site's owner-only staff page;
+    this dashboard only reads it, through ``_engine/auth/staff.py``. ``user_id`` is a STRING.
+    """
+    return shared_client()["WebSessions"]["Staff"]
+
+
 # ── Relay collections (discord_forwarding_bot database) ───────────────────
 
 def guild_settings():
@@ -110,3 +119,17 @@ def user_preferences():
     index on ``user_id``; the dashboard is the only writer.
     """
     return relay_client()["discord_forwarding_bot"]["user_preferences"]
+
+
+def usage_daily():
+    """discord_forwarding_bot.UsageDaily - per server per UTC day, how often each command
+    and button was used, with no record of who (``guild_id`` is a STRING). Written by the
+    bot; read here only for staff holding ``relay.stats`` (``services/staff.py``)."""
+    return relay_client()["discord_forwarding_bot"]["UsageDaily"]
+
+
+def guild_directory():
+    """discord_forwarding_bot.GuildDirectory - one document per server the bot is or was
+    in: name, icon hash, member count, present (``guild_id`` is a STRING). Written by the
+    bot; read here only for the staff dashboard (``services/staff.py``)."""
+    return relay_client()["discord_forwarding_bot"]["GuildDirectory"]

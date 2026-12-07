@@ -27,6 +27,7 @@ from dashboard.routers.stats import router as stats_router
 from dashboard.routers.premium import router as premium_router
 from dashboard.routers.audit_log import router as audit_log_router
 from dashboard.routers.settings import router as settings_router
+from dashboard.routers.staff import router as staff_router
 from dashboard.routers.user_data import router as user_data_router
 from status_push import start_status_push, stop_status_push
 
@@ -122,6 +123,7 @@ app.include_router(premium_router, prefix="/api")
 app.include_router(audit_log_router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
 app.include_router(user_data_router, prefix="/api")
+app.include_router(staff_router, prefix="/api")
 
 
 _PING_TIMEOUT_SECONDS = 3.0

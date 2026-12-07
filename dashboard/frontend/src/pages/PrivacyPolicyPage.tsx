@@ -25,7 +25,7 @@ import { Link } from "react-router-dom";
 // server's configuration and rules stay until someone deletes them. The bot deletes both
 // the moment it is removed (GuildManager.remove_guild_data); only the records listed
 // there run out their lifetime.
-const EFFECTIVE_DATE = "September 13, 2026";
+const EFFECTIVE_DATE = "December 7, 2026";
 
 export function PrivacyPolicyPage() {
   return (
@@ -93,11 +93,21 @@ export function PrivacyPolicyPage() {
             </li>
             <li><strong>Premium subscription status</strong> for servers with a premium plan.</li>
             <li><strong>A session cookie</strong> that keeps you signed in to the dashboard.</li>
+            <li>
+              <strong>Feature counts:</strong> for each server, the bot counts how many times each
+              of its commands and buttons is used per day. It does not record who used them. These
+              counts are kept for about 13 months and then deleted automatically.
+            </li>
+            <li>
+              <strong>Server details:</strong> the bot keeps each server's name, icon, and member
+              count, and updates them while it is in that server.
+            </li>
           </ul>
           <p className="muted">
             Message content is read in transit to forward it to the destination channel; the bot
             does not store or archive the content of forwarded messages. It keeps the rules that
-            route them and a record that a delivery happened, not the messages themselves.
+            route them and a record that a delivery happened, not the messages themselves. Feature
+            counts and server details are about a server as a whole and are never linked to you.
           </p>
         </section>
 
@@ -135,6 +145,13 @@ export function PrivacyPolicyPage() {
             We use this data to run message forwarding, power your dashboard, show usage statistics,
             and gate settings to the right people. We do not sell your data and we do not show
             advertising.
+          </p>
+          <p>
+            Feature counts and server details help us see which parts of the bot are used and look
+            after it. A small number of Empire of Shadows staff, given permission to do so, can see
+            these server-level figures for every server the bot is in: the list of servers with
+            their names and member counts, and how often each command and button is used. They
+            cannot see what any individual member does.
           </p>
         </section>
 
@@ -191,6 +208,11 @@ export function PrivacyPolicyPage() {
               <strong>Your own privacy choices:</strong> kept until you change them. They are
               deliberately not deleted, because deleting them would silently switch relaying back
               on for you.
+            </li>
+            <li>
+              <strong>Daily feature counts</strong> - how many times each command and button was
+              used per day, with no member attached: deleted automatically after about{" "}
+              <strong>13 months</strong>.
             </li>
           </ul>
           <p>
