@@ -158,17 +158,6 @@ export function OverviewPage() {
 
   return (
     <div className="page">
-      {/* Rendered before the server list arrives so the way back out is never missing.
-          The Settings tab appears with the list, because until then there is nothing to
-          say what the member is allowed to do here. */}
-      <div style={{ paddingTop: 16 }}>
-        <GuildNav
-          guildId={guildId}
-          panelRole={guild?.panel_role}
-          setupRequired={guild?.setup_required ?? false}
-        />
-      </div>
-
       <section className="dash-hero">
         <div className="dash-hero__orb" />
         <img className="dash-hero__sigil" src="/brand/bot-avatar.svg" alt="" />
@@ -186,6 +175,12 @@ export function OverviewPage() {
           </p>
         </div>
       </section>
+
+      <GuildNav
+        guildId={guildId}
+        panelRole={guild?.panel_role}
+        setupRequired={guild?.setup_required ?? false}
+      />
 
       <div className="ov-command">
         <SignalStrip signals={guildSignals(overview, memberView)} />
