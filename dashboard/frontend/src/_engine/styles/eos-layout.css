@@ -262,6 +262,18 @@
   flex-wrap: wrap;
 }
 
+.guild-nav-bar {
+  display: flex;
+  align-items: center;
+  gap: 16px;
+  flex-wrap: wrap;
+  margin-bottom: 20px;
+}
+
+.guild-nav-bar .nav-links {
+  margin-bottom: 0;
+}
+
 .serverpick {
   display: flex;
   align-items: center;

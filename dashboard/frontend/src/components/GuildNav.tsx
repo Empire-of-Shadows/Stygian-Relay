@@ -1,5 +1,6 @@
 import { NavLink } from "react-router-dom";
 import type { PanelRole } from "../api/types";
+import PersistentServerPicker from "../_engine/components/overview/PersistentServerPicker";
 import { fromOverview } from "./AdminNav";
 
 function navClass({ isActive }: { isActive: boolean }) {
@@ -34,14 +35,16 @@ export function GuildNav({
 }) {
   const canSeeSettings = panelRole === "admin" && !setupRequired;
   return (
-    <nav className="nav-links" style={{ marginBottom: 20 }}>
-      <NavLink to="/me" end className="nav-button">&larr; Servers</NavLink>
-      <NavLink to={`/me/guilds/${guildId}/overview`} className={navClass}>Overview</NavLink>
-      {canSeeSettings && (
-        <NavLink to={fromOverview(`/settings/guilds/${guildId}/settings`)} className={navClass}>
-          Settings
-        </NavLink>
-      )}
-    </nav>
+    <div className="guild-nav-bar">
+      <PersistentServerPicker />
+      <nav className="nav-links">
+        <NavLink to={`/me/guilds/${guildId}/overview`} className={navClass}>Overview</NavLink>
+        {canSeeSettings && (
+          <NavLink to={fromOverview(`/settings/guilds/${guildId}/settings`)} className={navClass}>
+            Settings
+          </NavLink>
+        )}
+      </nav>
+    </div>
   );
 }

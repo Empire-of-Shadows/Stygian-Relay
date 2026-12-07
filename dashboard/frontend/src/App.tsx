@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
+import { GuildProvider } from "./_engine/components/overview/GuildContext";
 import { api, UnauthorizedError } from "./api/client";
 import type { Me } from "./api/types";
 import { LoginPage } from "./pages/LoginPage";
@@ -22,6 +23,8 @@ interface AuthState {
   loading: boolean;
   me: Me | null;
 }
+
+const fetchRelayGuilds = () => api.guilds();
 
 export default function App() {
   const [auth, setAuth] = useState<AuthState>({ loading: true, me: null });
@@ -48,7 +51,11 @@ export default function App() {
   }
 
   return (
-    <>
+    <GuildProvider
+      botName="Stygian Relay"
+      fetchGuilds={fetchRelayGuilds}
+      enabled={Boolean(auth.me)}
+    >
       <AppChrome me={auth.me} />
       <main>
         <PageShell>
@@ -139,7 +146,7 @@ export default function App() {
         </PageShell>
       </main>
       <Footer />
-    </>
+    </GuildProvider>
   );
 }
 

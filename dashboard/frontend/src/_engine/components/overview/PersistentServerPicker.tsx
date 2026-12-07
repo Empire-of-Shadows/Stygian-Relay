@@ -1,0 +1,110 @@
+/* VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by:
+     python EmpireSystems/tools/sync_dashboard_engine.py --check */
+import { useLocation, useNavigate } from "react-router-dom";
+import type { Guild } from "../../api/types";
+import { useGuilds } from "./GuildContext";
+import ServerPicker, { pickerMeta } from "./ServerPicker";
+
+const GUILD_ROUTE_RE = /^\/(me|settings)\/guilds\/([^/]+)(\/.*)?$/;
+
+/**
+ * Compute the destination URL when the user picks another server (or "All servers")
+ * from the persistent server selector, keeping them on the same section wherever
+ * the target server supports it.
+ */
+export function resolveServerSwitchPath(
+  pathname: string,
+  search: string,
+  guilds: Guild[],
+  nextGuildId: string | null,
+): string {
+  if (nextGuildId === null) {
+    return "/me";
+  }
+
+  const target = guilds.find((g) => g.id === nextGuildId) ?? null;
+  const canManage = target?.panel_role === "admin" && !target?.setup_required;
+  const setupRequired = Boolean(target?.setup_required);
+
+  const match = pathname.match(GUILD_ROUTE_RE);
+  if (match) {
+    const area = match[1]; // "me" | "settings"
+    const rawSubpath = match[3] || "/overview";
+
+    if (area === "settings") {
+      if (!canManage) {
+        return `/me/guilds/${nextGuildId}/overview`;
+      }
+      // Collapse item-specific detail paths (e.g. /rules/:ruleId) back to their
+      // parent list so switching servers never lands on a 404 rule ID.
+      const segments = rawSubpath.split("/").filter(Boolean);
+      const safeSubpath = segments.length > 1 ? `/${segments[0]}` : rawSubpath;
+      const keepFrom = new URLSearchParams(search).get("from") === "overview";
+      return `/settings/guilds/${nextGuildId}${safeSubpath}${keepFrom ? "?from=overview" : ""}`;
+    }
+
+    // Member area: /me/guilds/:guildId/<subpage>
+    if (setupRequired) {
+      return `/me/guilds/${nextGuildId}/overview`;
+    }
+    return `/me/guilds/${nextGuildId}${rawSubpath}`;
+  }
+
+  // On /settings hub, jump straight into the target server's settings when allowed.
+  if (pathname === "/settings" && canManage) {
+    return `/settings/guilds/${nextGuildId}/settings`;
+  }
+
+  return `/me/guilds/${nextGuildId}/overview`;
+}
+
+interface PersistentServerPickerProps {
+  /** Optional override for the guild list (defaults to GuildContext). */
+  guilds?: Guild[];
+  /** Optional override for botName (defaults to GuildContext). */
+  botName?: string;
+}
+
+/**
+ * Location-aware ServerPicker that stays visible across /me, per-guild member
+ * pages, and per-guild admin pages, keeping track of which page the user is on
+ * when switching servers.
+ */
+export default function PersistentServerPicker({
+  guilds: overrideGuilds,
+  botName: overrideBotName,
+}: PersistentServerPickerProps = {}) {
+  const ctx = useGuilds();
+  const location = useLocation();
+  const navigate = useNavigate();
+
+  const guilds = overrideGuilds ?? ctx.guilds;
+  const botName = overrideBotName ?? ctx.botName;
+
+  const match = location.pathname.match(GUILD_ROUTE_RE);
+  const selectedGuildId = match ? match[2] : null;
+  const selectedGuild = guilds.find((g) => g.id === selectedGuildId) ?? null;
+
+  const handleSelect = (nextGuildId: string | null) => {
+    if (nextGuildId === selectedGuildId) return;
+    const dest = resolveServerSwitchPath(
+      location.pathname,
+      location.search,
+      guilds,
+      nextGuildId,
+    );
+    navigate(dest);
+  };
+
+  return (
+    <ServerPicker
+      guilds={guilds}
+      selectedGuildId={selectedGuildId}
+      onSelect={handleSelect}
+      meta={pickerMeta(selectedGuild, guilds.length, botName)}
+    />
+  );
+}

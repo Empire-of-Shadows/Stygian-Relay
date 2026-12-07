@@ -73,8 +73,8 @@ class PrivacyPanelConfig:
     toggles: Sequence[PrivacyToggleDef] = field(default_factory=tuple)
     toggles_intro: str = ""
     dashboard_url: str = ""
-    get_toggles: Optional[Callable[[int, int], Awaitable[dict[str, bool]]]] = None
-    set_toggle: Optional[Callable[[int, int, str, bool], Awaitable[dict[str, bool]]]] = None
+    get_toggles: Optional[Callable[[int, Optional[int]], Awaitable[dict[str, bool]]]] = None
+    set_toggle: Optional[Callable[[int, Optional[int], str, bool], Awaitable[dict[str, bool]]]] = None
     overview_extra: Optional[Callable[[int, int], Awaitable[str]]] = None
     delete_preflight: Optional[Callable[[int, Optional[int]], Awaitable[str]]] = None
     timeout: float = 120.0
@@ -160,10 +160,12 @@ class PrivacySession:
         self.guild_id = guild_id
         self.guild_name = guild_name
         self.active_tab: str = self.TAB_OVERVIEW
+        self.toggle_scope_all: bool = False
         self.message: Optional[discord.Message] = None
         self._active_view: Optional[_PrivacyLayoutView] = None
         self._closed: bool = False
-        self._flags: dict[str, bool] = {}
+        self._guild_flags: dict[str, bool] = {}
+        self._global_flags: dict[str, bool] = {}
         self._flags_loaded: bool = False
         self._status_note: str = ""
         self._overview_extra_text: str = ""
@@ -186,11 +188,17 @@ class PrivacySession:
     async def _load_initial_data(self) -> None:
         if self.has_toggles and self.config.get_toggles is not None:
             try:
-                self._flags = dict(await self.config.get_toggles(self.user_id, self.guild_id))
+                self._guild_flags = dict(
+                    await self.config.get_toggles(self.user_id, self.guild_id)
+                )
+                self._global_flags = dict(
+                    await self.config.get_toggles(self.user_id, None)
+                )
                 self._flags_loaded = True
             except Exception:
                 logger.exception("failed to load privacy toggles for user %s", self.user_id)
-                self._flags = {}
+                self._guild_flags = {}
+                self._global_flags = {}
                 self._flags_loaded = False
 
         if self.config.overview_extra is not None:
@@ -212,9 +220,17 @@ class PrivacySession:
         if not self.has_toggles or not self._flags_loaded:
             return 0
         master_key = self._master_key()
-        if master_key and self._flags.get(master_key, False):
+        if master_key and (
+            self._global_flags.get(master_key, False)
+            or self._guild_flags.get(master_key, False)
+        ):
             return len(self.config.toggles)
-        return sum(1 for t in self.config.toggles if self._flags.get(t.key, False))
+        return sum(
+            1
+            for t in self.config.toggles
+            if self._global_flags.get(t.key, False)
+            or self._guild_flags.get(t.key, False)
+        )
 
     def _build_nav_row(self) -> discord.ui.ActionRow:
         row = discord.ui.ActionRow()
@@ -294,14 +310,21 @@ class PrivacySession:
         async def _callback(interaction: discord.Interaction) -> None:
             if self.config.set_toggle is None:
                 return
+            scope_guild_id = None if self.toggle_scope_all else self.guild_id
+            scope_text = "all servers" if self.toggle_scope_all else self.guild_name
             try:
                 updated = await self.config.set_toggle(
-                    self.user_id, self.guild_id, toggle_def.key, new_value
+                    self.user_id, scope_guild_id, toggle_def.key, new_value
                 )
-                self._flags = dict(updated)
+                if self.toggle_scope_all:
+                    self._global_flags = dict(updated)
+                else:
+                    self._guild_flags = dict(updated)
                 self._flags_loaded = True
                 state_word = "ON" if new_value else "OFF"
-                self._status_note = f"Saved: **{toggle_def.label}** is now **{state_word}**."
+                self._status_note = (
+                    f"Saved ({scope_text}): **{toggle_def.label}** is now **{state_word}**."
+                )
             except Exception:
                 logger.exception(
                     "failed to save privacy toggle %s for user %s",
@@ -315,6 +338,12 @@ class PrivacySession:
             await interaction.response.edit_message(view=view)
 
         return _callback
+
+    async def _on_switch_toggle_scope(self, interaction: discord.Interaction) -> None:
+        self.toggle_scope_all = not self.toggle_scope_all
+        self._status_note = ""
+        view = self._build_current_view()
+        await interaction.response.edit_message(view=view)
 
     async def _on_dismiss(self, interaction: discord.Interaction) -> None:
         self._closed = True
@@ -436,10 +465,25 @@ class PrivacySession:
 
     def _populate_toggles(self, view: _PrivacyLayoutView) -> None:
         container = discord.ui.Container(accent_color=READONLY_COLOR)
-        header = f"## {self.config.bot_name} - Privacy Toggles"
+        scope_label = "All Servers" if self.toggle_scope_all else self.guild_name
+        header = f"## {self.config.bot_name} - Privacy Toggles ({scope_label})"
         if self.config.toggles_intro:
             header = f"{header}\n{self.config.toggles_intro.strip()}"
         container.add_item(discord.ui.TextDisplay(header))
+
+        scope_btn = discord.ui.Button(
+            label=(
+                "Scope: All Servers (Switch to This Server)"
+                if self.toggle_scope_all
+                else "Scope: This Server (Switch to All Servers)"
+            ),
+            style=discord.ButtonStyle.primary,
+            custom_id=cid("privacy", "scope", "toggle"),
+        )
+        scope_btn.callback = self._on_switch_toggle_scope
+        scope_row = discord.ui.ActionRow()
+        scope_row.add_item(scope_btn)
+        container.add_item(scope_row)
 
         if not self._flags_loaded:
             container.add_item(
@@ -452,13 +496,23 @@ class PrivacySession:
 
         container.add_item(discord.ui.Separator())
 
+        active_flags = self._global_flags if self.toggle_scope_all else self._guild_flags
         master_key = self._master_key()
-        master_on = bool(master_key and self._flags.get(master_key, False))
+        global_master_on = bool(master_key and self._global_flags.get(master_key, False))
+        active_master_on = bool(master_key and active_flags.get(master_key, False))
 
         for toggle_def in self.config.toggles:
-            raw_on = bool(self._flags.get(toggle_def.key, False))
-            locked_by_master = master_on and not toggle_def.is_master
-            effective_on = True if locked_by_master else raw_on
+            raw_on = bool(active_flags.get(toggle_def.key, False))
+            covered_globally = (
+                not self.toggle_scope_all
+                and (
+                    global_master_on
+                    or bool(self._global_flags.get(toggle_def.key, False))
+                )
+            )
+            locked_by_master = active_master_on and not toggle_def.is_master
+            locked = covered_globally or locked_by_master
+            effective_on = True if locked else raw_on
 
             btn_label = "ON" if effective_on else "OFF"
             btn_style = (
@@ -469,14 +523,16 @@ class PrivacySession:
             btn = discord.ui.Button(
                 label=btn_label,
                 style=btn_style,
-                disabled=locked_by_master,
+                disabled=locked,
                 custom_id=cid("privacy", "toggle", toggle_def.key),
             )
-            if not locked_by_master:
+            if not locked:
                 btn.callback = self._make_toggle_callback(toggle_def, not raw_on)
 
             section_text = f"**{toggle_def.label}**\n{toggle_def.description}"
-            if locked_by_master:
+            if covered_globally:
+                section_text += "\n*Enabled across all servers (switch scope to All Servers to change).*"
+            elif locked_by_master:
                 section_text += "\n*Covered by the master switch above.*"
             container.add_item(
                 discord.ui.Section(

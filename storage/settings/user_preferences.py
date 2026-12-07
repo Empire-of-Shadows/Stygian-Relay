@@ -79,8 +79,9 @@ def preference_cache() -> UserPreferenceCache:
     return _cache
 
 
-async def opted_out_of(user_id, flag: str) -> bool:
-    """True when this member has opted out of ``flag`` (or out of everything).
+async def opted_out_of(user_id, flag: str, guild_id=None) -> bool:
+    """True when this member has opted out of ``flag`` (or out of everything),
+    account-wide or (when ``guild_id`` is given) in that server.
 
     FAIL-OPEN. If the preference store cannot be read the member is treated as not
     opted out, so a Mongo blip degrades relay to its previous behaviour rather than
@@ -92,7 +93,9 @@ async def opted_out_of(user_id, flag: str) -> bool:
     the stored ids are strings.
     """
     try:
-        return await preference_cache().is_opted_out(str(user_id), flag)
+        return await preference_cache().is_opted_out(
+            str(user_id), flag, guild_id=str(guild_id) if guild_id is not None else None
+        )
     except Exception:
         return False
 

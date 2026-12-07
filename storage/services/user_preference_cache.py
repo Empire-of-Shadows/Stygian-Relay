@@ -48,6 +48,8 @@ class UserPreferenceCache:
 
     # Reserved cache-map key holding the top-level global flag's value.
     _GLOBAL_FIELD_SLOT = "__global_field__"
+    # Reserved cache-map key holding per-guild flag maps ({str(guild_id): {key: bool}}).
+    _GUILDS_SLOT = "__guilds__"
 
     def __init__(
         self,
@@ -58,6 +60,7 @@ class UserPreferenceCache:
         keys: Optional[Sequence[str]] = (),
         global_key: Optional[str] = "global",
         global_field: Optional[str] = None,
+        guilds_field: Optional[str] = "guilds",
         max_size: int = 5000,
         ttl: int = 60,
     ):
@@ -68,6 +71,7 @@ class UserPreferenceCache:
         self._keys = tuple(keys) if keys is not None else None
         self._global_key = global_key
         self._global_field = global_field
+        self._guilds_field = guilds_field
         self._cache = TimedLRUCache(max_size=max_size, timeout=ttl)
 
     def _empty(self) -> dict:
@@ -76,6 +80,8 @@ class UserPreferenceCache:
             flags[self._global_key] = False
         if self._global_field:
             flags[self._GLOBAL_FIELD_SLOT] = False
+        if self._guilds_field:
+            flags[self._GUILDS_SLOT] = {}
         return flags
 
     async def _load(self, user_id: Any) -> dict:
@@ -99,6 +105,25 @@ class UserPreferenceCache:
                 for key in flags:
                     if key in saved:
                         flags[key] = bool(saved[key])
+        if self._guilds_field:
+            raw_guilds = doc.get(self._guilds_field) or {}
+            if isinstance(raw_guilds, Mapping):
+                parsed_guilds: dict[str, dict[str, bool]] = {}
+                for gid, gmap in raw_guilds.items():
+                    if not isinstance(gmap, Mapping):
+                        continue
+                    g_flags: dict[str, bool] = {}
+                    if self._keys is None:
+                        for key, val in gmap.items():
+                            g_flags[str(key)] = bool(val)
+                    else:
+                        for key in self._keys:
+                            if key in gmap:
+                                g_flags[key] = bool(gmap[key])
+                        if self._global_key and self._global_key in gmap:
+                            g_flags[self._global_key] = bool(gmap[self._global_key])
+                    parsed_guilds[str(gid)] = g_flags
+                flags[self._GUILDS_SLOT] = parsed_guilds
         return flags
 
     async def get_flags(self, user_id: Any) -> dict:
@@ -112,22 +137,36 @@ class UserPreferenceCache:
         self._cache.set(ck, flags)
         return flags
 
-    async def is_opted_out(self, user_id: Any, key: str) -> bool:
-        """Capability: opt-out check. ``True`` if the user set ``key`` or either global flag."""
+    async def is_opted_out(self, user_id: Any, key: str, guild_id: Any = None) -> bool:
+        """Capability: opt-out check. ``True`` if the user set ``key`` or either global flag,
+        account-wide or (when ``guild_id`` is given) for that specific server."""
         flags = await self.get_flags(user_id)
         if self._global_key and flags.get(self._global_key):
             return True
         if self._global_field and flags.get(self._GLOBAL_FIELD_SLOT):
             return True
-        return bool(flags.get(key, False))
+        if bool(flags.get(key, False)):
+            return True
+        if guild_id is not None and self._guilds_field:
+            gflags = (flags.get(self._GUILDS_SLOT) or {}).get(str(guild_id))
+            if gflags:
+                if self._global_key and gflags.get(self._global_key):
+                    return True
+                if bool(gflags.get(key, False)):
+                    return True
+        return False
 
-    async def is_globally_opted_out(self, user_id: Any) -> bool:
-        """``True`` if the user set either global opt-out (gates all data collection)."""
+    async def is_globally_opted_out(self, user_id: Any, guild_id: Any = None) -> bool:
+        """``True`` if the user set either global opt-out (account-wide, or for ``guild_id``)."""
         flags = await self.get_flags(user_id)
         if self._global_key and flags.get(self._global_key):
             return True
         if self._global_field and flags.get(self._GLOBAL_FIELD_SLOT):
             return True
+        if guild_id is not None and self._guilds_field:
+            gflags = (flags.get(self._GUILDS_SLOT) or {}).get(str(guild_id))
+            if gflags and self._global_key and gflags.get(self._global_key):
+                return True
         return False
 
     def invalidate(self, user_id: Any) -> None:

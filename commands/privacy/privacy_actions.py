@@ -45,8 +45,10 @@ def _named_in_rule(rule: dict, uid: str) -> list[str]:
     return hits
 
 
-async def get_privacy_flags(bot: commands.Bot, user_id: int) -> dict[str, bool]:
-    """Load the member's account-wide relay privacy toggles."""
+async def get_privacy_flags(
+    bot: commands.Bot, user_id: int, guild_id: int | None = None
+) -> dict[str, bool]:
+    """Load the member's relay privacy toggles (account-wide or per-server)."""
     db_manager = getattr(bot, "db_manager", None)
     if not db_manager:
         return _default_features()
@@ -54,14 +56,16 @@ async def get_privacy_flags(bot: commands.Bot, user_id: int) -> dict[str, bool]:
     doc = await mgr.find_one({"user_id": str(user_id)})
     if not doc:
         return _default_features()
-    return _normalize_features(doc.get(FLAGS_FIELD))
+    if guild_id is None:
+        return _normalize_features(doc.get(FLAGS_FIELD))
+    return _normalize_features((doc.get("guilds") or {}).get(str(guild_id)))
 
 
 async def set_privacy_flag(
-    bot: commands.Bot, user_id: int, key: str, value: bool
+    bot: commands.Bot, user_id: int, guild_id: int | None, key: str, value: bool
 ) -> dict[str, bool]:
-    """Persist one relay privacy toggle and invalidate the in-process cache."""
-    current = await get_privacy_flags(bot, user_id)
+    """Persist one relay privacy toggle (account-wide or per-server) and invalidate cache."""
+    current = await get_privacy_flags(bot, user_id, guild_id)
     if key not in current:
         return current
     current[key] = bool(value)
@@ -71,10 +75,11 @@ async def set_privacy_flag(
     if db_manager:
         mgr = db_manager.get_collection_manager(USER_PREFERENCES)
         now = int(time.time())
+        target_field = FLAGS_FIELD if guild_id is None else f"guilds.{guild_id}"
         await mgr.collection.update_one(
             {"user_id": uid},
             {
-                "$set": {FLAGS_FIELD: current, "updated_at": now},
+                "$set": {target_field: current, "updated_at": now},
                 "$setOnInsert": {"user_id": uid, "created_at": now},
             },
             upsert=True,

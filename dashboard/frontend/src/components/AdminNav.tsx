@@ -1,4 +1,5 @@
 import { NavLink, useSearchParams } from "react-router-dom";
+import PersistentServerPicker from "../_engine/components/overview/PersistentServerPicker";
 
 function navClass({ isActive }: { isActive: boolean }) {
   return "nav-button" + (isActive ? " active" : "");
@@ -39,29 +40,26 @@ export function useAdminHref(): (path: string) => string {
  *  lives under the rules path and NavLink matches on the path prefix. That is deliberate:
  *  the editor is a page within Forwarding rules, not a seventh area. */
 export function AdminNav({ guildId }: { guildId: string }) {
-  const [searchParams] = useSearchParams();
-  const cameFromOverview = searchParams.get("from") === "overview";
   const tab = useAdminHref();
   return (
-    <nav className="nav-links" style={{ marginBottom: 20 }}>
-      {cameFromOverview ? (
+    <div className="guild-nav-bar">
+      <PersistentServerPicker />
+      <nav className="nav-links">
         <NavLink to={`/me/guilds/${guildId}/overview`} end className="nav-button">
-          &larr; Overview
+          Overview
         </NavLink>
-      ) : (
-        <NavLink to="/settings" end className="nav-button">&larr; Your servers</NavLink>
-      )}
-      <NavLink to={tab(`/settings/guilds/${guildId}/settings`)} className={navClass}>
-        Settings
-      </NavLink>
-      <NavLink to={tab(`/settings/guilds/${guildId}/rules`)} className={navClass}>
-        Forwarding rules
-      </NavLink>
-      <NavLink to={tab(`/settings/guilds/${guildId}/stats`)} className={navClass}>Analytics</NavLink>
-      <NavLink to={tab(`/settings/guilds/${guildId}/premium`)} className={navClass}>Plan</NavLink>
-      <NavLink to={tab(`/settings/guilds/${guildId}/audit-log`)} className={navClass}>
-        Change history
-      </NavLink>
-    </nav>
+        <NavLink to={tab(`/settings/guilds/${guildId}/settings`)} className={navClass}>
+          Settings
+        </NavLink>
+        <NavLink to={tab(`/settings/guilds/${guildId}/rules`)} className={navClass}>
+          Forwarding rules
+        </NavLink>
+        <NavLink to={tab(`/settings/guilds/${guildId}/stats`)} className={navClass}>Analytics</NavLink>
+        <NavLink to={tab(`/settings/guilds/${guildId}/premium`)} className={navClass}>Plan</NavLink>
+        <NavLink to={tab(`/settings/guilds/${guildId}/audit-log`)} className={navClass}>
+          Change history
+        </NavLink>
+      </nav>
+    </div>
   );
 }

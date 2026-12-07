@@ -319,7 +319,7 @@ class Forwarding(commands.Cog):
         # str() because discord.py ids are ints and every stored id is a string.
         # opted_out_of fails open - an unreadable preference store must not stop the
         # fleet forwarding.
-        if await opted_out_of(message.author.id, FLAG_RELAY_MESSAGES):
+        if await opted_out_of(message.author.id, FLAG_RELAY_MESSAGES, guild_id=message.guild.id):
             logger.debug(
                 f"[{gid_str}] author={message.author.id} opted out of relaying; skip mid={message.id}"
             )
@@ -570,7 +570,7 @@ class Forwarding(commands.Cog):
         # and carried down the whole send chain, so the fallback renderers below cannot
         # reintroduce the name that the quoted header just left off. Overrides the rule's
         # include_author - the member's choice beats the rule owner's formatting.
-        hide_author_name = await opted_out_of(message.author.id, FLAG_SHOW_NAME)
+        hide_author_name = await opted_out_of(message.author.id, FLAG_SHOW_NAME, guild_id=message.guild.id)
 
         try:
             sent = await self.forward_message(
