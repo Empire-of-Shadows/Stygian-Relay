@@ -37,6 +37,7 @@ _NOT_FOUND = "Not Found"
 _UNAVAILABLE = "These figures could not be read right now. Try again in a minute."
 _BAD_DAYS = "Pick 7, 30 or 90 days."
 _BAD_GUILD = "That is not a server id."
+_BAD_FEATURE = "That is not a valid feature name."
 
 
 def _ascii_digits(text: str) -> bool:
@@ -84,17 +85,20 @@ async def staff_servers(_session: dict = Depends(require_staff_stats)):
 async def staff_usage(
     days: str = Query("30"),
     guild_id: str | None = Query(None),
+    feature: str | None = Query(None),
     _session: dict = Depends(require_staff_stats),
 ):
-    """How often each command and button was used over 7, 30 or 90 days, everywhere or
-    in one server (``guild_id``)."""
+    """How often each feature, command and button was used over 7, 30 or 90 days,
+    everywhere or narrowed to one server (``guild_id``) and/or one ``feature``."""
     # ASCII digits only: str.isdigit() also accepts "²" and other scripts' digits, which
     # int() then refuses (a 500), or turns into a different number.
     if not _ascii_digits(days) or int(days) not in staff_service.USAGE_WINDOWS:
         raise HTTPException(status_code=400, detail=_BAD_DAYS)
     if guild_id is not None and not (_ascii_digits(guild_id) and len(guild_id) <= 25):
         raise HTTPException(status_code=400, detail=_BAD_GUILD)
+    if feature is not None and not staff_service.FEATURE_KEY_RE.match(feature):
+        raise HTTPException(status_code=400, detail=_BAD_FEATURE)
     try:
-        return await staff_service.usage_answer(int(days), guild_id)
+        return await staff_service.usage_answer(int(days), guild_id, feature)
     except staff_service.StatsUnavailable:
         raise HTTPException(status_code=503, detail=_UNAVAILABLE)

@@ -50,6 +50,56 @@ from storage.usage import (
 
 logger = get_logger("UsageTracking")
 
+
+def record_feature(bot: Any, guild_id: Any, feature: str, metric: str = "use", *, count: int = 1) -> bool:
+    """Record a per-feature, per-server domain event without raising."""
+    counter = getattr(bot, "usage_counter", None)
+    if counter is None:
+        return False
+    try:
+        return bool(counter.record_feature(guild_id, feature, metric, count=count))
+    except Exception:
+        return False
+
+
+COMMAND_FEATURE_MAP: Dict[str, Tuple[str, str]] = {
+    "help": ("help", "view"),
+    "privacy": ("privacy", "panel_open"),
+    "admin panel": ("admin", "panel_open"),
+    "premium status": ("premium", "status"),
+}
+
+COMPONENT_FEATURE_MAP: Dict[str, Tuple[str, str]] = {
+    "relay:help:category": ("help", "interact"),
+    "relay:help:close": ("help", "interact"),
+}
+
+
+def command_feature_usage(command_name: Optional[str]) -> Optional[Tuple[str, str]]:
+    if not command_name:
+        return None
+    mapped = COMMAND_FEATURE_MAP.get(command_name)
+    if mapped is not None:
+        return mapped
+    if command_name.startswith("premium-admin"):
+        return ("premium", "admin")
+    return None
+
+
+def component_feature_usage(component_name: Optional[str]) -> Optional[Tuple[str, str]]:
+    if not component_name:
+        return None
+    mapped = COMPONENT_FEATURE_MAP.get(component_name)
+    if mapped is not None:
+        return mapped
+    if component_name.startswith("eos:relayrule:"):
+        return ("relay", "rule_wizard")
+    if component_name.startswith("eos:privacy:"):
+        return ("privacy", "panel_action")
+    if component_name.startswith("eos:"):
+        return ("admin", "panel_action")
+    return None
+
 #: Component id prefix -> leading ``:`` segments that form the counted name.
 #: ``relay:help``: the /help category menu and Close button (``commands/help/help_commands.py``).
 #: ``eos``: the admin panel, forwarding rule wizard, and /privacy panel ``eos:<module>:<action>``
@@ -163,9 +213,13 @@ class UsageTracking(commands.Cog):
 
     def record_command(self, interaction: Any, command: Any) -> bool:
         try:
-            return self.counter.record(
-                getattr(interaction, "guild_id", None), KIND_COMMAND, command_usage_name(command)
-            )
+            guild_id = getattr(interaction, "guild_id", None)
+            name = command_usage_name(command)
+            recorded = self.counter.record(guild_id, KIND_COMMAND, name)
+            mapped = command_feature_usage(name)
+            if mapped is not None:
+                self.counter.record_feature(guild_id, mapped[0], mapped[1])
+            return recorded
         except Exception:
             return False
 
@@ -174,7 +228,11 @@ class UsageTracking(commands.Cog):
             usage = interaction_usage(interaction)
             if usage is None:
                 return False
-            return self.counter.record(*usage)
+            recorded = self.counter.record(*usage)
+            mapped = component_feature_usage(usage[2])
+            if mapped is not None:
+                self.counter.record_feature(usage[0], mapped[0], mapped[1])
+            return recorded
         except Exception:
             return False
 
@@ -267,6 +325,9 @@ async def setup(bot: commands.Bot):
     if db is None:
         logger.warning("Usage tracking not loaded: no db_manager attached")
         return
-    counter = UsageCounter(db.get_collection_manager("usage_daily"))
+    counter = getattr(bot, "usage_counter", None)
+    if counter is None:
+        counter = UsageCounter(db.get_collection_manager("usage_daily"))
+        bot.usage_counter = counter
     directory = GuildDirectory(db.get_collection_manager("guild_directory"))
     await bot.add_cog(UsageTracking(bot, counter, directory))

@@ -486,17 +486,21 @@ export interface StaffServer {
   member_count: number | null;
   /** ISO-8601: when the bot first recorded this server. */
   first_seen_at: string | null;
-  /** Uses of any command or button in the last 30 days; null until any use is recorded. */
+  /** Uses in the last 30 days; null until any use is recorded. */
   usage_30d: number | null;
+  /** Per-feature uses in the last 30 days (feature key -> count). */
+  features_30d?: Record<string, number>;
 }
 
 export interface StaffServerList {
   servers: StaffServer[];
   /** Servers the bot has left (not listed). Null until the server list is filled. */
   left_count: number | null;
+  /** Feature keys active in any server over the last 30 days. */
+  available_features?: string[];
 }
 
-/** One command or button, ranked by use. `name` is the raw name the bot records. */
+/** One command, button, or sub-metric, ranked by use. */
 export interface UsageFeature {
   name: string;
   count: number;
@@ -504,13 +508,27 @@ export interface UsageFeature {
   servers: number;
 }
 
+/** One tracked feature rolled up across the window, with its sub-metrics. */
+export interface FeatureUsage {
+  key: string;
+  total: number;
+  /** How many servers used this feature in the window. */
+  servers: number;
+  metrics: UsageFeature[];
+}
+
 /** GET /api/staff/usage */
 export interface StaffUsage {
   days: number;
+  /** When narrowed to one feature, its key; otherwise null. */
+  feature?: string | null;
   /** Null while the bot has not recorded any use yet; then every list is empty. */
   total: number | null;
+  /** Present server count for adoption context ("used in X of Y servers"). */
+  active_server_count?: number | null;
   /** Every day of the window, oldest first, zero days included. */
   daily: { date: string; total: number }[];
+  features?: FeatureUsage[];
   commands: UsageFeature[];
   components: UsageFeature[];
   top_servers: { guild_id: string; name: string | null; total: number }[];

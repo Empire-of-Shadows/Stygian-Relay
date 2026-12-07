@@ -32,6 +32,40 @@ const COMPONENT_LABELS: Record<string, string> = {
   "eos:privacy:close": "Privacy close button",
 };
 
+const FEATURE_GROUP_LABELS: Record<string, string> = {
+  relay: "Message Relay",
+  admin: "Admin Panel",
+  privacy: "Privacy",
+  premium: "Premium",
+  help: "Help",
+};
+
+const FEATURE_METRIC_LABELS: Record<string, string> = {
+  forwarded: "Messages forwarded",
+  rule_wizard: "Rule wizard actions",
+  panel_open: "Panel opened",
+  panel_action: "Panel actions",
+  status: "Status checks",
+  admin: "Admin actions",
+  view: "Views",
+  interact: "Menu interactions",
+  use: "Uses",
+};
+
+export function featureGroupLabel(key: string): string {
+  const known = FEATURE_GROUP_LABELS[key];
+  if (known) return known;
+  const cleaned = words(key);
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : key;
+}
+
+export function featureMetricLabel(metric: string): string {
+  const known = FEATURE_METRIC_LABELS[metric];
+  if (known) return known;
+  const cleaned = words(metric);
+  return cleaned ? cleaned.charAt(0).toUpperCase() + cleaned.slice(1) : metric;
+}
+
 /** "panel_roles" -> "panel roles". */
 function words(part: string): string {
   return part.replace(/[_-]+/g, " ").trim();

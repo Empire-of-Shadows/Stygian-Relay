@@ -52,14 +52,20 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Dict, Optional, Tuple
 
 from ..logging_compat import get_logger
-from .naming import safe_key
+from .naming import feature_usage_name, safe_key
 
 logger = get_logger("UsageCounter")
 
-#: The two kinds ``record`` accepts, mapped to the document field each one counts under.
+#: The kinds ``record`` accepts, mapped to the document field each one counts under.
 KIND_COMMAND = "command"
 KIND_COMPONENT = "component"
-KIND_FIELDS: Dict[str, str] = {KIND_COMMAND: "commands", KIND_COMPONENT: "components"}
+KIND_FEATURE = "feature"
+KIND_FIELDS: Dict[str, str] = {
+    KIND_COMMAND: "commands",
+    KIND_COMPONENT: "components",
+    KIND_FEATURE: "features",
+}
+_INTERACTION_FIELDS = ("commands", "components")
 
 DEFAULT_FLUSH_INTERVAL = 30.0
 #: Distinct names accepted per kind per process. A bot has a few dozen; a runaway naming rule
@@ -97,19 +103,29 @@ def expires_at_for(day: str) -> datetime:
 def usage_update(day: str, counts: _Counts) -> Optional[Dict[str, Any]]:
     """The update document for one (guild, day) flush, or None when there is nothing to add.
 
-    ``$inc`` of ``total`` and of every ``commands.<key>`` / ``components.<key>``, and
-    ``$setOnInsert`` of ``expires_at``. ``guild_id`` and ``date`` come from the upsert filter.
+    ``$inc`` of ``commands.<key>``, ``components.<key>``, and ``features.<key>`` plus
+    ``total`` (sum of commands + components) and ``feature_total`` (sum of features, kept
+    separate so a command that also fires a domain feature event is never double-counted).
+    ``$setOnInsert`` stamps ``expires_at``. ``guild_id`` and ``date`` come from the upsert
+    filter.
     """
     inc: Dict[str, int] = {}
-    total = 0
+    interaction_total = 0
+    feature_total = 0
     for field in KIND_FIELDS.values():
         for key, amount in (counts.get(field) or {}).items():
             if amount:
                 inc[f"{field}.{key}"] = amount
-                total += amount
-    if not total:
+                if field in _INTERACTION_FIELDS:
+                    interaction_total += amount
+                else:
+                    feature_total += amount
+    if not interaction_total and not feature_total:
         return None
-    inc["total"] = total
+    if interaction_total:
+        inc["total"] = interaction_total
+    if feature_total:
+        inc["feature_total"] = feature_total
     return {"$inc": inc, "$setOnInsert": {"expires_at": expires_at_for(day)}}
 
 
@@ -162,23 +178,43 @@ class UsageCounter:
 
     # -- recording ------------------------------------------------------------
 
-    def record(self, guild_id: Any, kind: str, name: Any) -> bool:
-        """Count one use. Synchronous and cheap; never raises.
+    def record(self, guild_id: Any, kind: str, name: Any, *, count: int = 1) -> bool:
+        """Count one (or ``count``) use(s). Synchronous and cheap; never raises.
 
         Returns True when the use was counted. Not counted (False): no guild (a DM), an
-        unknown ``kind``, a name ``safe_key`` rejects, a new name past the per-kind cap, or
-        a new (guild, day) past the pending-bucket cap.
+        unknown ``kind``, a non-positive ``count``, a name ``safe_key`` rejects, a new name
+        past the per-kind cap, or a new (guild, day) past the pending-bucket cap.
         """
         try:
-            return self._record(guild_id, kind, name)
+            return self._record(guild_id, kind, name, count=count)
         except Exception as exc:  # pragma: no cover - defensive: record must never raise
             if not self._record_error_warned:
                 self._record_error_warned = True
                 logger.warning(f"Usage record failed ({type(exc).__name__}); use not counted")
             return False
 
-    def _record(self, guild_id: Any, kind: str, name: Any) -> bool:
+    def record_feature(
+        self,
+        guild_id: Any,
+        feature: Any,
+        metric: Any = "use",
+        *,
+        count: int = 1,
+    ) -> bool:
+        """Count one (or ``count``) use(s) of a named feature and sub-metric.
+
+        Shorthand for ``record(guild_id, KIND_FEATURE, feature_usage_name(feature, metric))``.
+        Synchronous, cheap, and never raises.
+        """
+        key = feature_usage_name(feature, metric)
+        if key is None:
+            return False
+        return self.record(guild_id, KIND_FEATURE, key, count=count)
+
+    def _record(self, guild_id: Any, kind: str, name: Any, *, count: int = 1) -> bool:
         if guild_id is None or kind not in KIND_FIELDS:
+            return False
+        if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
             return False
         gid = str(guild_id).strip()
         if not gid.isdigit():
@@ -216,8 +252,8 @@ class UsageCounter:
         if counts is None:
             counts = self._pending[bucket] = {field: {} for field in KIND_FIELDS.values()}
         field_counts = counts[KIND_FIELDS[kind]]
-        field_counts[key] = field_counts.get(key, 0) + 1
-        self.stats["recorded"] += 1
+        field_counts[key] = field_counts.get(key, 0) + count
+        self.stats["recorded"] += count
         return True
 
     @property

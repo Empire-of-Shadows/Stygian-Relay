@@ -101,3 +101,39 @@ def safe_key(name: Any) -> Optional[str]:
         key = key.replace(char, "_")
     key = key.strip()[:MAX_KEY_LENGTH].strip()
     return key or None
+
+
+def feature_usage_name(feature: Any, metric: Any = "use") -> Optional[str]:
+    """Build a stable ``<feature>:<metric>`` usage key, or None when either part is empty.
+
+    Both parts are stripped and lowercased, and colons inside either part become ``_`` so
+    ``split_feature_key`` always recovers the exact feature and metric.
+    """
+    if not isinstance(feature, str) or not isinstance(metric, str):
+        return None
+    feat = feature.strip().lower().replace(SEPARATOR, "_")
+    met = metric.strip().lower().replace(SEPARATOR, "_")
+    if not feat or not met:
+        return None
+    return safe_key(f"{feat}{SEPARATOR}{met}")
+
+
+def split_feature_key(key: Any) -> Optional[tuple[str, str]]:
+    """Split a recorded ``<feature>:<metric>`` key back into ``(feature, metric)``.
+
+    A plain key without ``:`` is treated as ``(key, "use")``. Returns None for non-strings
+    or empty parts.
+    """
+    if not isinstance(key, str):
+        return None
+    text = key.strip()
+    if not text:
+        return None
+    if SEPARATOR not in text:
+        return text, "use"
+    feat, met = text.split(SEPARATOR, 1)
+    feat = feat.strip()
+    met = met.strip()
+    if not feat or not met:
+        return None
+    return feat, met

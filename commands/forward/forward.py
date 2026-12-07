@@ -422,6 +422,8 @@ class Forwarding(commands.Cog):
                 await guild_manager.release_daily_slots(slots, unused)
         if log_batch:
             self._bump_metric(message.guild.id, METRIC_FORWARDED, len(log_batch))
+            from commands.common.usage_tracking import record_feature
+            record_feature(self.bot, message.guild.id, "relay", "forwarded", count=len(log_batch))
             await guild_manager.log_forwarded_messages(log_batch)
         # Only after every granted copy was sent (or refunded) and logged, so nothing the
         # notice does can drop a copy or skip a refund.

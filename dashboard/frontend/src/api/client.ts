@@ -135,10 +135,11 @@ export const api = {
   staffSummary: () => apiFetch<StaffSummary>("/api/staff/summary"),
   staffServers: () => apiFetch<StaffServerList>("/api/staff/servers"),
   /** Omit the server to count across every server. */
-  staffUsage: (days: UsageWindowDays, guildId?: string | null) => {
+  staffUsage: (days: UsageWindowDays, guildId?: string | null, feature?: string | null) => {
     const params = new URLSearchParams();
     params.set("days", String(days));
     if (guildId) params.set("guild_id", guildId);
+    if (feature) params.set("feature", feature);
     return apiFetch<StaffUsage>(`/api/staff/usage?${params.toString()}`);
   },
 };

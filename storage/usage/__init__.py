@@ -28,6 +28,7 @@ from .counter import (
     DEFAULT_FLUSH_INTERVAL,
     KIND_COMMAND,
     KIND_COMPONENT,
+    KIND_FEATURE,
     KIND_FIELDS,
     MAX_NAMES_PER_KIND,
     MAX_PENDING_BUCKETS,
@@ -38,13 +39,22 @@ from .counter import (
     utc_day,
 )
 from .directory import MAX_NAME_LENGTH, GuildDirectory, guild_member_count
-from .naming import MAX_KEY_LENGTH, command_usage_name, component_usage_name, safe_key
+from .naming import (
+    MAX_KEY_LENGTH,
+    command_usage_name,
+    component_usage_name,
+    feature_usage_name,
+    safe_key,
+    split_feature_key,
+)
 
 __all__ = [
     "UsageCounter",
     "GuildDirectory",
     "command_usage_name",
     "component_usage_name",
+    "feature_usage_name",
+    "split_feature_key",
     "safe_key",
     "usage_update",
     "utc_day",
@@ -52,6 +62,7 @@ __all__ = [
     "guild_member_count",
     "KIND_COMMAND",
     "KIND_COMPONENT",
+    "KIND_FEATURE",
     "KIND_FIELDS",
     "DEFAULT_FLUSH_INTERVAL",
     "DEFAULT_CLOSE_TIMEOUT",

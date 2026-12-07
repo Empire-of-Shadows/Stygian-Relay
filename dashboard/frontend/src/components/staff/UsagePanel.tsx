@@ -1,30 +1,98 @@
 import { forwardRef } from "react";
-import type { StaffUsage, UsageFeature, UsageWindowDays } from "../../api/types";
+import type { FeatureUsage, StaffUsage, UsageFeature, UsageWindowDays } from "../../api/types";
 import AreaChart from "../../_engine/components/charts/AreaChart";
 import { formatCount, formatDayLabel } from "../../_engine/format";
 import { Rule, SectionUnavailable, Stat } from "../../_engine/components/overview/Tile";
-import { featureLabel } from "./featureLabels";
-
-/*
- * How often each feature is used, for staff holding `relay.stats`: a 7, 30 or
- * 90 day window, a daily chart, and the commands and the buttons ranked by use
- * with how many servers used each. Everywhere, or in one server picked from the
- * server list. Counts only: the bot records no member with any of them.
- */
+import { featureGroupLabel, featureLabel, featureMetricLabel } from "./featureLabels";
 
 export const USAGE_WINDOWS: UsageWindowDays[] = [7, 30, 90];
 
 interface UsagePanelProps {
   days: UsageWindowDays;
   onDays: (days: UsageWindowDays) => void;
-  /** The one server the figures are narrowed to, or null for every server. */
   server: { id: string; name: string } | null;
   onClearServer: () => void;
-  /** Narrow to a server from the "most active servers" list. */
   onPickServer: (server: { id: string; name: string }) => void;
+  feature: string | null;
+  onPickFeature: (feature: string | null) => void;
   data: StaffUsage | null;
   loading: boolean;
   failed: boolean;
+}
+
+function FeatureBreakdown({
+  features,
+  selectedFeature,
+  onSelectFeature,
+  showServers,
+  activeServerCount,
+}: {
+  features: FeatureUsage[];
+  selectedFeature: string | null;
+  onSelectFeature: (feature: string | null) => void;
+  showServers: boolean;
+  activeServerCount: number | null;
+}) {
+  const peak = features.reduce((max, f) => Math.max(max, f.total), 0);
+  return (
+    <div className="staff-rank">
+      <h3 className="staff-rank__title">Features</h3>
+      {features.length === 0 ? (
+        <p className="ov-muted">No feature activity recorded in this window.</p>
+      ) : (
+        <div className="staff-feature-grid">
+          {features.map((f) => {
+            const active = f.key === selectedFeature;
+            const adoption =
+              showServers && activeServerCount && activeServerCount > 0
+                ? `used in ${formatCount(f.servers)} of ${formatCount(activeServerCount)} servers`
+                : showServers
+                  ? `used in ${formatCount(f.servers)} ${f.servers === 1 ? "server" : "servers"}`
+                  : null;
+            return (
+              <div
+                key={f.key}
+                className={
+                  active ? "staff-feature-card staff-feature-card--active" : "staff-feature-card"
+                }
+              >
+                <div className="staff-feature-card__head">
+                  <button
+                    type="button"
+                    className="staff-feature-card__btn"
+                    aria-pressed={active}
+                    onClick={() => onSelectFeature(active ? null : f.key)}
+                  >
+                    {featureGroupLabel(f.key)}
+                  </button>
+                  <span className="staff-feature-card__total">{formatCount(f.total)}</span>
+                </div>
+                <span className="ov-meter staff-rank__meter" aria-hidden="true">
+                  <span
+                    className="ov-meter__fill"
+                    style={{ display: "block", width: `${peak ? (f.total / peak) * 100 : 0}%` }}
+                  />
+                </span>
+                {adoption && <span className="staff-feature-card__meta">{adoption}</span>}
+                {f.metrics.length > 0 && (
+                  <ul className="staff-feature-metrics">
+                    {f.metrics.map((m) => (
+                      <li key={m.name} className="staff-feature-metrics__row">
+                        <span>{featureMetricLabel(m.name)}</span>
+                        <span className="staff-feature-metrics__count">
+                          {formatCount(m.count)}
+                        </span>
+                      </li>
+                    ))}
+                  </ul>
+                )}
+              </div>
+            );
+          })}
+        </div>
+      )}
+    </div>
+  );
 }
 
 function RankedFeatures({
@@ -72,10 +140,22 @@ function RankedFeatures({
 }
 
 const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
-  { days, onDays, server, onClearServer, onPickServer, data, loading, failed },
+  {
+    days,
+    onDays,
+    server,
+    onClearServer,
+    onPickServer,
+    feature,
+    onPickFeature,
+    data,
+    loading,
+    failed,
+  },
   ref,
 ) {
   const where = server ? `in ${server.name}` : "across every server";
+  const what = feature ? `${featureGroupLabel(feature)} uses` : "Uses";
 
   let body;
   if (failed && !data) {
@@ -89,44 +169,45 @@ const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
   } else if (data.total === null) {
     body = (
       <p className="ov-body">
-        Not known yet. The bot has not recorded any use of its commands or buttons; counting starts
-        once the updated bot is running.
+        Not known yet. The bot has not recorded any feature, command, or button activity yet;
+        counting starts once the updated bot is running.
       </p>
     );
   } else {
     const points = data.daily.map((d) => ({ label: formatDayLabel(d.date), value: d.total }));
+    const featureRows = data.features ?? [];
     body = (
       <>
-        <Stat value={formatCount(data.total)} label={`Uses in the last ${data.days} days`} />
+        <Stat value={formatCount(data.total)} label={`${what} in the last ${data.days} days`} />
         {data.total === 0 ? (
-          <p className="ov-muted">No command or button was used {where} in this window.</p>
+          <p className="ov-muted">
+            No {feature ? `${featureGroupLabel(feature)} ` : ""}activity was recorded {where} in
+            this window.
+          </p>
         ) : (
           <AreaChart
             points={points}
-            ariaLabel={`Uses of Stygian Relay's commands and buttons per day ${where}, over the last ${data.days} days`}
+            ariaLabel={`${what} per day ${where}, over the last ${data.days} days`}
             unit="uses"
           />
         )}
         <Rule />
-        <div className="staff-rank-cols">
-          <RankedFeatures
-            title="Commands"
-            features={data.commands}
-            showServers={!server}
-            empty="No command was used in this window."
-          />
-          <RankedFeatures
-            title="Buttons and menus"
-            features={data.components}
-            showServers={!server}
-            empty="No button or menu was used in this window."
-          />
-        </div>
+        <FeatureBreakdown
+          features={featureRows}
+          selectedFeature={feature}
+          onSelectFeature={onPickFeature}
+          showServers={!server}
+          activeServerCount={data.active_server_count ?? null}
+        />
         {!server && data.top_servers.length > 0 && (
           <>
             <Rule />
             <div className="staff-rank">
-              <h3 className="staff-rank__title">Most active servers</h3>
+              <h3 className="staff-rank__title">
+                {feature
+                  ? `Most active servers - ${featureGroupLabel(feature)}`
+                  : "Most active servers"}
+              </h3>
               <ol className="staff-rank__list">
                 {data.top_servers.map((s) => {
                   const name = s.name ?? `Server ${s.guild_id}`;
@@ -146,6 +227,28 @@ const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
               </ol>
             </div>
           </>
+        )}
+        {(data.commands.length > 0 || data.components.length > 0) && (
+          <details className="staff-raw-details">
+            <summary className="staff-raw-details__summary">
+              Raw commands and buttons ({formatCount(data.commands.length)} commands,{" "}
+              {formatCount(data.components.length)} buttons)
+            </summary>
+            <div className="staff-rank-cols">
+              <RankedFeatures
+                title="Commands"
+                features={data.commands}
+                showServers={!server}
+                empty="No command was used in this window."
+              />
+              <RankedFeatures
+                title="Buttons and menus"
+                features={data.components}
+                showServers={!server}
+                empty="No button or menu was used in this window."
+              />
+            </div>
+          </details>
         )}
       </>
     );
@@ -167,6 +270,19 @@ const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
               onClick={onClearServer}
             >
               Every server
+            </button>
+          </span>
+        )}
+        {feature && (
+          <span className="ov-chip ov-chip--live staff-usage__scope">
+            Only {featureGroupLabel(feature)}
+            <button
+              type="button"
+              className="staff-usage__clear"
+              aria-label={`Show all features instead of only ${featureGroupLabel(feature)}`}
+              onClick={() => onPickFeature(null)}
+            >
+              All features
             </button>
           </span>
         )}

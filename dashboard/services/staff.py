@@ -35,6 +35,7 @@ from typing import Any, Awaitable, Callable
 
 from dashboard import db
 from storage.log import get_logger
+from storage.usage import split_feature_key
 
 logger = get_logger("dashboard.services.staff")
 
@@ -59,14 +60,18 @@ DIRECTORY_DOC_CAP = 20_000
 CACHE_SECONDS = 60.0
 _CACHE_MAX_ENTRIES = 256
 
-_USAGE_PROJECTION = {"_id": 0, "guild_id": 1, "date": 1, "total": 1, "commands": 1,
-                     "components": 1}
+_USAGE_PROJECTION = {
+    "_id": 0, "guild_id": 1, "date": 1,
+    "total": 1, "feature_total": 1,
+    "commands": 1, "components": 1, "features": 1,
+}
 _DIRECTORY_PROJECTION = {"_id": 0, "guild_id": 1, "name": 1, "icon": 1, "member_count": 1,
                          "present": 1, "first_seen_at": 1}
 
 #: A Discord icon hash ("a_" marks an animated one). Anything else is not turned into a URL.
 _ICON_HASH = re.compile(r"^(a_)?[0-9a-fA-F]{6,64}$")
 _DATE_KEY = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+FEATURE_KEY_RE = re.compile(r"^[a-z0-9_]{1,32}$")
 _MAX_NAME_CHARS = 100
 _MAX_FEATURE_NAME_CHARS = 100
 
@@ -262,8 +267,15 @@ async def directory() -> list[DirectoryEntry]:
 
 
 @dataclass(frozen=True)
+class FeatureAggregate:
+    total: int
+    servers: int
+    metrics: dict[str, tuple[int, int]]
+
+
+@dataclass(frozen=True)
 class UsageWindow:
-    """Usage summed over one window (and optionally one server)."""
+    """Usage summed over one window (and optionally one server and/or one feature)."""
     days: int
     dates: tuple[str, ...]
     #: False when the bot has recorded no usage at all yet: every figure is "not known yet".
@@ -271,6 +283,8 @@ class UsageWindow:
     total: int
     daily: dict[str, int]
     by_guild: dict[str, int]
+    guild_features: dict[str, dict[str, int]]
+    features: dict[str, FeatureAggregate]
     commands: dict[str, tuple[int, int]]     # name -> (count, servers that used it)
     components: dict[str, tuple[int, int]]
 
@@ -279,7 +293,12 @@ def _features(totals: dict[str, int], servers: dict[str, set[str]]) -> dict[str,
     return {name: (count, len(servers.get(name, ()))) for name, count in totals.items()}
 
 
-async def _load_usage(days: int, guild_id: str | None, dates: tuple[str, ...]) -> UsageWindow:
+async def _load_usage(
+    days: int,
+    guild_id: str | None,
+    feature: str | None,
+    dates: tuple[str, ...],
+) -> UsageWindow:
     collection = db.usage_daily()
     query: dict[str, Any] = {"date": {"$in": list(dates)}}
     if guild_id is not None:
@@ -311,6 +330,11 @@ async def _load_usage(days: int, guild_id: str | None, dates: tuple[str, ...]) -
     in_window = set(dates)
     daily = {d: 0 for d in dates}
     by_guild: dict[str, int] = {}
+    guild_features: dict[str, dict[str, int]] = {}
+    feature_totals: dict[str, int] = {}
+    feature_servers: dict[str, set[str]] = {}
+    feature_metric_totals: dict[str, dict[str, int]] = {}
+    feature_metric_servers: dict[str, dict[str, set[str]]] = {}
     command_totals: dict[str, int] = {}
     command_servers: dict[str, set[str]] = {}
     component_totals: dict[str, int] = {}
@@ -338,18 +362,58 @@ async def _load_usage(days: int, guild_id: str | None, dates: tuple[str, ...]) -
 
         commands = _counts(doc.get("commands"))
         components = _counts(doc.get("components"))
-        total = _count(doc.get("total"))
-        if total is None:
-            total = sum(commands.values()) + sum(components.values())
+        raw_features = _counts(doc.get("features"))
 
-        daily[day] += total
-        by_guild[gid] = by_guild.get(gid, 0) + total
+        doc_feature_sums: dict[str, int] = {}
+        for raw_key, count in raw_features.items():
+            parts = split_feature_key(raw_key)
+            if parts is None:
+                continue
+            feat_key, metric_name = parts
+            doc_feature_sums[feat_key] = doc_feature_sums.get(feat_key, 0) + count
+            feature_totals[feat_key] = feature_totals.get(feat_key, 0) + count
+            feature_servers.setdefault(feat_key, set()).add(gid)
+            m_totals = feature_metric_totals.setdefault(feat_key, {})
+            m_totals[metric_name] = m_totals.get(metric_name, 0) + count
+            feature_metric_servers.setdefault(feat_key, {}).setdefault(metric_name, set()).add(gid)
+
+        if doc_feature_sums:
+            gf = guild_features.setdefault(gid, {})
+            for feat_key, count in doc_feature_sums.items():
+                gf[feat_key] = gf.get(feat_key, 0) + count
+
+        if feature is not None:
+            day_total = doc_feature_sums.get(feature, 0)
+        else:
+            f_total = _count(doc.get("feature_total"))
+            if raw_features:
+                day_total = f_total if f_total is not None else sum(raw_features.values())
+            else:
+                legacy_total = _count(doc.get("total"))
+                day_total = legacy_total if legacy_total is not None else (
+                    sum(commands.values()) + sum(components.values())
+                )
+
+        daily[day] += day_total
+        if day_total > 0 or feature is None:
+            by_guild[gid] = by_guild.get(gid, 0) + day_total
         for name, count in commands.items():
             command_totals[name] = command_totals.get(name, 0) + count
             command_servers.setdefault(name, set()).add(gid)
         for name, count in components.items():
             component_totals[name] = component_totals.get(name, 0) + count
             component_servers.setdefault(name, set()).add(gid)
+
+    agg_features: dict[str, FeatureAggregate] = {}
+    for feat_key, total_count in feature_totals.items():
+        agg_features[feat_key] = FeatureAggregate(
+            total=total_count,
+            servers=len(feature_servers.get(feat_key, ())),
+            metrics=_features(
+                feature_metric_totals.get(feat_key, {}),
+                feature_metric_servers.get(feat_key, {}),
+            ),
+        )
 
     return UsageWindow(
         days=days,
@@ -358,17 +422,23 @@ async def _load_usage(days: int, guild_id: str | None, dates: tuple[str, ...]) -
         total=sum(daily.values()),
         daily=daily,
         by_guild=by_guild,
+        guild_features=guild_features,
+        features=agg_features,
         commands=_features(command_totals, command_servers),
         components=_features(component_totals, component_servers),
     )
 
 
-async def usage(days: int, guild_id: str | None = None) -> UsageWindow:
-    """Usage over the last ``days`` UTC days, for every server or one. Cached."""
+async def usage(
+    days: int,
+    guild_id: str | None = None,
+    feature: str | None = None,
+) -> UsageWindow:
+    """Usage over the last ``days`` UTC days, for every server or one, optionally one feature."""
     dates = tuple(window_dates(days))
     return await _cached(
-        ("usage", days, guild_id, dates[-1]),
-        lambda: _load_usage(days, guild_id, dates),
+        ("usage", days, guild_id, feature, dates[-1]),
+        lambda: _load_usage(days, guild_id, feature, dates),
     )
 
 
@@ -381,24 +451,50 @@ def _ranked(features: dict[str, tuple[int, int]]) -> list[dict[str, Any]]:
     return rows
 
 
-async def usage_answer(days: int, guild_id: str | None) -> dict[str, Any]:
+def _ranked_features(features: dict[str, FeatureAggregate]) -> list[dict[str, Any]]:
+    rows = [
+        {
+            "key": key,
+            "total": agg.total,
+            "servers": agg.servers,
+            "metrics": _ranked(agg.metrics),
+        }
+        for key, agg in features.items()
+    ]
+    rows.sort(key=lambda r: (-r["total"], r["key"]))
+    return rows
+
+
+async def usage_answer(
+    days: int,
+    guild_id: str | None,
+    feature: str | None = None,
+) -> dict[str, Any]:
     """``GET /api/staff/usage``: the window, summed, with every day present."""
-    window = await usage(days, guild_id)
+    window = await usage(days, guild_id, feature)
+    entries = await _directory_or_empty()
+    present_count = sum(1 for e in entries if e.present) if entries else None
     if not window.recorded:
         return {
             "days": days,
+            "feature": feature,
             "total": None,
+            "active_server_count": present_count,
             "daily": [],
+            "features": [],
             "commands": [],
             "components": [],
             "top_servers": [],
         }
-    names = {entry.guild_id: entry.name for entry in await _directory_or_empty()}
+    names = {entry.guild_id: entry.name for entry in entries}
     top = sorted(window.by_guild.items(), key=lambda item: (-item[1], item[0]))
     return {
         "days": days,
+        "feature": feature,
         "total": window.total,
+        "active_server_count": present_count,
         "daily": [{"date": d, "total": window.daily[d]} for d in window.dates],
+        "features": _ranked_features(window.features),
         "commands": _ranked(window.commands),
         "components": _ranked(window.components),
         "top_servers": [
@@ -425,13 +521,16 @@ async def servers_answer() -> dict[str, Any]:
     entries = await directory()
     if not entries:
         # The bot has not filled the directory yet: nothing is known, not "no servers".
-        return {"servers": [], "left_count": None}
+        return {"servers": [], "left_count": None, "available_features": []}
     window = await usage(SERVER_USAGE_DAYS)
 
     rows = []
+    seen_features: set[str] = set()
     for entry in entries:
         if not entry.present:
             continue
+        feats = dict(window.guild_features.get(entry.guild_id, {})) if window.recorded else {}
+        seen_features.update(feats)
         rows.append({
             "guild_id": entry.guild_id,
             "name": entry.name,
@@ -439,11 +538,20 @@ async def servers_answer() -> dict[str, Any]:
             "member_count": entry.member_count,
             "first_seen_at": entry.first_seen_at,
             "usage_30d": window.by_guild.get(entry.guild_id, 0) if window.recorded else None,
+            "features_30d": feats,
         })
     rows.sort(
         key=lambda r: (-(r["usage_30d"] or 0), (r["name"] or "").casefold(), r["guild_id"])
     )
-    return {"servers": rows, "left_count": sum(1 for e in entries if not e.present)}
+    available = sorted(
+        seen_features,
+        key=lambda k: (-(window.features[k].total if k in window.features else 0), k),
+    )
+    return {
+        "servers": rows,
+        "left_count": sum(1 for e in entries if not e.present),
+        "available_features": available,
+    }
 
 
 # ── The summary and the responsibilities registry ────────────────────────────
