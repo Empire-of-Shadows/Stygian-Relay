@@ -86,7 +86,10 @@ async def _find_many(
     sort: list[tuple[str, int]] | None = None,
     limit: int | None = None,
 ) -> list[dict[str, Any]]:
-    if hasattr(collection, "find_many"):
+    # Check the class (not the instance): PyMongo's AsyncCollection.__getattr__ treats any
+    # unknown attribute as a sub-collection and returns a non-callable AsyncCollection, so
+    # hasattr(collection, "find_many") is True on a real PyMongo collection and raises TypeError.
+    if getattr(type(collection), "find_many", None) is not None:
         kwargs: dict[str, Any] = {"projection": projection}
         if sort is not None:
             kwargs["sort"] = sort
