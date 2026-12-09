@@ -7,6 +7,17 @@
   Shadows relay signal crest art, including animated thumbnails on Overview and Forwarding,
   alongside matching artwork for active/paused rules, limits, allowlists, premium, and privacy.
 
+### Fixed
+- **Switching servers on the dashboard now loads the new server's page fresh.** A page could
+  keep showing the previous server's settings while the new one loaded, or after it failed to
+  load, and saving could copy those old values onto the server you had just picked.
+- **Flipping one privacy switch no longer undoes another.** If you changed a privacy setting
+  on the dashboard while `/privacy` was open, flipping a different switch in `/privacy` could
+  quietly put the dashboard change back. Each switch now saves on its own.
+- **The privacy switches no longer promise more than they do.** Their descriptions said they
+  applied in every server even when you had picked This Server, and the overview called them
+  account-wide. They now say they apply to the servers you picked.
+
 ## [Unreleased] - 2026-12-07 (steady dashboard layout)
 
 ### Changed

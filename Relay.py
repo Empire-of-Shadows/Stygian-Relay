@@ -171,7 +171,11 @@ bot.event(on_ready)
 
 
 async def shutdown_handler():
-    """Graceful shutdown: status push → health → error notifier → database → bot."""
+    """Graceful shutdown: status push → health → error notifier → bot → database.
+
+    The bot closes BEFORE the database: ``bot.close()`` runs every cog_unload hook
+    (the usage counts' final flush among them), and those still write.
+    """
     shutdown_start = time.perf_counter()
     logger.info("🛑 Initiating graceful shutdown...")
 
@@ -197,18 +201,18 @@ async def shutdown_handler():
         logger.error(f"❌ Error shutting down error notifier: {e}")
 
     try:
-        logger.info("🔄 Closing database connections...")
-        await db_manager.close()
-        logger.info("✅ Database connections closed")
-    except Exception as e:
-        logger.error(f"❌ Error during database cleanup: {e}")
-
-    try:
         if not bot.is_closed():
             await bot.close()
             logger.info("✅ Bot connection closed")
     except Exception as shutdown_error:
         logger.error(f"❌ Error during bot shutdown: {shutdown_error}")
+
+    try:
+        logger.info("🔄 Closing database connections...")
+        await db_manager.close()
+        logger.info("✅ Database connections closed")
+    except Exception as e:
+        logger.error(f"❌ Error during database cleanup: {e}")
 
     duration = time.perf_counter() - shutdown_start
     logger.info(f"🏁 Graceful shutdown completed in {duration:.2f}s")

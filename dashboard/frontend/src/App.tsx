@@ -2,6 +2,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import { Navigate, Route, Routes, useLocation, useParams, useSearchParams } from "react-router-dom";
 import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
+import { PerGuild } from "./components/PerGuild";
 import { GuildProvider } from "./_engine/components/overview/GuildContext";
 import { api, UnauthorizedError } from "./api/client";
 import type { Me } from "./api/types";
@@ -75,7 +76,7 @@ export default function App() {
                 server's own report for somebody who can manage it. */}
             <Route
               path="/me/guilds/:guildId/overview"
-              element={<RequireAuth me={auth.me}><OverviewPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><OverviewPage /></RequireAuth></PerGuild>}
             />
 
             {/* The member's own control panel. Signed-in only - it needs no permission
@@ -94,27 +95,27 @@ export default function App() {
             />
             <Route
               path="/settings/guilds/:guildId/settings"
-              element={<RequireAuth me={auth.me}><ConfigPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><ConfigPage /></RequireAuth></PerGuild>}
             />
             <Route
               path="/settings/guilds/:guildId/rules"
-              element={<RequireAuth me={auth.me}><RulesPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><RulesPage /></RequireAuth></PerGuild>}
             />
             <Route
               path="/settings/guilds/:guildId/rules/:ruleId"
-              element={<RequireAuth me={auth.me}><RuleEditorPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><RuleEditorPage /></RequireAuth></PerGuild>}
             />
             <Route
               path="/settings/guilds/:guildId/stats"
-              element={<RequireAuth me={auth.me}><StatsPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><StatsPage /></RequireAuth></PerGuild>}
             />
             <Route
               path="/settings/guilds/:guildId/premium"
-              element={<RequireAuth me={auth.me}><PremiumPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><PremiumPage /></RequireAuth></PerGuild>}
             />
             <Route
               path="/settings/guilds/:guildId/audit-log"
-              element={<RequireAuth me={auth.me}><AuditLogPage /></RequireAuth>}
+              element={<PerGuild><RequireAuth me={auth.me}><AuditLogPage /></RequireAuth></PerGuild>}
             />
 
             {/* Fleet staff dashboard (relay.* permissions). The server enforces

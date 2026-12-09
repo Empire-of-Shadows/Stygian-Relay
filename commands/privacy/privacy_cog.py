@@ -30,13 +30,13 @@ _TOGGLES = (
     PrivacyToggleDef(
         key="all",
         label="Leave me out of relaying entirely",
-        description="Covers both switches below: nothing you post is relayed anywhere, and no forwarded copy carries your name.",
+        description="Covers both switches below in the selected scope: nothing you post is relayed, and no forwarded copy carries your name.",
         is_master=True,
     ),
     PrivacyToggleDef(
         key="relay_messages",
         label="Do not relay my messages",
-        description="Nothing you post in a watched channel is copied anywhere, by any rule, in any server.",
+        description="Nothing you post in a watched channel in the selected scope is copied anywhere, by any rule.",
     ),
     PrivacyToggleDef(
         key="show_name",
@@ -77,7 +77,7 @@ class PrivacyCog(commands.Cog):
         return PrivacyPanelConfig(
             bot_name="Stygian Relay",
             stored_summary=(
-                "- Your privacy switches (account-wide)\n"
+                "- Your privacy switches\n"
                 "- Any forwarding rule filter that explicitly names your user ID\n"
                 "- Admin audit entries and premium purchase receipts (if applicable)"
             ),
