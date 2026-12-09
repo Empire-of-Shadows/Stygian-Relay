@@ -124,7 +124,7 @@ say so in the channel when the day's limit is reached.
 Relay is the one bot in the fleet that republishes members' words elsewhere, so every member gets
 two switches on the dashboard's Privacy page:
 
-- **Do not relay my messages** - nothing you post is copied anywhere, by any rule, in any server.
+- **Do not relay my messages** - nothing you post is copied anywhere, by any rule. Set it for every server, or for one server at a time.
 - **Do not show my name** - your messages are still relayed, without the author line.
 
 Your choice beats the mirror being complete. The full policy covering every Empire of Shadows bot

@@ -26,7 +26,10 @@ import { DashHero } from "../_engine/components/DashHero";
 // server's configuration and rules stay until someone deletes them. The bot deletes both
 // the moment it is removed (GuildManager.remove_guild_data); only the records listed
 // there run out their lifetime.
-const EFFECTIVE_DATE = "December 7, 2026";
+//
+// Corrected 2026-12-09: section 7 listed the daily feature counts as surviving removal.
+// Since 2026-12-08 on_guild_remove deletes them and the server's directory entry at once.
+const EFFECTIVE_DATE = "December 9, 2026";
 
 export function PrivacyPolicyPage() {
   return (
@@ -180,8 +183,9 @@ export function PrivacyPolicyPage() {
           </p>
           <p>
             <strong>If the bot is removed from a server,</strong> that server's configuration
-            and every one of its forwarding rules are deleted straight away. This is exactly
-            what survives, and for how long:
+            and every one of its forwarding rules are deleted straight away, together with its
+            daily feature counts and its entry in our list of servers. This is exactly what
+            survives, and for how long:
           </p>
           <ul>
             <li>
@@ -207,16 +211,13 @@ export function PrivacyPolicyPage() {
               deliberately not deleted, because deleting them would silently switch relaying back
               on for you.
             </li>
-            <li>
-              <strong>Daily feature counts</strong> - how many times each command and button was
-              used per day, with no member attached: deleted automatically after about{" "}
-              <strong>13 months</strong>.
-            </li>
           </ul>
           <p>
             While the bot stays in a server, its configuration and forwarding rules stay until they
             are changed or deleted from the dashboard or the bot's admin panel, or until an
-            administrator asks us to remove them.
+            administrator asks us to remove them. Its daily feature counts (how many times each
+            command and button was used per day, with no member attached) are deleted
+            automatically after about <strong>13 months</strong>.
           </p>
         </section>
 
