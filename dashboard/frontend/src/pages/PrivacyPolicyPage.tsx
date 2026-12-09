@@ -29,6 +29,9 @@ import { DashHero } from "../_engine/components/DashHero";
 //
 // Corrected 2026-12-09: section 7 listed the daily feature counts as surviving removal.
 // Since 2026-12-08 on_guild_remove deletes them and the server's directory entry at once.
+// Corrected again 2026-12-09 (same effective date): a removal the bot did not see, and data
+// left over from earlier removals, are now deleted 48 hours after the bot finds them, and the
+// daily forwarding count and cooldown timers now go with the rest.
 const EFFECTIVE_DATE = "December 9, 2026";
 
 export function PrivacyPolicyPage() {
@@ -184,8 +187,17 @@ export function PrivacyPolicyPage() {
           <p>
             <strong>If the bot is removed from a server,</strong> that server's configuration
             and every one of its forwarding rules are deleted straight away, together with its
-            daily feature counts and its entry in our list of servers. This is exactly what
-            survives, and for how long:
+            daily feature counts, its entry in our list of servers, its daily forwarding count
+            and its short-lived cooldown timers.
+          </p>
+          <p>
+            If the bot was removed while it was offline, or something from an earlier removal
+            was left behind, the bot finds it after it starts up (and checks again every hour)
+            and deletes all of the above <strong>48 hours</strong> after it finds it. Adding the
+            bot back within that time keeps everything.
+          </p>
+          <p>
+            This is exactly what survives a removal, and for how long:
           </p>
           <ul>
             <li>

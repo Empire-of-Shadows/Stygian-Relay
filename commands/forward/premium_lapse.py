@@ -247,8 +247,13 @@ class PremiumLapse(commands.Cog):
 
         NOTICE_NOWHERE, never retried: no log channel set, the channel is gone or not in
         this server, or the bot may not post there (403) or it no longer exists (404); one
-        warning. NOTICE_RETRY: a Discord server error, a rate limit or a timeout."""
-        settings = await guild_manager.get_guild_settings(str(guild_id))
+        warning. NOTICE_RETRY: a Discord server error, a rate limit or a timeout.
+
+        The settings are read, never created: a lapse can be noticed for a server the bot has
+        left, and a default document written for it would bring back a server whose data was
+        already deleted (so the departed-server purge would delete it again, endlessly). No
+        document is the same answer as no log channel."""
+        settings = await guild_manager.find_guild_settings(str(guild_id))
         log_channel_id = (settings or {}).get("master_log_channel_id")
         if not log_channel_id:
             return NOTICE_NOWHERE

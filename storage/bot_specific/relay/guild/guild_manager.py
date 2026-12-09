@@ -853,14 +853,27 @@ class GuildManager:
         """
         Removes all data associated with a guild from the database.
         This includes guild settings and user permissions.
+
+        Returns True only when the settings document is gone. The engine store's ``delete``
+        returns False both when there was nothing to delete (a server removed twice, or one
+        with no settings left) and when the delete itself failed (it logs and swallows the
+        error), so a False is checked against the collection: only a document still stored
+        is a failure. The other steps still run either way.
         """
         gid = str(guild_id)
         logger.info(f"🗑️ Removing data for guild: {guild_name} ({gid})")
         try:
-            await self._settings_store.delete(gid)
+            settings_gone = True
+            if not await self._settings_store.delete(gid):
+                still_stored = await self.db.get_collection_manager("guild_settings").collection.find_one(
+                    {"guild_id": gid}, {"_id": 1})
+                settings_gone = still_stored is None
             db = self.db.db_client["discord_forwarding_bot"]
             await db["user_permissions"].delete_many({"guild_id": gid})
             await self._notify_guild_leave(gid, guild_name)
+            if not settings_gone:
+                logger.error(f"❌ The settings of guild {guild_name} ({gid}) are still stored after the delete")
+                return False
             self.metrics["guilds_removed"] += 1
             logger.info(f"✅ Successfully removed data for guild: {guild_name}")
             return True
@@ -882,6 +895,19 @@ class GuildManager:
             settings = await self.setup_new_guild(gid, "Unknown Guild")
 
         # Read-time rule-schema normalization wraps the store (the store returns raw docs).
+        if settings is not None and isinstance(settings.get("rules"), list):
+            settings["rules"] = migrate_rules(settings["rules"])
+        return settings
+
+    async def find_guild_settings(self, guild_id: str, use_cache: bool = True) -> Optional[Dict[str, Any]]:
+        """The guild's settings document as stored, or None when it has none. Never creates
+        one (get_guild_settings writes a default document for any guild it is asked about).
+
+        For callers that may ask about a server the bot is no longer in (the premium-lapse
+        notice): a default document written there would make a server whose data was already
+        deleted look like it still holds settings, so it would be found and deleted again,
+        endlessly. Rules are migrated exactly as get_guild_settings does."""
+        settings = await self._settings_store.get_doc(str(guild_id), use_cache=use_cache)
         if settings is not None and isinstance(settings.get("rules"), list):
             settings["rules"] = migrate_rules(settings["rules"])
         return settings

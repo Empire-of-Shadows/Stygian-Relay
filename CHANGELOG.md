@@ -1,5 +1,21 @@
 # Changelog
 
+## [Unreleased] - 2026-12-09 (servers removed while the bot was offline)
+
+### Fixed
+- **A server that removes the bot while the bot is offline now has its data deleted too.**
+  Before, the bot only noticed a removal that happened while it was running, so a server that
+  removed it during a restart kept its settings and rules forever. The bot now notices after it
+  starts up (and checks again every hour), and deletes that server's data 48 hours after it
+  noticed. Adding the bot back within that time keeps everything. A removal the bot sees as it
+  happens still deletes the data straight away, as before.
+- **Data left behind by servers that removed the bot earlier is now cleaned up.** Daily feature
+  counts and stored server names left over from earlier removals are found by the same check
+  and deleted 48 hours later.
+- **Removing the bot now also deletes the server's daily forwarding count and cooldown
+  timers.** Both used to expire on their own within a few days; they now go with the rest. If a
+  removal's delete is interrupted, the bot finishes it on its next hourly check.
+
 ## [Unreleased] - 2026-12-08 (new /help and in-bot artwork)
 
 ### Changed

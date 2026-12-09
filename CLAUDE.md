@@ -153,9 +153,60 @@ the fleet is vendored; relay matches it.
   to; a future role the bot hands out must set `requires_role_manage=True` and check again at
   the moment of giving.
 - **Leaving a server deletes its data at once, no grace window.** `startup/bot.py::on_guild_remove`
-  runs `guild_manager.remove_guild_data` and then (since 2026-12-08) `remove_usage_records`, which
-  drops the server's unwritten usage counts (`UsageCounter.forget`) and deletes its `usage_daily` rows (otherwise kept 400 days
-  by their TTL) and its `guild_directory` record, both STRING-keyed.
+  runs `purge_guild_data`, the ONE delete path (2026-12-09): `guild_manager.remove_guild_data`
+  (settings doc + `user_permissions`; since 2026-12-09 it returns False when the settings doc is
+  still stored, because the engine store's `delete` returns False both for "nothing there" and
+  for a swallowed failure, and only the former is a success), a second `find_one` of its own
+  proving the settings doc is really gone, `remove_usage_records` (drops
+  the unwritten usage counts via `UsageCounter.forget`, deletes `usage_daily` rows, otherwise kept
+  400 days by their TTL, and the `guild_directory` record), `SHORT_LIVED_COLLECTIONS`
+  (`daily_counters`, `runtime_state`), and the Forwarding cog's per-server maps. All STRING-keyed,
+  every step isolated (type-only logs), the bot back in the server stops it before the next step.
+  An unfinished live purge leaves a `PendingGuildPurges` record due now (`_keep_for_retry`).
+  Kept by policy: `message_logs` / `denial_counters` (90 d TTL), `audit_logs` (365 d),
+  `entitlements` / `premium_state` / `premium_subscriptions` (purchases), `user_preferences`.
+- **A removal the bot never saw, and leftovers, get 48 hours** (owner decisions 2026-12-09).
+  `commands/common/guild_purge.py` (auto-loaded cog; `startup/bot.py` must never import it)
+  waits for `is_ready()` AND `bot._init_done`, then hourly: distinct `guild_id` over
+  `guild_settings`, `guild_directory` (left rows too) and `usage_daily` (all indexed); every
+  valid id the bot is not in (`bot.guilds`, unavailable servers counted as in; an empty list
+  judges nothing gone) with no record gets one due `RECONCILED_PURGE_GRACE_SECONDS` (48 h) from
+  detection, never an immediate delete (`RECONCILE_MAX_NEW_PER_RUN` 100 per sweep). Then due
+  records: cache, then `fetch_guild` (only NotFound/Forbidden is gone; any other error waits),
+  then `purge_guild_data(gid, purge_at=...)`, which deletes the record LAST and only if it
+  still holds that date (`PURGE_MAX_PER_RUN` 50). The store is `storage/settings/pending_purges.py`
+  (`PendingGuildPurges`, unique `guild_id`, no TTL; `tombstone` keeps the earlier date via
+  `$min`); `on_guild_join` clears it. `valid_guild_id` guards every id before any filter; a
+  malformed record is dropped by `_id`. Note `get_guild_settings` recreates a default settings
+  doc for any guild it is asked about, so a departed server can reappear; the next sweep
+  records it again. The premium-lapse notice therefore reads with the master's
+  `find_guild_settings` (never creates), so a kept premium record cannot bring a purged
+  server back in an endless purge cycle. Pinned by `test_departed_server_purge.py`.
+- **Only the production application reconciles or purges** (addendum 2026-12-09). "The bot
+  left" comes from the guild cache and `fetch_guild`, which answer for whichever application
+  is logged in; a development bot pointed at the production database is in none of its
+  servers and would otherwise purge every community 48 h later. So
+  `storage/settings/production_app.py` holds `PRODUCTION_APPLICATION_ID` (a CONSTANT, the
+  `client_id` of the README invite; deliberately not the env-read premium `APPLICATION_ID`)
+  and `owns_stored_data(bot)` (True only when `bot.application_id` equals it; None anywhere
+  refuses; one warning per process). It gates `GuildPurge.reconcile`, `GuildPurge.run_due`
+  and every call of `purge_guild_data` (checked first, with or without `purge_at`; a
+  refusal deletes nothing, writes no record and returns False); called with `purge_at` it
+  also re-reads the record first and deletes nothing unless it still holds that date. The LIVE paths are gated too (final
+  review 2026-12-09): a development bot can be invited to a production server and removed
+  from it while the production bot stays, so a non-production `on_guild_remove` deletes
+  nothing and writes no retry record (one log line), and a non-production `on_guild_join`
+  clears no record (a dev bot joining a server production has LEFT would cancel production's
+  purge). The production bot's own removal still deletes at once and its own join still
+  clears. A development bot therefore never purges anything, not even its own test server.
+  The hourly `run_due` cancels a record of a server the bot is in whenever it sees one, due
+  or not (the `get_guild` check comes before the due check). Neither bot constructor may
+  pass `application_id=`: discord.py would then report that value instead of the logged-in
+  application's. The same guard covers every `guild_directory` write in
+  `commands/common/usage_tracking.py` (2026-12-09): the ready sync and the hourly refresh
+  both mark every server missing from this application's list as left, so another process
+  skips them (the refresh fetches nothing), and the join, rename and leave writes too; its
+  directory stays empty. Usage counts are recorded by any application.
 
 ## Forwarding switch, audit categories, migrations (2026-09-13)
 

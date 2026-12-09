@@ -173,6 +173,24 @@ COLLECTIONS["guild_directory"] = CollectionConfig(
     ],
 )
 
+# Servers whose data is due to be deleted (``storage/settings/pending_purges.py``, swept by
+# ``commands/common/guild_purge.py``): one document per server, ``{guild_id (STRING),
+# purge_at, detected_at (int Unix seconds), reason}``. Written for a server the bot is not in
+# but still holds data for (removed while the bot was offline, or left over from an earlier
+# removal; due 48 hours after it was found), and for a live removal whose immediate delete
+# did not finish (due at once, for the retry). It is the promise to delete, so it has NO TTL,
+# and it is removed last, only once every delete step has succeeded, or when the bot is back
+# in the server.
+COLLECTIONS["pending_guild_purges"] = CollectionConfig(
+    name="PendingGuildPurges",
+    database=RELAY_DB,
+    connection="primary",
+    indexes=[
+        IndexModel([("guild_id", 1)], unique=True, name="pending_purge_guild_uq"),
+        IndexModel([("purge_at", 1)], name="pending_purge_due_idx"),
+    ],
+)
+
 
 class DatabaseManager(DatabaseManagerBase):
     """Relay's MongoDB manager: engine core + compat seam for the motor-era domain layer."""
