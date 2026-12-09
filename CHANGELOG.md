@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-08 (new /help and in-bot artwork)
+
+### Changed
+- **Refreshed the `/help` menu artwork.** Every `/help` page now displays custom Empire of
+  Shadows relay signal crest art, including animated thumbnails on Overview and Forwarding,
+  alongside matching artwork for active/paused rules, limits, allowlists, premium, and privacy.
+
 ## [Unreleased] - 2026-12-07 (steady dashboard layout)
 
 ### Changed
