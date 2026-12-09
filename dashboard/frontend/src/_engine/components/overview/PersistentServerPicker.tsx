@@ -3,8 +3,10 @@
      python EmpireSystems/tools/sync_dashboard_engine.py
    Drift is enforced by:
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
+import { useRef, useState } from "react";
 import { useLocation, useNavigate } from "react-router-dom";
 import type { Guild } from "../../api/types";
+import ConfirmDialog from "../ConfirmDialog";
 import { useGuilds } from "./GuildContext";
 import ServerPicker, { pickerMeta } from "./ServerPicker";
 
@@ -72,6 +74,10 @@ interface PersistentServerPickerProps {
  * Location-aware ServerPicker that stays visible across /me, per-guild member
  * pages, and per-guild admin pages, keeping track of which page the user is on
  * when switching servers.
+ *
+ * A switch remounts the page, so when the page has registered unsaved edits
+ * (`useUnsavedGuard`) the switch waits for an answer first: "Discard and switch"
+ * goes, "Stay" (or Escape) keeps the page, its draft and the selected server.
  */
 export default function PersistentServerPicker({
   guilds: overrideGuilds,
@@ -80,6 +86,9 @@ export default function PersistentServerPicker({
   const ctx = useGuilds();
   const location = useLocation();
   const navigate = useNavigate();
+  /** Where a switch is waiting to go while the admin decides about unsaved edits. */
+  const [pendingDest, setPendingDest] = useState<string | null>(null);
+  const buttonRef = useRef<HTMLButtonElement>(null);
 
   const guilds = overrideGuilds ?? ctx.guilds;
   const botName = overrideBotName ?? ctx.botName;
@@ -96,15 +105,42 @@ export default function PersistentServerPicker({
       guilds,
       nextGuildId,
     );
+    if (ctx.hasUnsavedChanges()) {
+      // The list item that was clicked is about to unmount with the popover, so
+      // focus goes to the picker button first: the dialog hands focus back to
+      // whatever held it when it opened.
+      buttonRef.current?.focus();
+      setPendingDest(dest);
+      return;
+    }
     navigate(dest);
   };
 
+  const discardAndSwitch = () => {
+    const dest = pendingDest;
+    setPendingDest(null);
+    if (dest !== null) navigate(dest);
+  };
+
   return (
-    <ServerPicker
-      guilds={guilds}
-      selectedGuildId={selectedGuildId}
-      onSelect={handleSelect}
-      meta={pickerMeta(selectedGuild, guilds.length, botName)}
-    />
+    <>
+      <ServerPicker
+        guilds={guilds}
+        selectedGuildId={selectedGuildId}
+        onSelect={handleSelect}
+        meta={pickerMeta(selectedGuild, guilds.length, botName)}
+        buttonRef={buttonRef}
+      />
+      <ConfirmDialog
+        open={pendingDest !== null}
+        title="Switch server?"
+        message="You have unsaved changes on this page. Switch server and discard them?"
+        confirmLabel="Discard and switch"
+        cancelLabel="Stay"
+        destructive
+        onConfirm={discardAndSwitch}
+        onCancel={() => setPendingDest(null)}
+      />
+    </>
   );
 }

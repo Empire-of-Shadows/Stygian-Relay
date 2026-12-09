@@ -6,11 +6,21 @@
 - **Refreshed the `/help` menu artwork.** Every `/help` page now displays custom Empire of
   Shadows relay signal crest art, including animated thumbnails on Overview and Forwarding,
   alongside matching artwork for active/paused rules, limits, allowlists, premium, and privacy.
+- **Removing the bot now also deletes the server's usage counts and name.** Its daily feature
+  counts and its stored name, icon and member count are deleted straight away, together with
+  its settings and forwarding rules.
 
 ### Fixed
+- **The Privacy & Data page now shows the choices you made for one server.** Anything you set
+  for a single server with `/privacy` is listed under that server, where you can turn it off or
+  on again, and it is included in your data download. Saving the page no longer undoes a
+  `/privacy` change you made while the page was open.
 - **Switching servers on the dashboard now loads the new server's page fresh.** A page could
   keep showing the previous server's settings while the new one loaded, or after it failed to
   load, and saving could copy those old values onto the server you had just picked.
+- **The dashboard now asks before a server switch throws away unsaved changes.** If you have
+  edits you have not saved yet and pick another server from the server menu, it asks first:
+  Discard and switch, or Stay to keep working on them.
 - **Flipping one privacy switch no longer undoes another.** If you changed a privacy setting
   on the dashboard while `/privacy` was open, flipping a different switch in `/privacy` could
   quietly put the dashboard change back. Each switch now saves on its own.

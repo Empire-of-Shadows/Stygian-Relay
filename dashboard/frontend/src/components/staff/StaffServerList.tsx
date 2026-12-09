@@ -180,7 +180,7 @@ export default function StaffServerList({
                     <th scope="col">Server</th>
                     <th scope="col">Features, 30 days</th>
                     <th scope="col" className="num">Members</th>
-                    <th scope="col" className="num">Uses, 30 days</th>
+                    <th scope="col" className="num">Interactions and events, 30 days</th>
                   </tr>
                 </thead>
                 <tbody>
@@ -232,7 +232,7 @@ export default function StaffServerList({
                         <td className="num" data-label="Members">
                           <Figure value={server.member_count} />
                         </td>
-                        <td className="num" data-label="Uses, 30 days">
+                        <td className="num" data-label="Interactions and events, 30 days">
                           <Figure value={server.usage_30d} />
                         </td>
                       </tr>

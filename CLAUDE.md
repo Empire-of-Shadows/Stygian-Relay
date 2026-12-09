@@ -152,6 +152,10 @@ the fleet is vendored; relay matches it.
   engine's dangerous-permission refusal (`admin/permission_checks.py`) has no relay node to apply
   to; a future role the bot hands out must set `requires_role_manage=True` and check again at
   the moment of giving.
+- **Leaving a server deletes its data at once, no grace window.** `startup/bot.py::on_guild_remove`
+  runs `guild_manager.remove_guild_data` and then (since 2026-12-08) `remove_usage_records`, which
+  drops the server's unwritten usage counts (`UsageCounter.forget`) and deletes its `usage_daily` rows (otherwise kept 400 days
+  by their TTL) and its `guild_directory` record, both STRING-keyed.
 
 ## Forwarding switch, audit categories, migrations (2026-09-13)
 

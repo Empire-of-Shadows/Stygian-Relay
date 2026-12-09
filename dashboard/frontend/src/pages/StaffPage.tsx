@@ -190,7 +190,7 @@ export function StaffPage() {
     ),
   ];
   if (holdsStats) {
-    signals.push(figure("uses", "Uses in the last 30 days", usage30.data?.total, usage30.failed));
+    signals.push(figure("uses", "Interactions and events in the last 30 days", usage30.data?.total, usage30.failed));
   }
 
   // Only sections this person holds ever load: an unheld section keeps its

@@ -218,7 +218,7 @@ class UsageTracking(commands.Cog):
             recorded = self.counter.record(guild_id, KIND_COMMAND, name)
             mapped = command_feature_usage(name)
             if mapped is not None:
-                self.counter.record_feature(guild_id, mapped[0], mapped[1])
+                self.counter.record_feature(guild_id, mapped[0], mapped[1], event=False)
             return recorded
         except Exception:
             return False
@@ -231,7 +231,7 @@ class UsageTracking(commands.Cog):
             recorded = self.counter.record(*usage)
             mapped = component_feature_usage(usage[2])
             if mapped is not None:
-                self.counter.record_feature(usage[0], mapped[0], mapped[1])
+                self.counter.record_feature(usage[0], mapped[0], mapped[1], event=False)
             return recorded
         except Exception:
             return False

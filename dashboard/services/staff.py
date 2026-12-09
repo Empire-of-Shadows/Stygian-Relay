@@ -15,7 +15,8 @@ never to a made-up zero:
 
 - ``usage_daily`` (``discord_forwarding_bot.UsageDaily``): one document per server per UTC
   day, ``guild_id`` STRING, ``date`` "YYYY-MM-DD", ``total``, ``commands`` {name: count},
-  ``components`` {name: count}.
+  ``components`` {name: count}, ``features`` {name: count}, ``event_total``. The headline
+  is ``total + event_total`` (interactions and events, each counted once).
 - ``guild_directory`` (``discord_forwarding_bot.GuildDirectory``): one document per server
   the bot is or was in, ``guild_id`` STRING, ``name``, ``icon`` (hash), ``member_count``,
   ``present``, ``first_seen_at``.
@@ -62,7 +63,7 @@ _CACHE_MAX_ENTRIES = 256
 
 _USAGE_PROJECTION = {
     "_id": 0, "guild_id": 1, "date": 1,
-    "total": 1, "feature_total": 1,
+    "total": 1, "event_total": 1,
     "commands": 1, "components": 1, "features": 1,
 }
 _DIRECTORY_PROJECTION = {"_id": 0, "guild_id": 1, "name": 1, "icon": 1, "member_count": 1,
@@ -385,14 +386,14 @@ async def _load_usage(
         if feature is not None:
             day_total = doc_feature_sums.get(feature, 0)
         else:
-            f_total = _count(doc.get("feature_total"))
-            if raw_features:
-                day_total = f_total if f_total is not None else sum(raw_features.values())
-            else:
-                legacy_total = _count(doc.get("total"))
-                day_total = legacy_total if legacy_total is not None else (
-                    sum(commands.values()) + sum(components.values())
-                )
+            # One unit: every command and component use (``total``) plus every event a
+            # domain hook recorded (``event_total``). ``feature_total`` is never added: a
+            # mapped feature mirrors a click already in ``total``. A document written before
+            # ``event_total`` existed has none, so that day counts its interactions only.
+            interactions = _count(doc.get("total"))
+            if interactions is None:
+                interactions = sum(commands.values()) + sum(components.values())
+            day_total = interactions + (_count(doc.get("event_total")) or 0)
 
         daily[day] += day_total
         if day_total > 0 or feature is None:

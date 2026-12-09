@@ -4,7 +4,7 @@ import { api } from "../api/client";
 import type { Channel, ConfigPatch, GuildConfig, GuildOverview, Role } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
 import { DashHero } from "../_engine/components/DashHero";
-import { useGuilds } from "../_engine/components/overview/GuildContext";
+import { useGuilds, useUnsavedGuard } from "../_engine/components/overview/GuildContext";
 import {
   ChannelField,
   Fieldset,
@@ -273,6 +273,15 @@ export function ConfigPage() {
       (id) => ({ id, name: `Role ${id}`, color: 0, position: -1 }),
     ),
     [roles, saved],
+  );
+
+  // Any rail entry with unsaved edits, by the same field check as isDirty below
+  // (here because a hook cannot follow the early returns). A server switch from
+  // the picker drops the draft, so it asks first.
+  useUnsavedGuard(
+    draft !== null &&
+      saved !== null &&
+      RAIL_ITEMS.some((item) => item.fields.some((field) => fieldDirty(field, draft, saved))),
   );
 
   if (!guildId) return null;

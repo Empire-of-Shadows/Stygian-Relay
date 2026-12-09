@@ -11,14 +11,28 @@ default) and once more on ``close()``, so a click is never a database round trip
 is one ``update_one(..., upsert=True)`` per (guild, UTC day) that has new counts, on this
 document:
 
-    guild_id    str            the server's id (the ecosystem convention: ids as strings)
-    date        "YYYY-MM-DD"   the UTC day
-    total       int            every counted use that day
-    commands    {name: int}    per command, keyed by ``safe_key(qualified_name)``
-    components  {name: int}    per component, keyed by ``safe_key(stable usage name)``
-    expires_at  datetime       the day + ``RETENTION_DAYS``, for a TTL index (expireAfterSeconds=0)
+    guild_id       str            the server's id (the ecosystem convention: ids as strings)
+    date           "YYYY-MM-DD"   the UTC day
+    total          int            every counted command and component use that day
+    commands       {name: int}    per command, keyed by ``safe_key(qualified_name)``
+    components     {name: int}    per component, keyed by ``safe_key(stable usage name)``
+    features       {name: int}    per feature metric, keyed by ``feature_usage_name``
+    feature_total  int            every feature count that day, however it was recorded
+    event_total    int            the feature counts recorded as events (see below)
+    expires_at     datetime       the day + ``RETENTION_DAYS``, for a TTL index (expireAfterSeconds=0)
 
 The engine ``CollectionManager.update_one`` also stamps ``updated_at`` on every write.
+
+Interactions and events. A bot may map a command or component to a feature as well, so one
+click lands in ``total`` AND in ``features``; ``total + feature_total`` therefore counts that
+click twice. Such a mapped feature is recorded with ``record_feature(..., event=False)``. A
+feature recorded by a domain hook (a scheduled post, a forwarded copy, a quote saved, a
+prestige applied) is an event with no click of its own in ``total``; ``record_feature``
+counts it in ``event_total`` too (``event=True``, the default). ``total + event_total`` is one
+unit: every interaction and every event, each once. A hook that fires because of a click
+already in ``total`` (the add-quote form's submit click, then ``quotes:added`` once the quote
+is saved) is intended: the click and the outcome are two different things, each counted once.
+A document written before ``event_total`` existed simply has none (read it as 0).
 
 Nothing about a person is recorded: not who used a feature, not in which channel, not the
 message. ``record`` takes a guild id, a kind and a name and nothing else.
@@ -66,6 +80,9 @@ KIND_FIELDS: Dict[str, str] = {
     KIND_FEATURE: "features",
 }
 _INTERACTION_FIELDS = ("commands", "components")
+#: Pending-count field mirroring the feature counts that are events: summed into
+#: ``event_total`` at flush, never written per name (the names are already in ``features``).
+EVENTS_FIELD = "events"
 
 DEFAULT_FLUSH_INTERVAL = 30.0
 #: Distinct names accepted per kind per process. A bot has a few dozen; a runaway naming rule
@@ -80,7 +97,7 @@ RETENTION_DAYS = 400
 DEFAULT_CLOSE_TIMEOUT = 15.0
 
 _Bucket = Tuple[str, str]                  # (guild_id, "YYYY-MM-DD")
-_Counts = Dict[str, Dict[str, int]]        # {"commands": {key: n}, "components": {key: n}}
+_Counts = Dict[str, Dict[str, int]]        # {"commands": {key: n}, "components": {key: n}, ...}
 
 
 def _utc_now() -> datetime:
@@ -104,10 +121,11 @@ def usage_update(day: str, counts: _Counts) -> Optional[Dict[str, Any]]:
     """The update document for one (guild, day) flush, or None when there is nothing to add.
 
     ``$inc`` of ``commands.<key>``, ``components.<key>``, and ``features.<key>`` plus
-    ``total`` (sum of commands + components) and ``feature_total`` (sum of features, kept
-    separate so a command that also fires a domain feature event is never double-counted).
-    ``$setOnInsert`` stamps ``expires_at``. ``guild_id`` and ``date`` come from the upsert
-    filter.
+    ``total`` (sum of commands + components), ``feature_total`` (sum of features, kept
+    separate so a command that also fires a domain feature event is never double-counted)
+    and ``event_total`` (sum of the feature counts recorded as events, see the module
+    docstring). ``$setOnInsert`` stamps ``expires_at``. ``guild_id`` and ``date`` come from
+    the upsert filter.
     """
     inc: Dict[str, int] = {}
     interaction_total = 0
@@ -126,6 +144,9 @@ def usage_update(day: str, counts: _Counts) -> Optional[Dict[str, Any]]:
         inc["total"] = interaction_total
     if feature_total:
         inc["feature_total"] = feature_total
+    event_total = sum(amount for amount in (counts.get(EVENTS_FIELD) or {}).values() if amount)
+    if event_total:
+        inc["event_total"] = event_total
     return {"$inc": inc, "$setOnInsert": {"expires_at": expires_at_for(day)}}
 
 
@@ -183,15 +204,10 @@ class UsageCounter:
 
         Returns True when the use was counted. Not counted (False): no guild (a DM), an
         unknown ``kind``, a non-positive ``count``, a name ``safe_key`` rejects, a new name
-        past the per-kind cap, or a new (guild, day) past the pending-bucket cap.
+        past the per-kind cap, or a new (guild, day) past the pending-bucket cap. A feature
+        counted here is not an event (use ``record_feature`` for one).
         """
-        try:
-            return self._record(guild_id, kind, name, count=count)
-        except Exception as exc:  # pragma: no cover - defensive: record must never raise
-            if not self._record_error_warned:
-                self._record_error_warned = True
-                logger.warning(f"Usage record failed ({type(exc).__name__}); use not counted")
-            return False
+        return self._guarded_record(guild_id, kind, name, count=count, event=False)
 
     def record_feature(
         self,
@@ -200,18 +216,32 @@ class UsageCounter:
         metric: Any = "use",
         *,
         count: int = 1,
+        event: bool = True,
     ) -> bool:
         """Count one (or ``count``) use(s) of a named feature and sub-metric.
 
-        Shorthand for ``record(guild_id, KIND_FEATURE, feature_usage_name(feature, metric))``.
-        Synchronous, cheap, and never raises.
+        Like ``record(guild_id, KIND_FEATURE, feature_usage_name(feature, metric))``, and with
+        ``event`` True (the default, a domain hook) also counted in ``event_total``. Pass
+        ``event=False`` for a feature a command or component map records for a click that
+        ``record`` already counted in ``total``. Synchronous, cheap, and never raises.
         """
         key = feature_usage_name(feature, metric)
         if key is None:
             return False
-        return self.record(guild_id, KIND_FEATURE, key, count=count)
+        return self._guarded_record(guild_id, KIND_FEATURE, key, count=count, event=bool(event))
 
-    def _record(self, guild_id: Any, kind: str, name: Any, *, count: int = 1) -> bool:
+    def _guarded_record(self, guild_id: Any, kind: str, name: Any, *, count: int,
+                        event: bool) -> bool:
+        try:
+            return self._record(guild_id, kind, name, count=count, event=event)
+        except Exception as exc:  # pragma: no cover - defensive: record must never raise
+            if not self._record_error_warned:
+                self._record_error_warned = True
+                logger.warning(f"Usage record failed ({type(exc).__name__}); use not counted")
+            return False
+
+    def _record(self, guild_id: Any, kind: str, name: Any, *, count: int = 1,
+                event: bool = False) -> bool:
         if guild_id is None or kind not in KIND_FIELDS:
             return False
         if isinstance(count, bool) or not isinstance(count, int) or count <= 0:
@@ -253,6 +283,9 @@ class UsageCounter:
             counts = self._pending[bucket] = {field: {} for field in KIND_FIELDS.values()}
         field_counts = counts[KIND_FIELDS[kind]]
         field_counts[key] = field_counts.get(key, 0) + count
+        if event and kind == KIND_FEATURE:
+            event_counts = counts.setdefault(EVENTS_FIELD, {})
+            event_counts[key] = event_counts.get(key, 0) + count
         self.stats["recorded"] += count
         return True
 
@@ -316,6 +349,28 @@ class UsageCounter:
             if len(self._pending) < self.max_pending_buckets:
                 self._buckets_full_warned = False
             return written
+
+    async def forget(self, guild_id: Any) -> int:
+        """Drop every unwritten count of one server, all its days, and return how many
+        server-days were dropped.
+
+        For a caller about to delete the server's ``usage_daily`` rows: call this first, so
+        no later flush can upsert a row back after the delete. It waits on the flush lock, so
+        a flush in flight finishes before anything is dropped: a write it already made lands
+        before the caller's delete, and counts a failed write put back (``_keep``) are dropped
+        here instead of being sent again. Counts recorded for the server after this returns
+        are kept as usual. Never raises (a cancellation is re-raised).
+        """
+        if guild_id is None:
+            return 0
+        gid = str(guild_id).strip()
+        async with self._flush_lock:
+            dropped = [bucket for bucket in self._pending if bucket[0] == gid]
+            for bucket in dropped:
+                del self._pending[bucket]
+            if len(self._pending) < self.max_pending_buckets:
+                self._buckets_full_warned = False
+        return len(dropped)
 
     # -- lifecycle --------------------------------------------------------------
 

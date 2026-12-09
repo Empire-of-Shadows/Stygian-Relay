@@ -16,7 +16,7 @@ import type {
 import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
 import { DashHero } from "../_engine/components/DashHero";
-import { useGuilds } from "../_engine/components/overview/GuildContext";
+import { useGuilds, useUnsavedGuard } from "../_engine/components/overview/GuildContext";
 import {
   ChannelField,
   Fieldset,
@@ -233,29 +233,43 @@ export function RuleEditorPage() {
     !lengthInvalid &&
     !noTypes;
 
+  // What a save sends. Built here rather than inside handleSubmit so the
+  // unsaved-changes check below compares exactly what would be saved.
+  const body: RuleWriteBody = {
+    rule_name: ruleName.trim(),
+    source_channel_id: sourceChannelId ?? undefined,
+    destination_channel_id: destChannelId ?? undefined,
+    destination_guild_id: crossServer ? destGuildId.trim() : undefined,
+    is_active: isActive,
+    author_filters: filters,
+    message_types: messageTypes,
+    filters: contentFilters,
+    formatting,
+    advanced_options: advanced,
+  };
+  const bodyJson = JSON.stringify(body);
+
+  // The body as loaded (or the empty new rule), taken once the load settles and
+  // again after a successful save. A server switch from the picker drops edits,
+  // so it asks while the body differs from it.
+  const [loadedJson, setLoadedJson] = useState<string | null>(null);
+  useEffect(() => {
+    if (!loading && loadedJson === null) setLoadedJson(bodyJson);
+  }, [loading, loadedJson, bodyJson]);
+  useUnsavedGuard(loadedJson !== null && bodyJson !== loadedJson);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!guildId || !canSave) return;
     setSaving(true);
     setError(null);
     try {
-      const body: RuleWriteBody = {
-        rule_name: ruleName.trim(),
-        source_channel_id: sourceChannelId ?? undefined,
-        destination_channel_id: destChannelId ?? undefined,
-        destination_guild_id: crossServer ? destGuildId.trim() : undefined,
-        is_active: isActive,
-        author_filters: filters,
-        message_types: messageTypes,
-        filters: contentFilters,
-        formatting,
-        advanced_options: advanced,
-      };
       if (isNew) {
         await api.createRule(guildId, body);
       } else {
         await api.updateRule(guildId, ruleId!, body);
       }
+      setLoadedJson(bodyJson);
       navigate(adminHref(`/settings/guilds/${guildId}/rules`));
     } catch (e) {
       setError(formatError(e));

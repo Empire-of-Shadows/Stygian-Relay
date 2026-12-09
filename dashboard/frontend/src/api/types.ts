@@ -387,6 +387,26 @@ export interface PrivacyFeatures {
   show_name: boolean;
 }
 
+/** A server the member made its own choices for with /privacy in Discord.
+ *  `name` is null when the session does not list the server (left it). */
+export interface PrivacyServer {
+  id: string;
+  name: string | null;
+  features: PrivacyFeatures;
+}
+
+/** GET /api/user/privacy, and what a save answers with. */
+export interface PrivacyChoices {
+  features: PrivacyFeatures;
+  servers: PrivacyServer[];
+}
+
+/** A save: only the choices that changed, account-wide and per server id. */
+export interface PrivacyChanges {
+  features?: Partial<PrivacyFeatures>;
+  servers?: Record<string, Partial<PrivacyFeatures>>;
+}
+
 /** A server the member can scope an export or an erasure to. */
 export interface ScopeGuild {
   id: string;

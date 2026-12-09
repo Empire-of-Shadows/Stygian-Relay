@@ -9,7 +9,8 @@ import type {
   Me,
   PlanLimits,
   PremiumStatus,
-  PrivacyFeatures,
+  PrivacyChanges,
+  PrivacyChoices,
   RelayViewResponse,
   Role,
   Rule,
@@ -101,11 +102,12 @@ export const api = {
 
   // ── The member's own data. Signed-in only; no panel access needed. ──────
 
-  getUserPrivacy: () => apiFetch<{ features: PrivacyFeatures }>("/api/user/privacy"),
-  saveUserPrivacy: (features: PrivacyFeatures) =>
-    apiFetch<{ features: PrivacyFeatures }>("/api/user/privacy", {
+  getUserPrivacy: () => apiFetch<PrivacyChoices>("/api/user/privacy"),
+  // Sends only the choices that changed; answers with everything as stored after.
+  saveUserPrivacy: (changes: PrivacyChanges) =>
+    apiFetch<PrivacyChoices>("/api/user/privacy", {
       method: "PUT",
-      body: JSON.stringify({ features }),
+      body: JSON.stringify(changes),
     }),
 
   userDataGuilds: () => apiFetch<ScopeGuild[]>("/api/user/data/guilds"),

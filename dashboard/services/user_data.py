@@ -5,7 +5,9 @@ of this whole module. It is a message forwarder: it reads a message, reposts it,
 writes a delivery record that names the rule and the channels but NOT the author. So the
 three places a member's own id can appear are:
 
-  ``user_preferences``  their two privacy choices - written only here.
+  ``user_preferences``  their privacy choices, account-wide (``features``) and per
+                        server (``guilds.<guild id>``) - written here and by
+                        ``/privacy`` in Discord.
   ``audit_logs``        ``actor_id`` on an admin action they took, if they are an admin.
   ``guild_settings``    their id inside a rule's ``settings.author_filters`` lists, where
                         a server admin has singled them out to be always- or never-
@@ -89,27 +91,87 @@ async def get_privacy(user_id: str) -> dict[str, bool]:
     return _normalize_features(doc.get("features"))
 
 
-async def set_privacy(user_id: str, features: dict[str, bool]) -> dict[str, bool]:
-    """Upsert the member's choices and return what was saved.
+def _server_features(doc: dict | None) -> dict[str, dict[str, bool]]:
+    """The member's per-server choices (``guilds.<guild id>``, set with ``/privacy``).
+
+    A server is listed when its stored map holds at least one known toggle, on or off
+    (``/privacy`` stores a switch turned back off as false). Each map is coerced like
+    the account-wide one, so a toggle never saved for that server reads as off.
+    """
+    raw = (doc or {}).get("guilds")
+    if not isinstance(raw, dict):
+        return {}
+    return {
+        str(gid): _normalize_features(stored)
+        for gid, stored in raw.items()
+        if isinstance(stored, dict) and any(name in stored for name in PRIVACY_FEATURES)
+    }
+
+
+async def get_privacy_choices(user_id: str) -> dict:
+    """Both kinds of choice: ``{"features": {...}, "guilds": {guild id: {...}}}``."""
+    doc = await db.user_preferences().find_one({"user_id": str(user_id)})
+    return {
+        "features": _normalize_features((doc or {}).get("features")),
+        "guilds": _server_features(doc),
+    }
+
+
+def _changes_update(user_id: str, features: dict, guilds: dict, now: int) -> dict:
+    """The update for a save: one dotted ``$set`` per toggle that changed, nothing else.
+
+    A brand-new document still gets every toggle of each map it touches, the others
+    off, exactly as ``/privacy`` in Discord inserts one.
+    """
+    targets = [("features", features)] if features else []
+    targets += [(f"guilds.{gid}", changes) for gid, changes in guilds.items()]
+    to_set: dict = {}
+    on_insert: dict = {"user_id": str(user_id), "created_at": now}
+    for field, changes in targets:
+        for name in PRIVACY_FEATURES:
+            if name in changes:
+                to_set[f"{field}.{name}"] = changes[name]
+            else:
+                on_insert[f"{field}.{name}"] = False
+    to_set["updated_at"] = now
+    return {"$set": to_set, "$setOnInsert": on_insert}
+
+
+async def set_privacy(
+    user_id: str,
+    features: dict[str, bool],
+    guilds: dict[str, dict[str, bool]] | None = None,
+) -> dict:
+    """Save only the choices given and return both kinds as stored afterwards.
+
+    ``features`` holds account-wide toggles, ``guilds`` per-server ones keyed by guild
+    id. Each toggle is written as its own dotted key, so a ``/privacy`` change to any
+    other toggle that landed after the page was loaded is kept. The router validates;
+    a toggle outside ``PRIVACY_FEATURES`` or a value that is not a bool raises
+    ``ValueError`` here as a last guard.
 
     ``created_at`` is stamped on insert only, ``updated_at`` on every write, both as
     integer Unix seconds (the ecosystem convention). Forward-only: this never touches
     anything already stored, and never reaches into Discord.
 
-    The bot serves these from a 60-second cache, which is why the page promises the
-    change takes effect "within about a minute" rather than instantly.
+    The bot empties its 60-second cache when its change stream delivers this write,
+    and otherwise waits out the TTL, which is why the page promises the change takes
+    effect "within about a minute" rather than instantly.
     """
-    clean = _normalize_features(features)
+    guilds = guilds or {}
+    for changes in (features, *guilds.values()):
+        for name, value in changes.items():
+            if name not in PRIVACY_FEATURES or not isinstance(value, bool):
+                raise ValueError(f"Unknown toggle or non-boolean value: {name!r}")
+    if not features and not any(guilds.values()):
+        raise ValueError("Nothing to save")
     now = int(time.time())
     await db.user_preferences().update_one(
         {"user_id": str(user_id)},
-        {
-            "$set": {"features": clean, "updated_at": now},
-            "$setOnInsert": {"user_id": str(user_id), "created_at": now},
-        },
+        _changes_update(user_id, features, guilds, now),
         upsert=True,
     )
-    return clean
+    return await get_privacy_choices(user_id)
 
 
 # ── Scope ────────────────────────────────────────────────────────────────────
@@ -190,8 +252,14 @@ async def export_all(user_id: str, guild_id: str | None = None) -> dict:
     entitlements = [_strip(doc) async for doc in db.entitlements().find({"user_id": uid})]
 
     privacy_doc = await db.user_preferences().find_one({"user_id": uid})
+    # Per-server choices set with /privacy: every server's on a full export, only the
+    # requested server's on a scoped one (another server's choice is that server's).
+    server_features = _server_features(privacy_doc)
+    if gid is not None:
+        server_features = {k: v for k, v in server_features.items() if k == gid}
     privacy_preferences = {
         "features": _normalize_features((privacy_doc or {}).get("features")),
+        "guilds": server_features,
         "created_at": (privacy_doc or {}).get("created_at"),
         "updated_at": (privacy_doc or {}).get("updated_at"),
         "stored": privacy_doc is not None,

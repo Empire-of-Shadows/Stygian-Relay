@@ -52,12 +52,19 @@ class PrivacyToggleDef:
 
 @dataclass(slots=True)
 class PrivacyDeleteResult:
-    """Structured outcome returned by a bot's delete_data callback."""
+    """Structured outcome returned by a bot's delete_data callback, which may
+    instead raise PrivacyDeleteRefused (deleted nothing, the member reads why)
+    or any other exception (the panel shows "Deletion Failed ... try again")."""
 
     total: int
     summary: str = ""
     empty_message: str = "No data was found for your account. You are already clean."
     footer: str = ""
+
+
+class PrivacyDeleteRefused(Exception):
+    """Raised by a bot's delete_data to refuse the deletion with a reason the
+    member reads (``str(exc)``). The bot must not have deleted anything."""
 
 
 @dataclass
@@ -374,6 +381,21 @@ class PrivacySession:
                 self._active_view.stop()
             result_view = self._build_result_view(result, scope_label)
             await interaction.edit_original_response(view=result_view)
+        except PrivacyDeleteRefused as refused:
+            # Not an error: the bot deleted nothing and says why. The panel
+            # closes on the reason; /privacy can be opened again at any time.
+            logger.info(
+                "privacy delete refused for user %s (guild=%s)", self.user_id, scope_guild_id
+            )
+            self._closed = True
+            if self._active_view is not None:
+                self._active_view.stop()
+            try:
+                await interaction.edit_original_response(
+                    view=build_notice_layout("Data Not Deleted", str(refused))
+                )
+            except discord.HTTPException as exc:
+                logger.warning("could not show the privacy delete refusal: %s", exc)
         except Exception:
             logger.exception(
                 "failed to delete user data for user %s (guild=%s)",

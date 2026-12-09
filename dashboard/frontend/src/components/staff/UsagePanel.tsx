@@ -155,7 +155,7 @@ const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
   ref,
 ) {
   const where = server ? `in ${server.name}` : "across every server";
-  const what = feature ? `${featureGroupLabel(feature)} uses` : "Uses";
+  const what = feature ? `${featureGroupLabel(feature)} uses` : "Interactions and events";
 
   let body;
   if (failed && !data) {
@@ -179,6 +179,12 @@ const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
     body = (
       <>
         <Stat value={formatCount(data.total)} label={`${what} in the last ${data.days} days`} />
+        {!feature && (
+          <p className="ov-muted">
+            Figures before 9 December 2026 count interactions only, so the chart steps up from
+            that date.
+          </p>
+        )}
         {data.total === 0 ? (
           <p className="ov-muted">
             No {feature ? `${featureGroupLabel(feature)} ` : ""}activity was recorded {where} in
@@ -188,7 +194,7 @@ const UsagePanel = forwardRef<HTMLElement, UsagePanelProps>(function UsagePanel(
           <AreaChart
             points={points}
             ariaLabel={`${what} per day ${where}, over the last ${data.days} days`}
-            unit="uses"
+            unit={feature ? "uses" : "interactions and events"}
           />
         )}
         <Rule />

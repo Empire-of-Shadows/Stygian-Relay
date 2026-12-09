@@ -63,6 +63,7 @@ from .panel_engine import (
 from .panel_views import PanelSession as PanelSession
 
 from .privacy_panel import (
+    PrivacyDeleteRefused as PrivacyDeleteRefused,
     PrivacyDeleteResult as PrivacyDeleteResult,
     PrivacyPanelConfig as PrivacyPanelConfig,
     PrivacySession as PrivacySession,

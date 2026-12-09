@@ -172,6 +172,29 @@ async def on_guild_remove(guild):
     except Exception as e:
         logger.error(f"❌ Error removing guild data for {guild.name}: {e}")
 
+    await remove_usage_records(str(guild.id))
+
+
+async def remove_usage_records(guild_id: str) -> None:
+    """Delete a departed server's daily usage counts and its server-list record.
+
+    Relay deletes a server's data the moment the bot is removed, so these go with it
+    (both are written by commands/common/usage_tracking.py, keyed by the string id).
+    The server's unwritten counts are dropped first (``forget`` also waits out a flush
+    in flight), so no later flush can bring a day back, even after a failed one.
+    """
+    counter = getattr(bot, "usage_counter", None)
+    if counter is not None:
+        try:
+            await counter.forget(guild_id)
+        except Exception as e:
+            logger.error(f"❌ Dropping unwritten usage counts for guild {guild_id} failed: {type(e).__name__}")
+    for key in ("usage_daily", "guild_directory"):
+        try:
+            await db_manager.get_collection_manager(key).delete_many({"guild_id": guild_id})
+        except Exception as e:
+            logger.error(f"❌ Error removing {key} for guild {guild_id}: {e}")
+
 
 async def send_welcome_message(guild, settings):
     """Sends a welcome message to a new guild if enabled."""

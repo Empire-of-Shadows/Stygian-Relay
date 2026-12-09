@@ -1,7 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Link } from "react-router-dom";
 import { api } from "../api/client";
-import type { Guild, PrivacyFeatures, ScopeGuild } from "../api/types";
+import type {
+  Guild,
+  PrivacyChanges,
+  PrivacyChoices,
+  PrivacyFeatures,
+  PrivacyServer,
+  ScopeGuild,
+} from "../api/types";
+import ServerPrivacyChoices, { changedSwitches } from "../components/ServerPrivacyChoices";
 import { formatError } from "../_engine/api/formatError";
 import { DashHero } from "../_engine/components/DashHero";
 import ServerPicker from "../_engine/components/overview/ServerPicker";
@@ -21,6 +29,10 @@ import { ToggleField } from "../_engine/components/settings/fields";
  *
  *   - The two switches are ACCOUNT-WIDE and FORWARD-ONLY. They apply in every server
  *     relay runs in and never remove anything already stored or already posted.
+ *   - Per-server choices are the same switches set for ONE server with /privacy in
+ *     Discord. They are listed under their server and can be turned off or on here.
+ *     A save sends only the switches that changed, so a /privacy change made while
+ *     this page is open is kept.
  *   - Export and delete are scoped by the picker: one server or all of them.
  *   - Copies already posted into a Discord channel are outside all of it. Relay does not
  *     own those messages and cannot delete them. That is said on the page, not buried.
@@ -52,6 +64,9 @@ export function PrivacyPage() {
   // `saved` is the server's copy, `draft` the edits in front of you.
   const [saved, setSaved] = useState<PrivacyFeatures | null>(null);
   const [draft, setDraft] = useState<PrivacyFeatures | null>(null);
+  // The same, per server (servers the member made choices for with /privacy).
+  const [savedServers, setSavedServers] = useState<PrivacyServer[]>([]);
+  const [draftServers, setDraftServers] = useState<PrivacyServer[]>([]);
   const [loadingPrivacy, setLoadingPrivacy] = useState(true);
   const [privacyLoadError, setPrivacyLoadError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -78,10 +93,7 @@ export function PrivacyPage() {
 
     api
       .getUserPrivacy()
-      .then((r) => {
-        setSaved(r.features);
-        setDraft(r.features);
-      })
+      .then(applyChoices)
       .catch((e) => {
         setPrivacyLoadError(
           formatError(e, "Your privacy choices could not be loaded."),
@@ -123,24 +135,50 @@ export function PrivacyPage() {
         : `Export and delete cover all ${guilds.length} of your servers`;
 
   const dirty =
-    saved !== null && draft !== null && JSON.stringify(saved) !== JSON.stringify(draft);
+    (saved !== null && draft !== null && JSON.stringify(saved) !== JSON.stringify(draft)) ||
+    JSON.stringify(savedServers) !== JSON.stringify(draftServers);
+
+  function applyChoices(r: PrivacyChoices) {
+    setSaved(r.features);
+    setDraft(r.features);
+    const servers = r.servers ?? [];
+    setSavedServers(servers);
+    setDraftServers(servers);
+  }
 
   const setFeature = (key: Feature | "all", value: boolean) => {
     setSaveMessage(null);
     setDraft((prev) => (prev ? { ...prev, [key]: value } : prev));
   };
 
+  const setServerFeature = (serverId: string, key: Feature | "all", value: boolean) => {
+    setSaveMessage(null);
+    setDraftServers((prev) =>
+      prev.map((s) => (s.id === serverId ? { ...s, features: { ...s.features, [key]: value } } : s)),
+    );
+  };
+
   async function savePrivacy() {
     if (!draft) return;
+    // Only what changed goes up, so a /privacy change made meanwhile is not undone.
+    const changes: PrivacyChanges = {};
+    const featureChanges = changedSwitches(saved ?? undefined, draft);
+    if (Object.keys(featureChanges).length > 0) changes.features = featureChanges;
+    const serverChanges: Record<string, Partial<PrivacyFeatures>> = {};
+    for (const server of draftServers) {
+      const before = savedServers.find((s) => s.id === server.id)?.features;
+      const diff = changedSwitches(before, server.features);
+      if (Object.keys(diff).length > 0) serverChanges[server.id] = diff;
+    }
+    if (Object.keys(serverChanges).length > 0) changes.servers = serverChanges;
     setSaving(true);
     setSaveMessage(null);
     try {
-      const r = await api.saveUserPrivacy(draft);
-      setSaved(r.features);
-      setDraft(r.features);
+      const r = await api.saveUserPrivacy(changes);
+      applyChoices(r);
       setSaveMessage({
         kind: "success",
-        text: "Saved. Your choices apply everywhere within about a minute.",
+        text: "Saved. Your choices take effect within about a minute.",
       });
     } catch (e) {
       setSaveMessage({ kind: "danger", text: formatError(e, "Your choices were not saved.") });
@@ -235,6 +273,26 @@ export function PrivacyPage() {
                 />
               ))}
 
+              <Rule />
+
+              <h3 className="ov-card__title" style={{ margin: 0 }}>
+                Per-server choices
+              </h3>
+              {draftServers.length > 0 && (
+                <p className="ov-muted">
+                  The same switches, set for one server only with /privacy in Discord. Each
+                  applies to what you post in its own server, on top of the switches above.
+                </p>
+              )}
+              <ServerPrivacyChoices
+                servers={draftServers.map((s) => ({ id: s.id, name: s.name, flags: s.features }))}
+                switches={FEATURES}
+                master={{ key: "all", label: "Leave me out of relaying entirely" }}
+                masterNote="Both switches below are covered in this server by the one above."
+                disabled={saving}
+                onChange={setServerFeature}
+              />
+
               <p className="ov-muted">
                 A server admin can still stop relaying your messages from their side with a
                 rule filter. They are never shown who has opted out, and are not shown a
@@ -284,8 +342,8 @@ export function PrivacyPage() {
           meta={scopeMeta}
         />
         <span className="ov-muted">
-          One choice for both sections below. It does not affect the switches above, which
-          always apply to every server.
+          One choice for both sections below. It does not change any of the switches
+          above.
         </span>
       </div>
 

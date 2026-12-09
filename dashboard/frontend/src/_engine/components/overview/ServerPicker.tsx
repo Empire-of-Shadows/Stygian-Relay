@@ -3,7 +3,7 @@
      python EmpireSystems/tools/sync_dashboard_engine.py
    Drift is enforced by:
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, type RefObject } from "react";
 import type { Guild } from "../../api/types";
 import GuildIcon from "./GuildIcon";
 
@@ -13,6 +13,9 @@ interface ServerPickerProps {
   onSelect: (guildId: string | null) => void;
   /** Second line under the server name. */
   meta: string;
+  /** Optional ref to the picker button, for a caller that has to put focus
+   *  back on it (PersistentServerPicker's unsaved-changes dialog does). */
+  buttonRef?: RefObject<HTMLButtonElement | null>;
 }
 
 const ALL_SERVERS_LABEL = "All servers";
@@ -32,10 +35,12 @@ export default function ServerPicker({
   selectedGuildId,
   onSelect,
   meta,
+  buttonRef: externalButtonRef,
 }: ServerPickerProps) {
   const [open, setOpen] = useState(false);
   const wrapRef = useRef<HTMLDivElement>(null);
-  const buttonRef = useRef<HTMLButtonElement>(null);
+  const ownButtonRef = useRef<HTMLButtonElement>(null);
+  const buttonRef = externalButtonRef ?? ownButtonRef;
 
   useEffect(() => {
     if (!open) return;
