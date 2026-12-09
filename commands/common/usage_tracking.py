@@ -60,23 +60,75 @@ from storage.usage import (
 logger = get_logger("UsageTracking")
 
 
-def record_feature(bot: Any, guild_id: Any, feature: str, metric: str = "use", *, count: int = 1) -> bool:
-    """Record a per-feature, per-server domain event without raising."""
+def record_feature(bot: Any, guild_id: Any, feature: str, metric: str = "use", *, count: int = 1,
+                   event: bool = True) -> bool:
+    """Record a per-feature, per-server domain event without raising.
+
+    ``event`` is passed to ``UsageCounter.record_feature``: leave it True for a feature with
+    no counted interaction of its own; ``record_success`` decides it for an action."""
     counter = getattr(bot, "usage_counter", None)
     if counter is None:
         return False
     try:
-        return bool(counter.record_feature(guild_id, feature, metric, count=count))
+        return bool(counter.record_feature(guild_id, feature, metric, count=count, event=event))
     except Exception:
         return False
 
 
+def counts_as_interaction(interaction: Any) -> bool:
+    """Whether this cog counts the interaction itself in ``total``: a slash command or
+    context menu (counted when it completes), or a component or form submit whose id
+    ``USAGE_RULES`` names. Never raises."""
+    try:
+        if getattr(interaction, "type", None) == discord.InteractionType.application_command:
+            return True
+        return interaction_usage(interaction) is not None
+    except Exception:
+        return False
+
+
+def record_success(interaction: Any, feature: str, metric: str) -> bool:
+    """Count a direct action where it succeeded (owner rulings 2026-12-09): never for a
+    refusal, never for a press or command that changed nothing, and an undo under its own
+    metric. Not an event when the interaction itself is already counted, so the staff
+    headline stays one count per use. Never raises."""
+    try:
+        return record_feature(
+            getattr(interaction, "client", None),
+            getattr(interaction, "guild_id", None),
+            feature,
+            metric,
+            event=not counts_as_interaction(interaction),
+        )
+    except Exception:
+        return False
+
+
+#: Commands and presses counted as a feature when they complete. Views and panels only: a
+#: command that DOES something is counted where it succeeded instead (``record_success``,
+#: listed in ``SUCCESS_COUNTED_COMMANDS``), so a refusal and a no-op count nothing.
 COMMAND_FEATURE_MAP: Dict[str, Tuple[str, str]] = {
     "help": ("help", "view"),
     "privacy": ("privacy", "panel_open"),
     "admin panel": ("admin", "panel_open"),
     "premium status": ("premium", "status"),
 }
+
+#: The owner's ``/premium-admin`` commands, counted in ``commands/premium/cog.py`` once they
+#: took effect: ``reconciled`` (a reconcile that changed something), ``granted``, ``revoked``
+#: (a revoke that removed a grant), ``test_granted`` and ``test_revoked``; and the two owner
+#: views once an owner has the answer, ``health_viewed`` and ``grants_listed`` (their owner
+#: check is in the command body, so a refused press completes normally and must not count).
+#: Until 2026-12-09 every ``/premium-admin`` command, refusals included, was ``premium:admin``.
+SUCCESS_COUNTED_COMMANDS = frozenset({
+    "premium-admin health",
+    "premium-admin list",
+    "premium-admin reconcile",
+    "premium-admin grant",
+    "premium-admin revoke",
+    "premium-admin test grant",
+    "premium-admin test revoke",
+})
 
 COMPONENT_FEATURE_MAP: Dict[str, Tuple[str, str]] = {
     "relay:help:category": ("help", "interact"),
@@ -85,7 +137,7 @@ COMPONENT_FEATURE_MAP: Dict[str, Tuple[str, str]] = {
 
 
 def command_feature_usage(command_name: Optional[str]) -> Optional[Tuple[str, str]]:
-    if not command_name:
+    if not command_name or command_name in SUCCESS_COUNTED_COMMANDS:
         return None
     mapped = COMMAND_FEATURE_MAP.get(command_name)
     if mapped is not None:

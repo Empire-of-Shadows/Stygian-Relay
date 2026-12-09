@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-09 (feature counts on the staff page)
+
+### Changed
+- **The staff page's premium figures now count only what actually happened.** A premium
+  command that was refused or changed nothing is no longer counted, and giving premium and
+  taking it away are shown on separate lines.
+
 ## [Unreleased] - 2026-12-09 (servers removed while the bot was offline)
 
 ### Fixed

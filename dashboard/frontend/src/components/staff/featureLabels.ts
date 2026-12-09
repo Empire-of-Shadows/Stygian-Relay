@@ -46,7 +46,17 @@ const FEATURE_METRIC_LABELS: Record<string, string> = {
   panel_open: "Panel opened",
   panel_action: "Panel actions",
   status: "Status checks",
+  // Until 2026-12-09 every /premium-admin command, refused or not, was "admin".
+  // Since then its views and its actions are counted apart, an action only once
+  // it took effect.
   admin: "Admin actions",
+  health_viewed: "Reconcile health checks",
+  grants_listed: "Grant lists viewed",
+  reconciled: "Reconciles that changed something",
+  granted: "Premium granted by hand",
+  revoked: "Hand grants removed",
+  test_granted: "Test entitlements created",
+  test_revoked: "Test entitlements deleted",
   view: "Views",
   interact: "Menu interactions",
   use: "Uses",

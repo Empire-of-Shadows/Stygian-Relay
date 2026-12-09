@@ -406,6 +406,10 @@ class PremiumCog(commands.Cog):
             return
         try:
             summary = await self.reconciler.run(trigger="manual")
+            # Counted only when it changed something (owner rulings 2026-12-09).
+            if summary["added"] or summary["updated"] or summary["expired"]:
+                from commands.common.usage_tracking import record_success
+                record_success(interaction, "premium", "reconciled")
             await interaction.followup.send(
                 f"Reconcile complete: **{summary['added']}** new, **{summary['updated']}** updated, "
                 f"**{summary['expired']}** expired, **{summary['seen']}** active.",
@@ -439,6 +443,9 @@ class PremiumCog(commands.Cog):
         else:
             embed.description = "No reconciliation has run yet."
         await interaction.followup.send(embed=embed, ephemeral=True)
+        # Counted only once an owner has the answer: the refusal above completes too.
+        from commands.common.usage_tracking import record_success
+        record_success(interaction, "premium", "health_viewed")
 
     @premium_admin.command(name="list", description="List stored entitlements for a server")
     @app_commands.describe(guild_id="Inspect another server by id (default: this server)")
@@ -450,8 +457,12 @@ class PremiumCog(commands.Cog):
         target = str(guild_id).strip() if guild_id else str(interaction.guild_id)
 
         records = await self.premium_manager.list_entitlements(scope=SCOPE_GUILD, scope_id=target, limit=25)
+        # Counted only once an owner has the answer (an empty list is one); the refusal
+        # above completes too.
+        from commands.common.usage_tracking import record_success
         if not records:
             await interaction.followup.send(f"No stored entitlements for guild `{target}`.", ephemeral=True)
+            record_success(interaction, "premium", "grants_listed")
             return
         embed = discord.Embed(title=f"Entitlements - guild {target}", color=discord.Color.blue())
         for rec in records[:25]:
@@ -464,6 +475,7 @@ class PremiumCog(commands.Cog):
                 inline=False,
             )
         await interaction.followup.send(embed=embed, ephemeral=True)
+        record_success(interaction, "premium", "grants_listed")
 
     @premium_admin.command(name="grant", description="[Owner] Manually grant premium to a server")
     @app_commands.describe(
@@ -502,6 +514,8 @@ class PremiumCog(commands.Cog):
                 category="premium", guild_id=target, actor_id=str(interaction.user.id),
                 action="grant", payload={"tier": tier, "days": duration, "entitlement_id": record["entitlement_id"]},
             )
+        from commands.common.usage_tracking import record_success
+        record_success(interaction, "premium", "granted")
         dur_str = "indefinitely" if duration is None else f"for {duration} days"
         await interaction.followup.send(
             f"Granted **{tier}** premium to guild `{target}` {dur_str}.", ephemeral=True
@@ -527,6 +541,9 @@ class PremiumCog(commands.Cog):
                 action="revoke", payload={"revoked": count},
             )
         if count:
+            # A revoke that found no manual grant changed nothing, so only this is counted.
+            from commands.common.usage_tracking import record_success
+            record_success(interaction, "premium", "revoked")
             await interaction.followup.send(
                 f"Revoked {count} manual grant(s) from guild `{target}`. "
                 "(Real Discord entitlements, if any, are unaffected.)", ephemeral=True,
@@ -566,6 +583,8 @@ class PremiumCog(commands.Cog):
             await self.bot.create_entitlement(
                 discord.Object(id=int(sku_id)), discord.Object(id=int(owner_id)), owner_enum,
             )
+            from commands.common.usage_tracking import record_success
+            record_success(interaction, "premium", "test_granted")
             await interaction.followup.send(
                 f"Created test entitlement for SKU `{sku_id}` -> {otype} `{owner_id}`. "
                 "The gateway create event will record it shortly.", ephemeral=True,
@@ -592,6 +611,8 @@ class PremiumCog(commands.Cog):
                 await interaction.followup.send(f"No entitlement `{eid}` found.", ephemeral=True)
                 return
             await found.delete()
+            from commands.common.usage_tracking import record_success
+            record_success(interaction, "premium", "test_revoked")
             await interaction.followup.send(
                 f"Deleted test entitlement `{eid}`. The delete event will update state shortly.",
                 ephemeral=True,

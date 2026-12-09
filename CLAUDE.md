@@ -207,6 +207,20 @@ the fleet is vendored; relay matches it.
   both mark every server missing from this application's list as left, so another process
   skips them (the refresh fetches nothing), and the join, rename and leave writes too; its
   directory stays empty. Usage counts are recorded by any application.
+- **A command that DOES something is counted where it succeeded, never on completion**
+  (owner rulings 2026-12-09). `commands/common/usage_tracking.py`'s maps hold only the views
+  and panels (`/help`, `/privacy`, `/admin panel` with its rule wizard, `/premium status`),
+  which keep their press counts. Every `/premium-admin` command is in
+  `SUCCESS_COUNTED_COMMANDS` and calls `record_success(interaction, "premium", metric)` in
+  `commands/premium/cog.py` once it took effect: `granted`, `revoked` (only when a manual
+  grant was removed), `reconciled` (only when something was added, updated or expired),
+  `test_granted`, `test_revoked`, and the owner views `health_viewed` / `grants_listed`
+  once an owner has the answer; a refusal or a no-op counts nothing. A command whose
+  refusal is decided inside its own body (not by an `app_commands` check) completes
+  normally, so it can never stay on the completion map. `record_success` sets `event` only when the interaction
+  itself is not already counted. Every new metric needs a label in
+  `dashboard/frontend/src/components/staff/featureLabels.ts` (looked up by metric alone).
+  `test_usage_success_counts.py` lists every registered command and fails on a new one.
 
 ## Forwarding switch, audit categories, migrations (2026-09-13)
 
