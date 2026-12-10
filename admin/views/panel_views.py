@@ -75,6 +75,12 @@ def _looks_like_an_image(head: bytes) -> bool:
 _PICTURE_REFUSED_STATUSES = frozenset({403, 413})
 _PICTURE_REFUSED_CODES = frozenset({40005})
 
+# Client errors that say nothing about the picture: an expired interaction token
+# (401), a target that is gone (404, such as 10062 Unknown interaction or 10008
+# Unknown message) and a rate limit (429). A plain draw would fail the same way, so
+# these are raised at once, exactly as before, and the picture is not marked refused.
+_NOT_ABOUT_THE_PICTURE_STATUSES = frozenset({401, 404, 429})
+
 # Discord's cap on components in one message (nested ones included). Placing the
 # picture turns one TextDisplay into a Section holding it plus the Thumbnail.
 _MAX_COMPONENTS = 40
@@ -148,6 +154,22 @@ def _refused_for_the_picture(exc: discord.HTTPException) -> bool:
     )
 
 
+def _drawn_again_without_the_picture(exc: discord.HTTPException) -> bool:
+    """Whether a draw that failed WITH the picture is sent once more without it.
+
+    Any client error (4xx) qualifies except the ones in
+    ``_NOT_ABOUT_THE_PICTURE_STATUSES``: Discord answers a 4xx before applying
+    anything, and discord.py 2.7.1 marks an interaction responded only after its
+    ``send_message`` / ``edit_message`` request succeeded (followups,
+    ``edit_original_response`` and ``Message.edit`` keep no such state), so the
+    second attempt is legal. A 5xx or any other error is not retried.
+    """
+    if _refused_for_the_picture(exc):
+        return True
+    status = getattr(exc, "status", None)
+    return isinstance(status, int) and 400 <= status < 500 and status not in _NOT_ABOUT_THE_PICTURE_STATUSES
+
+
 def _place_thumbnail(view: discord.ui.LayoutView, filename: str) -> Optional[Callable[[], None]]:
     """Put the picture beside the screen's first text, as a Section accessory.
 
@@ -216,11 +238,16 @@ class ScreenPicture:
       attached, so pictures never stack, and the thumbnail always points at a file
       sent in that very request.
 
-    A new message (``new_message=True``) gets ``file=`` when it has a picture. A send
-    refused for the file (403, 413, 40005) is drawn once more without it, and that
-    picture is remembered as refused: later draws of it go out without it at once,
-    one request, no upload (``refused`` can be shared by the trackers of one panel
-    session). Any other error is raised, as before. The view is put back exactly as it
+    A new message (``new_message=True``) gets ``file=`` when it has a picture. A draw
+    that fails WITH the picture on a client error (any 4xx: a refused file, 403, 413,
+    40005, or a layout Discord rejects, such as a 400) is drawn once more without it,
+    the view restored and, on a message that carries a picture, ``attachments=[]``;
+    that picture is then remembered as refused: later draws of it go out without it
+    at once, one request, no upload (``refused`` can be shared by the trackers of one
+    panel session). An expired or deleted target (401, 404 such as 10062) or a rate
+    limit (429), a 5xx and any non-HTTP error are raised as before, with no second
+    attempt; if the attempt without the picture fails, that error is raised. The
+    view is put back exactly as it
     was built after every draw, so drawing the same view object again places the
     picture afresh. A new message sent while this tracker's message still carries a
     picture (a handler posting a separate message) is drawn with a tracker of its
@@ -272,13 +299,19 @@ class ScreenPicture:
                 else:
                     result = await send(view=view, attachments=[file], **send_kwargs)
             except discord.HTTPException as exc:
-                if not _refused_for_the_picture(exc):
+                if not _drawn_again_without_the_picture(exc):
                     raise
                 self.refused.add(key)
-                logger.info(
-                    "screen drawn without picture %s: refused with it (%s/%s); not tried again",
-                    filename, getattr(exc, "status", None), getattr(exc, "code", None),
-                )
+                if _refused_for_the_picture(exc):
+                    logger.info(
+                        "screen drawn without picture %s: refused with it (%s/%s); not tried again",
+                        filename, getattr(exc, "status", None), getattr(exc, "code", None),
+                    )
+                else:
+                    logger.warning(
+                        "screen drawn without picture %s: Discord rejected the draw with it (%s/%s); not tried again",
+                        filename, getattr(exc, "status", None), getattr(exc, "code", None),
+                    )
             else:
                 self.key, self.filename = key, filename
                 return result

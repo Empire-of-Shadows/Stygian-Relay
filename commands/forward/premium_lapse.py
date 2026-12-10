@@ -279,8 +279,9 @@ class PremiumLapse(commands.Cog):
             return NOTICE_NOWHERE
         try:
             # The limit crest as the thumbnail. A refusal of the send WITH the picture
-            # (no Attach Files) is sent again without it inside send_with_art, so only a
-            # refusal of the plain notice lands below as "nowhere".
+            # (no Attach Files, or any other 4xx) is sent again without it inside
+            # send_with_art, so only a refusal of the plain notice lands below as
+            # "nowhere" (403 / 404) or "retry" (any other failure).
             await send_with_art(
                 channel.send, ART_LIMIT, lambda: {"embed": embed.copy()},
                 can_attach=channel_can_attach(channel),

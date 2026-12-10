@@ -94,7 +94,8 @@ class PrivacyPanelConfig:
     # removed on Dismiss, expiry and the refusal or failure notice. Drawn without it
     # (no error) in a DM, without Attach Files, when the file is missing or
     # unreadable or not a png, jpg, gif or webp image, and when Discord refuses the
-    # upload (then not tried again on this panel). None draws every screen exactly
+    # draw with it (any 4xx but 401, 404 and 429, so a refused upload or a rejected
+    # layout; then not tried again on this panel). None draws every screen exactly
     # as before.
     picture: Optional[PictureSource] = None
 

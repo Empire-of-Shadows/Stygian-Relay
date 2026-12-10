@@ -239,10 +239,12 @@ the fleet is vendored; relay matches it.
   only from a dropdown never draws its own screen, so no member could ever see it. Fallback
   rule (for `send_with_art`): without Attach Files (`interaction_can_attach` /
   `channel_can_attach`), with the file missing (`relay_asset` / `relay_art_file` return
-  None), or when Discord refuses the send WITH the file for permissions (403) or size, the
-  message is sent exactly as `build()` made it, without art; any other failure is raised as
-  before, so the lapse notice's 403 = "nowhere" still holds for a channel that refuses even
-  the plain post. A fresh `discord.File` per send. Upload once: every `send_with_art` message
+  None), or when Discord refuses the send WITH the file with any 4xx (a 4xx is answered
+  before the message exists, so this never double-posts; one warning with status and code
+  for anything but 403 / 413 / 40005), the message is sent once more exactly as `build()`
+  made it, without art; a 5xx or non-HTTP failure is raised and never retried, and any
+  failure of the plain send is raised, so the lapse notice's 403 / 404 = "nowhere" still
+  holds for a channel that refuses even the plain post. A fresh `discord.File` per send. Upload once: every `send_with_art` message
   is a new message never edited; an edit WITHOUT `attachments=` keeps what the message has (no
   re-upload), and `attachments=[new_file]` replaces the whole list (a different picture
   replaces, never stacks) - checked in discord.py 2.7.1 for `message.edit` /

@@ -6,8 +6,7 @@ Every picture is a square crest, so it goes where /help puts its crest: the thum
 embed, or the accessory beside the first text of a Components v2 notice. The art is never
 allowed to cost a message: ``send_with_art`` sends the message exactly as it was built,
 without the picture, when the bot may not attach files there, when the file is missing, or
-when Discord refuses the send WITH the file for a permission reason (then it sends again
-without it). A forwarded copy of a member's message never carries art.
+when Discord refuses the send WITH the file with any 4xx (then it sends again without it). A forwarded copy of a member's message never carries art.
 
 Upload once (discord.py 2.7, checked in the installed package): editing a message without
 ``attachments=`` keeps the attachments it already has, so an edit never re-uploads a
@@ -129,13 +128,21 @@ def _add_thumbnail(kwargs: dict, url: str) -> bool:
 
 
 def _refused_for_the_file(error: discord.HTTPException) -> bool:
-    """A refusal the picture may have caused: no permission (403, for example no Attach
-    Files) or a body too large. Anything else is the message's own failure."""
+    """A refusal the picture is known to cause: no permission (403, for example no Attach
+    Files) or a body too large (413 / code 40005)."""
     return (
         isinstance(error, discord.Forbidden)
         or getattr(error, "status", None) == 413
         or getattr(error, "code", None) == 40005
     )
+
+
+def _refused_by_discord(error: discord.HTTPException) -> bool:
+    """Any 4xx: Discord answered and refused the request, so no message was created and
+    the same message can be sent once more without the picture. A 5xx is not a refusal
+    (the message may exist), so it never qualifies."""
+    status = getattr(error, "status", None)
+    return isinstance(status, int) and 400 <= status < 500
 
 
 async def send_with_art(
@@ -151,9 +158,10 @@ async def send_with_art(
     ``embed=`` or a ``view=`` LayoutView, plus anything else such as ``ephemeral=``); it is
     called again, for a clean copy, only when the send with the picture is refused. The
     message is sent without the picture, as built, when ``can_attach`` is False, the file
-    is missing, or the message has no place for it. A send refused WITH the picture for a
-    permission reason (403) or for size is sent once more without it; every other failure,
-    and any failure of the send without the picture, is raised to the caller as before.
+    is missing, or the message has no place for it. A send refused WITH the picture by any
+    4xx (a 4xx is answered before Discord creates the message, so this cannot post twice)
+    is sent once more without it; a 5xx or any non-HTTP failure, and any failure of the
+    send without the picture, is raised to the caller as before.
     """
     kwargs = build()
     art = relay_art_file(filename) if can_attach else None
@@ -165,12 +173,19 @@ async def send_with_art(
         try:
             return await send(file=art, **kwargs)
         except discord.HTTPException as e:
-            if not _refused_for_the_file(e):
+            if not _refused_by_discord(e):
                 raise
-            logger.info(
-                "Send with relay art %s refused (%s); sending the message without it",
-                filename, getattr(e, "status", "?"),
-            )
+            if _refused_for_the_file(e):
+                logger.info(
+                    "Send with relay art %s refused (%s); sending the message without it",
+                    filename, getattr(e, "status", "?"),
+                )
+            else:
+                logger.warning(
+                    "Send with relay art %s refused (status %s, code %s); sending the"
+                    " message without it",
+                    filename, getattr(e, "status", "?"), getattr(e, "code", "?"),
+                )
         return await send(**build())
     finally:
         art.close()

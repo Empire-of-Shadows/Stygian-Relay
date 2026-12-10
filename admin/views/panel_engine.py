@@ -95,8 +95,9 @@ class PanelNode:
                       stacked), removed on a screen without one. Drawn without
                       it (and with no error) in a DM, without Attach Files, when
                       the file is missing, unreadable or not a png, jpg, gif or
-                      webp image, or when Discord refuses the upload (403, 413,
-                      40005: the screen is sent once more without it, and that
+                      webp image, or when Discord refuses the draw with it (any
+                      4xx but 401, 404 and 429, so a refused upload or a rejected
+                      layout: the screen is sent once more without it, and that
                       picture is not tried again in the panel session).
                       Never a hosted URL. Not shown on modals, notices, confirm
                       prompts or an action node's own screens (its handler draws
