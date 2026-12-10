@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-12-09 (relay artwork)
+
+### Fixed
+- **The relay artwork now actually shows up.** A new rule, a rule the bot switched off, the
+  rule limit, the Add Rule wizard's channel warnings, the "Premium has ended" notice,
+  `/premium status` and the `/privacy` panel now carry their own picture. Where the bot may
+  not attach files, the message still arrives exactly as before, just without the picture.
+
 ## [Unreleased] - 2026-12-09 (feature counts on the staff page)
 
 ### Changed
@@ -28,7 +36,7 @@
 ### Changed
 - **Refreshed the `/help` menu artwork.** Every `/help` page now displays custom Empire of
   Shadows relay signal crest art, including animated thumbnails on Overview and Forwarding,
-  alongside matching artwork for active/paused rules, limits, allowlists, premium, and privacy.
+  alongside matching artwork for active/paused rules, limits, premium, and privacy.
 - **Removing the bot now also deletes the server's usage counts and name.** Its daily feature
   counts and its stored name, icon and member count are deleted straight away, together with
   its settings and forwarding rules.

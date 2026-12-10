@@ -15,6 +15,7 @@ from storage.settings.user_preferences import (
     FLAG_SHOW_NAME,
     opted_out_of,
 )
+from utils.assets import ART_PAUSED, channel_can_attach, send_with_art
 import logging
 import random
 from datetime import datetime, timedelta, timezone
@@ -692,7 +693,13 @@ class Forwarding(commands.Cog):
                 color=discord.Color.orange(),
                 timestamp=datetime.now(timezone.utc),
             )
-            await channel.send(embed=embed)
+            # The paused crest as the thumbnail. Sent at most once per switched-off rule (the
+            # rule stops forwarding, so it stops failing), never on the failures before it;
+            # without Attach Files here the notice goes out exactly as before.
+            await send_with_art(
+                channel.send, ART_PAUSED, lambda: {"embed": embed.copy()},
+                can_attach=channel_can_attach(channel),
+            )
         except discord.HTTPException as e:
             logger.warning(f"Failed to post auto-deactivate notice to log channel: {e}")
 

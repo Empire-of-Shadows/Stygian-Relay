@@ -10,9 +10,21 @@ Admin Panel Session - Synced timeout expiry across messages.
 Provides PanelSession which manages a single shared timeout timer for both
 Message 1 (overview) and Message 2 (settings). Any interaction on either
 message resets the timer; both expire together.
+
+Also home to the optional screen picture (``PanelNode.picture`` and
+``PrivacyPanelConfig.picture``): ``ScreenPicture`` tracks which picture one panel
+message carries and draws every screen on that message, so a picture is uploaded
+with each draw of a pictured screen (replacing the message's files, never stacked),
+removed when a screen without one is drawn, and not tried again once Discord has
+refused it.
 """
 
 import asyncio
+import logging
+import os
+import re
+from pathlib import Path
+from typing import Callable, Optional, Union
 
 import discord
 
@@ -22,6 +34,272 @@ from .base import (
     send_unhandled_failure_notice,
     support_invite_url,
 )
+
+logger = logging.getLogger("AdminViews")
+
+
+# -- Screen pictures ----------------------------------------------------------------
+# A bot opts in per screen with a picture: a filesystem path, or a zero-argument
+# callable returning a path or None. Unset (None) draws every screen exactly as
+# before, byte for byte: the draw is then the same ``send(view=...)`` call it always was.
+
+PictureSource = Union[str, "os.PathLike[str]", Callable[[], Optional[Union[str, "os.PathLike[str]"]]]]
+
+# Attribute a view builder sets on a view whose screen has a picture. Absent means
+# no picture, so a view built without one is untouched.
+PICTURE_ATTR = "eos_screen_picture"
+
+# Attribute ``PanelSession.register_view`` sets on a view: the session it belongs to,
+# so the cog's ``_send_or_edit(interaction, layout, edit)`` draws it through that
+# session's picture tracker without the session being passed along.
+PANEL_SESSION_ATTR = "eos_panel_session"
+
+# Image types Discord renders as a Thumbnail from an attachment.
+PICTURE_EXTENSIONS = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp"})
+
+# How many leading bytes ``_looks_like_an_image`` reads (a webp needs 12).
+_MAGIC_LENGTH = 12
+
+
+def _looks_like_an_image(head: bytes) -> bool:
+    """Whether ``head`` (a file's first bytes) starts like a png, jpg, gif or webp."""
+    return (
+        head.startswith(b"\x89PNG\r\n\x1a\n")
+        or head.startswith(b"\xff\xd8\xff")
+        or head.startswith((b"GIF87a", b"GIF89a"))
+        or (head[:4] == b"RIFF" and head[8:12] == b"WEBP")
+    )
+
+# A send Discord refused because of the attached file: missing permission (403),
+# too large (413, or error code 40005 "Request entity too large").
+_PICTURE_REFUSED_STATUSES = frozenset({403, 413})
+_PICTURE_REFUSED_CODES = frozenset({40005})
+
+# Discord's cap on components in one message (nested ones included). Placing the
+# picture turns one TextDisplay into a Section holding it plus the Thumbnail.
+_MAX_COMPONENTS = 40
+
+_UNSAFE_FILENAME_CHARS = re.compile(r"[^A-Za-z0-9._-]")
+
+
+def set_screen_picture(view: discord.ui.LayoutView, source: Optional[PictureSource]) -> discord.ui.LayoutView:
+    """Mark ``view`` as a screen showing ``source``; no-op for None. Returns ``view``."""
+    if source is not None:
+        setattr(view, PICTURE_ATTR, source)
+    return view
+
+
+def resolve_picture(source: Optional[PictureSource]) -> Optional[Path]:
+    """The picture file for a ``picture`` value, or None to draw without one.
+
+    A callable is called (an exception counts as no picture). None, an empty value,
+    a file that does not exist or cannot be read, a name without a png, jpg, gif or
+    webp extension, or content that does not start like one of those images (its
+    first 12 bytes are read, a local read far too small to hold up the event loop)
+    is no picture. Never raises: it runs on every draw.
+    """
+    if source is None:
+        return None
+    try:
+        raw = source() if callable(source) else source
+        if raw is None or raw == "":
+            return None
+        path = Path(raw)
+        if path.suffix.lower() not in PICTURE_EXTENSIONS:
+            logger.warning("screen picture %s is not a png, jpg, gif or webp; drawn without it", path.name)
+            return None
+        if not path.is_file():
+            logger.warning("screen picture %s is missing; drawn without it", path.name)
+            return None
+        with path.open("rb") as handle:
+            head = handle.read(_MAGIC_LENGTH)
+        if not _looks_like_an_image(head):
+            logger.warning("screen picture %s is not a png, jpg, gif or webp image; drawn without it", path.name)
+            return None
+        return path
+    except Exception as exc:
+        logger.warning("screen picture could not be resolved (%s); drawn without it", type(exc).__name__)
+        return None
+
+
+def picture_filename(path: Path) -> str:
+    """The attachment name for ``path``: its file name with anything Discord would
+    rewrite (which would break the ``attachment://`` reference) replaced by ``_``."""
+    return _UNSAFE_FILENAME_CHARS.sub("_", path.name)
+
+
+def can_attach_files(interaction) -> bool:
+    """Whether a picture may be attached for this interaction.
+
+    False in a DM (no server), without the interaction, or when the bot lacks Attach
+    Files there (read from the interaction's ``app_permissions``). Anything that
+    cannot be read counts as False, which draws the screen exactly as before.
+    """
+    if interaction is None or getattr(interaction, "guild_id", None) is None:
+        return False
+    perms = getattr(interaction, "app_permissions", None)
+    return getattr(perms, "attach_files", False) is True
+
+
+def _refused_for_the_picture(exc: discord.HTTPException) -> bool:
+    return (
+        getattr(exc, "status", None) in _PICTURE_REFUSED_STATUSES
+        or getattr(exc, "code", None) in _PICTURE_REFUSED_CODES
+    )
+
+
+def _place_thumbnail(view: discord.ui.LayoutView, filename: str) -> Optional[Callable[[], None]]:
+    """Put the picture beside the screen's first text, as a Section accessory.
+
+    The first text is the view's first item when it is a TextDisplay, or the first
+    item of a leading Container when that is one. Returns a callable that restores
+    the view exactly, or None (view untouched) when the screen has no such text or
+    has no room for two more components.
+    """
+    children = view.children
+    if not children:
+        return None
+    first = children[0]
+    holder = None
+    if isinstance(first, discord.ui.TextDisplay):
+        holder, header = view, first
+    elif isinstance(first, discord.ui.Container):
+        inner = first.children
+        if inner and isinstance(inner[0], discord.ui.TextDisplay):
+            holder, header = first, inner[0]
+    if holder is None:
+        return None
+    if view.total_children_count + 2 > _MAX_COMPONENTS:
+        return None
+    section = discord.ui.Section(
+        discord.ui.TextDisplay(header.content),
+        accessory=discord.ui.Thumbnail(media=f"attachment://{filename}"),
+    )
+    original = holder.children
+    holder.clear_items()
+    for item in [section, *original[1:]]:
+        holder.add_item(item)
+
+    def _restore() -> None:
+        holder.clear_items()
+        for item in original:
+            holder.add_item(item)
+
+    return _restore
+
+
+def _open_picture(path: Path, filename: str) -> Optional[discord.File]:
+    """A fresh ``discord.File`` (one per upload: a File cannot be sent twice), or None
+    when the file cannot be opened."""
+    try:
+        return discord.File(path, filename=filename)
+    except OSError as exc:
+        logger.warning("screen picture %s could not be read (%s); drawn without it", filename, type(exc).__name__)
+        return None
+
+
+class ScreenPicture:
+    """Which picture one panel message carries, and the one way to draw on it.
+
+    ``draw(send, view, ...)`` draws ``view`` with ``send`` (a discord.py send or edit
+    method of that message). discord.py 2.7.1 sends no ``attachments`` key unless
+    ``attachments=`` is passed, and Discord then keeps the message's files; passing
+    ``attachments=[...]`` makes that list the message's files (``[]`` removes them).
+    So, for a message already sent:
+
+    - a screen without a picture, on a message without one: ``send(view=view)``,
+      exactly as before;
+    - a screen without a picture, on a message with one: ``attachments=[]``, so no
+      stale picture stays on the message;
+    - a screen with a picture: ``attachments=[fresh file]`` on every draw, the same
+      re-upload the fleet's /help screens make on each edit. It replaces whatever was
+      attached, so pictures never stack, and the thumbnail always points at a file
+      sent in that very request.
+
+    A new message (``new_message=True``) gets ``file=`` when it has a picture. A send
+    refused for the file (403, 413, 40005) is drawn once more without it, and that
+    picture is remembered as refused: later draws of it go out without it at once,
+    one request, no upload (``refused`` can be shared by the trackers of one panel
+    session). Any other error is raised, as before. The view is put back exactly as it
+    was built after every draw, so drawing the same view object again places the
+    picture afresh. A new message sent while this tracker's message still carries a
+    picture (a handler posting a separate message) is drawn with a tracker of its
+    own, so this one stays true.
+    """
+
+    def __init__(self, refused: Optional[set] = None) -> None:
+        self.key: Optional[str] = None
+        self.filename: Optional[str] = None
+        # Pictures Discord refused (by resolved path): never sent again.
+        self.refused: set = refused if refused is not None else set()
+
+    @property
+    def attached(self) -> bool:
+        return self.key is not None
+
+    def forget(self) -> None:
+        self.key = None
+        self.filename = None
+
+    def clearing_kwargs(self) -> dict:
+        """Extra edit arguments for a screen drawn without the tracker: ``attachments=[]``
+        when the message carries a picture, else none."""
+        return {"attachments": []} if self.attached else {}
+
+    async def draw(self, send, view, *, interaction=None, new_message: bool = False, **send_kwargs):
+        if new_message and self.attached:
+            return await ScreenPicture(self.refused).draw(
+                send, view, interaction=interaction, new_message=True, **send_kwargs,
+            )
+        source = getattr(view, PICTURE_ATTR, None)
+        path = resolve_picture(source) if source is not None and can_attach_files(interaction) else None
+        if path is None or str(path) in self.refused:
+            return await self._draw_plain(send, view, new_message, send_kwargs)
+
+        key = str(path)
+        filename = picture_filename(path)
+        restore = _place_thumbnail(view, filename)
+        if restore is None:
+            return await self._draw_plain(send, view, new_message, send_kwargs)
+        try:
+            file = _open_picture(path, filename)
+            if file is None:
+                restore()
+                return await self._draw_plain(send, view, new_message, send_kwargs)
+            try:
+                if new_message:
+                    result = await send(view=view, file=file, **send_kwargs)
+                else:
+                    result = await send(view=view, attachments=[file], **send_kwargs)
+            except discord.HTTPException as exc:
+                if not _refused_for_the_picture(exc):
+                    raise
+                self.refused.add(key)
+                logger.info(
+                    "screen drawn without picture %s: refused with it (%s/%s); not tried again",
+                    filename, getattr(exc, "status", None), getattr(exc, "code", None),
+                )
+            else:
+                self.key, self.filename = key, filename
+                return result
+            finally:
+                file.close()
+            restore()
+            return await self._draw_plain(send, view, new_message, send_kwargs)
+        finally:
+            # Whatever happened, the view is left as it was built, so a later draw of
+            # the same object places the picture (or draws plainly) from scratch.
+            restore()
+
+    async def _draw_plain(self, send, view, new_message: bool, send_kwargs: dict):
+        if new_message:
+            self.forget()
+            return await send(view=view, **send_kwargs)
+        if not self.attached:
+            return await send(view=view, **send_kwargs)
+        result = await send(view=view, attachments=[], **send_kwargs)
+        self.forget()
+        return result
 
 
 def _build_expired_layout() -> discord.ui.LayoutView:
@@ -54,6 +332,12 @@ class PanelSession:
         # delegate the send (e.g. a top-level leaf via _navigate_to) still
         # hand the built view to set_msg2 for stop-on-replace hygiene.
         self.last_registered_view: discord.ui.LayoutView | None = None
+        # The picture each message carries (see ScreenPicture). Message 2 gets a
+        # fresh tracker whenever a new message 2 replaces it (take_msg2_picture).
+        # A picture Discord refused is remembered for the whole session.
+        self._refused_pictures: set = set()
+        self.msg1_picture = ScreenPicture(self._refused_pictures)
+        self.msg2_picture = ScreenPicture(self._refused_pictures)
         self._timeout = timeout
         self._timer_task: asyncio.Task | None = None
 
@@ -67,6 +351,7 @@ class PanelSession:
         """
         view.timeout = None
         self.last_registered_view = view
+        setattr(view, PANEL_SESSION_ATTR, self)
         original_check = getattr(view, 'interaction_check', None)
 
         session = self
@@ -116,6 +401,13 @@ class PanelSession:
         self.msg2_view = None
         self.msg2_message = None
 
+    def take_msg2_picture(self) -> ScreenPicture:
+        """Hand over the current message 2's picture tracker and start a fresh one
+        for the message 2 about to be sent (the old one still closes its own message)."""
+        old = self.msg2_picture
+        self.msg2_picture = ScreenPicture(self._refused_pictures)
+        return old
+
     def touch(self) -> None:
         """Reset the shared timeout timer."""
         if self._timer_task and not self._timer_task.done():
@@ -134,13 +426,14 @@ class PanelSession:
         """Edit both messages to show the expired notice and stop views."""
         expired_msg1 = _build_expired_layout()
         try:
-            await self.original_interaction.edit_original_response(view=expired_msg1)
+            # The expired notice has no picture, so a picture on the message is removed.
+            await self.msg1_picture.draw(self.original_interaction.edit_original_response, expired_msg1)
         except Exception:
             pass  # Interaction may have expired or message deleted
 
         if self.msg2_message is not None:
             try:
-                await self.msg2_message.edit(view=_build_expired_layout())
+                await self.msg2_picture.draw(self.msg2_message.edit, _build_expired_layout())
             except Exception:
                 pass  # Message may have been deleted
 

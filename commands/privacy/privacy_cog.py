@@ -23,6 +23,7 @@ from commands.privacy.privacy_actions import (
     set_privacy_flag,
 )
 from storage.log import get_logger
+from utils.assets import ART_PRIVACY, relay_picture
 
 logger = get_logger("PrivacyCog")
 
@@ -102,6 +103,8 @@ class PrivacyCog(commands.Cog):
             get_toggles=_get_toggles,
             set_toggle=_set_toggle,
             delete_data=_delete_data,
+            # The privacy crest beside the panel's title; the engine draws it.
+            picture=relay_picture(ART_PRIVACY),
         )
 
     @app_commands.command(name="privacy", description="View and manage your stored data and relay privacy toggles")

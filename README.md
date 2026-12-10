@@ -138,7 +138,7 @@ is at [eosofficial.club/privacy](https://eosofficial.club/privacy).
 | Send Messages | Destination and log channel | Every forward, plus notices. |
 | Read Message History | Source | Re-reading a message whose preview arrives late. |
 | Embed Links | Destination | Not cosmetic: link and video previews die without it. |
-| Attach Files | Destination | Attachments are downloaded and re-uploaded. |
+| Attach Files | Destination; log channel and where commands are used | Attachments are downloaded and re-uploaded. Elsewhere it shows the bot's pictures on `/help`, its notices and `/premium status`; without it they arrive without the picture. |
 
 **Intents:** Guilds, Guild Messages and Message Content. No Server Members and no presence. The
 bot cannot ping @everyone or roles.

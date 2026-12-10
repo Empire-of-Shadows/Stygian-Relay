@@ -1,14 +1,176 @@
-"""Central lookup for Stygian-Relay's in-bot artwork under ``assets/``."""
+"""Central lookup for Stygian-Relay's in-bot artwork under ``assets/``, and how the bot sends
+it: ``send_with_art`` for the bot's own messages, ``relay_picture`` for the panels the vendored
+admin engine draws (the engine sends those pictures itself).
+
+Every picture is a square crest, so it goes where /help puts its crest: the thumbnail of an
+embed, or the accessory beside the first text of a Components v2 notice. The art is never
+allowed to cost a message: ``send_with_art`` sends the message exactly as it was built,
+without the picture, when the bot may not attach files there, when the file is missing, or
+when Discord refuses the send WITH the file for a permission reason (then it sends again
+without it). A forwarded copy of a member's message never carries art.
+
+Upload once (discord.py 2.7, checked in the installed package): editing a message without
+``attachments=`` keeps the attachments it already has, so an edit never re-uploads a
+picture; ``attachments=[new_file]`` replaces every existing attachment with that list. A
+message that changes to a DIFFERENT picture passes ``attachments=[new_file]`` (replaced, not
+stacked); one that keeps its picture passes no ``attachments`` at all. None of the messages
+sent through ``send_with_art`` is edited after it is sent.
+"""
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
-from typing import Optional
+from typing import Any, Awaitable, Callable, Optional
+
+import discord
+
+logger = logging.getLogger("RelayArt")
 
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
 RELAY_DIR = ASSETS_DIR / "relay"
+
+# The pictures in use, each named once here. tests/test_relay_art.py fails when a file under
+# assets/relay/ has no constant here that some message actually uses.
+ART_ACTIVE = "relay_active.gif"    # "Rule created" (admin/settings/forwarding_actions.py)
+ART_PAUSED = "relay_paused.png"    # a rule the bot switched off (commands/forward/forward.py)
+ART_ERROR = "relay_error.png"      # the Add-Rule wizard's channel refusals
+ART_LIMIT = "relay_limit.png"      # "Rule limit reached" and "Premium has ended"
+ART_PREMIUM = "relay_premium.png"  # /premium status (commands/premium/cog.py)
+# Drawn by the vendored admin engine through relay_picture (below), not by send_with_art:
+ART_PRIVACY = "privacy_shield.png"  # the /privacy panel (commands/privacy/privacy_cog.py)
 
 
 def relay_asset(filename: str) -> Optional[Path]:
     path = RELAY_DIR / filename
     return path if path.is_file() else None
+
+
+def relay_picture(filename: str) -> Callable[[], Optional[Path]]:
+    """A ``picture=`` source for the vendored admin engine (``PanelNode.picture``,
+    ``PrivacyPanelConfig.picture``): a zero-argument callable the engine resolves on every
+    draw, returning the picture's path or None when the file is missing. The engine itself
+    handles Attach Files, DMs, a refused upload, upload-once, replacement and removal."""
+    def _resolve() -> Optional[Path]:
+        return relay_asset(filename)
+    return _resolve
+
+
+def attachment_url(filename: str) -> str:
+    """How an embed or a component points at a file sent with the same message."""
+    return f"attachment://{filename}"
+
+
+def relay_art_file(filename: str) -> Optional[discord.File]:
+    """A NEW ``discord.File`` for one send (a File is read to its end by the send that
+    carries it, so it is never reused), or None when the picture is missing or unreadable."""
+    path = relay_asset(filename)
+    if path is None:
+        return None
+    try:
+        return discord.File(path, filename=filename)
+    except OSError as e:
+        logger.warning("Relay art %s could not be opened, sending without it: %s", filename, e)
+        return None
+
+
+def interaction_can_attach(interaction: Any) -> bool:
+    """May a reply to this interaction carry a file? Discord checks Attach Files even on an
+    ephemeral reply. ``app_permissions`` is what the bot holds where the interaction
+    happened; missing data counts as allowed (the send falls back if Discord says no)."""
+    perms = getattr(interaction, "app_permissions", None)
+    return perms is None or bool(getattr(perms, "attach_files", False))
+
+
+def channel_can_attach(channel: Any) -> bool:
+    """May the bot attach a file in this channel? Unknown counts as allowed (the send falls
+    back if Discord says no)."""
+    me = getattr(getattr(channel, "guild", None), "me", None)
+    permissions_for = getattr(channel, "permissions_for", None)
+    if me is None or permissions_for is None:
+        return True
+    try:
+        perms = permissions_for(me)
+    except Exception:
+        return True
+    return bool(getattr(perms, "attach_files", False))
+
+
+def _add_thumbnail(kwargs: dict, url: str) -> bool:
+    """Put the picture on the message these send kwargs build, in place. False (and nothing
+    changed) when the message is not a shape this knows: an embed without a thumbnail, or a
+    LayoutView holding one Container whose first item is a TextDisplay."""
+    embed = kwargs.get("embed")
+    if isinstance(embed, discord.Embed):
+        if embed.thumbnail.url:
+            return False
+        embed.set_thumbnail(url=url)
+        return True
+    view = kwargs.get("view")
+    if not isinstance(view, discord.ui.LayoutView):
+        return False
+    containers = [c for c in view.children if isinstance(c, discord.ui.Container)]
+    if len(containers) != 1:
+        return False
+    container = containers[0]
+    items = list(container.children)
+    if not items or not isinstance(items[0], discord.ui.TextDisplay):
+        return False
+    # The same text, now beside the crest (the /help header layout). Nothing else moves.
+    header = discord.ui.Section(
+        discord.ui.TextDisplay(items[0].content),
+        accessory=discord.ui.Thumbnail(media=url),
+    )
+    container.clear_items()
+    container.add_item(header)
+    for item in items[1:]:
+        container.add_item(item)
+    return True
+
+
+def _refused_for_the_file(error: discord.HTTPException) -> bool:
+    """A refusal the picture may have caused: no permission (403, for example no Attach
+    Files) or a body too large. Anything else is the message's own failure."""
+    return (
+        isinstance(error, discord.Forbidden)
+        or getattr(error, "status", None) == 413
+        or getattr(error, "code", None) == 40005
+    )
+
+
+async def send_with_art(
+    send: Callable[..., Awaitable[Any]],
+    filename: str,
+    build: Callable[[], dict],
+    *,
+    can_attach: bool = True,
+) -> Any:
+    """Send a message with a relay picture as its thumbnail, never at the message's cost.
+
+    ``build()`` returns the send kwargs of the message exactly as it is without art (an
+    ``embed=`` or a ``view=`` LayoutView, plus anything else such as ``ephemeral=``); it is
+    called again, for a clean copy, only when the send with the picture is refused. The
+    message is sent without the picture, as built, when ``can_attach`` is False, the file
+    is missing, or the message has no place for it. A send refused WITH the picture for a
+    permission reason (403) or for size is sent once more without it; every other failure,
+    and any failure of the send without the picture, is raised to the caller as before.
+    """
+    kwargs = build()
+    art = relay_art_file(filename) if can_attach else None
+    if art is None:
+        return await send(**kwargs)
+    try:
+        if not _add_thumbnail(kwargs, attachment_url(filename)):
+            return await send(**kwargs)
+        try:
+            return await send(file=art, **kwargs)
+        except discord.HTTPException as e:
+            if not _refused_for_the_file(e):
+                raise
+            logger.info(
+                "Send with relay art %s refused (%s); sending the message without it",
+                filename, getattr(e, "status", "?"),
+            )
+        return await send(**build())
+    finally:
+        art.close()

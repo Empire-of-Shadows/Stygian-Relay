@@ -28,6 +28,13 @@ import discord
 
 from storage.bot_specific.relay import audit_log, guild_manager
 from storage.bot_specific.relay.guild.guild_manager import rules_beyond_cap
+from utils.assets import (
+    ART_ACTIVE,
+    ART_ERROR,
+    ART_LIMIT,
+    interaction_can_attach,
+    send_with_art,
+)
 
 from ..views.base import (
     AdminLayoutBuilder,
@@ -98,6 +105,18 @@ def _join_perm_names(names: list[str]) -> str:
     if len(names) == 1:
         return names[0]
     return ", ".join(names[:-1]) + " and " + names[-1]
+
+
+async def _send_art_notice(send, interaction: discord.Interaction, title: str, body: str, art: str) -> None:
+    """The ephemeral ``build_notice_layout(title, body)`` notice with a relay crest beside its
+    text. Every notice is a new message, never edited later, so the picture is uploaded once.
+    Without Attach Files here (or if Discord refuses the picture) the notice is sent exactly
+    as it was without art."""
+    await send_with_art(
+        send, art,
+        lambda: {"view": build_notice_layout(title, body), "ephemeral": True},
+        can_attach=interaction_can_attach(interaction),
+    )
 
 
 # ─── Premium: rules switched on beyond the cap that applies ──────────────────
@@ -236,8 +255,16 @@ class AddRuleFlow:
         return cid("relayrule", key) + (f":{self._picker_nonce}" if self._picker_nonce else "")
 
     @staticmethod
-    async def _notice(interaction: discord.Interaction, title: str, body: str) -> None:
-        """An ephemeral notice, whether or not the interaction was already answered."""
+    async def _notice(interaction: discord.Interaction, title: str, body: str, art: str | None = None) -> None:
+        """An ephemeral notice, whether or not the interaction was already answered, with
+        ``art`` as its crest when given."""
+        if art is not None:
+            send = (
+                interaction.followup.send if interaction.response.is_done()
+                else interaction.response.send_message
+            )
+            await _send_art_notice(send, interaction, title, body, art)
+            return
         view = build_notice_layout(title, body)
         if interaction.response.is_done():
             await interaction.followup.send(view=view, ephemeral=True)
@@ -245,9 +272,13 @@ class AddRuleFlow:
             await interaction.response.send_message(view=view, ephemeral=True)
 
     async def _refuse_pick(self, interaction: discord.Interaction, title: str, body: str, rerender) -> None:
-        """Say why a pick was refused, then redraw the step with fresh picker ids."""
+        """Say why a pick was refused, then redraw the step with fresh picker ids.
+
+        Every refused pick is a channel the bot cannot watch or use, so the notice carries
+        the error crest. The redraw edits the wizard message without ``attachments=``, so
+        that message keeps exactly the attachments it had (none) and uploads nothing."""
         await interaction.response.defer()
-        await interaction.followup.send(view=build_notice_layout(title, body), ephemeral=True)
+        await _send_art_notice(interaction.followup.send, interaction, title, body, ART_ERROR)
         self._picker_nonce = uuid.uuid4().hex[:8]
         await rerender(interaction)
 
@@ -509,6 +540,7 @@ class AddRuleFlow:
                 interaction, "No writable channels",
                 f"I can't forward into any channel in **{target.name}**. Grant me "
                 f"{_REQUIRED_DEST_PERMS_TEXT} there, or pick another server.",
+                art=ART_ERROR,
             )
             return
 
@@ -716,14 +748,14 @@ class AddRuleFlow:
         # while the wizard was open.
         err = await self._validate_destination(self.dest_channel_id)
         if err:
-            await interaction.response.send_message(
-                view=build_notice_layout("Cannot use that channel", err), ephemeral=True,
+            await _send_art_notice(
+                interaction.response.send_message, interaction, "Cannot use that channel", err, ART_ERROR,
             )
             return
         err = self._validate_source(self.source_id)
         if err:
-            await interaction.response.send_message(
-                view=build_notice_layout("Cannot watch that channel", err), ephemeral=True,
+            await _send_art_notice(
+                interaction.response.send_message, interaction, "Cannot watch that channel", err, ART_ERROR,
             )
             return
 
@@ -757,26 +789,24 @@ class AddRuleFlow:
             await self._back_to_panel(interaction)
             if self.ctx.refresh_parent:
                 await self.ctx.refresh_parent()
-            await interaction.followup.send(
-                view=build_notice_layout(
-                    "Rule created",
-                    f"Now forwarding <#{rule_data['source_channel_id']}> to "
-                    f"<#{rule_data['destination_channel_id']}>.",
-                ),
-                ephemeral=True,
+            await _send_art_notice(
+                interaction.followup.send, interaction,
+                "Rule created",
+                f"Now forwarding <#{rule_data['source_channel_id']}> to "
+                f"<#{rule_data['destination_channel_id']}>.",
+                ART_ACTIVE,
             )
             return
 
         if reason == "limit_reached":
             limits = await guild_manager.get_guild_limits(str(self.guild.id))
             cap = limits.get("max_rules", 3)
-            await interaction.followup.send(
-                view=build_notice_layout(
-                    "Rule limit reached",
-                    f"You've hit the active-rule limit ({cap}). Delete a rule from the "
-                    "**Forwarding Rules** list, or pause one on the dashboard.",
-                ),
-                ephemeral=True,
+            await _send_art_notice(
+                interaction.followup.send, interaction,
+                "Rule limit reached",
+                f"You've hit the active-rule limit ({cap}). Delete a rule from the "
+                "**Forwarding Rules** list, or pause one on the dashboard.",
+                ART_LIMIT,
             )
         else:
             # An unexpected failure (add_rule raised or reported "error"), so the notice

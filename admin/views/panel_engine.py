@@ -29,6 +29,7 @@ from .base import (
     notice_container,
     SupportAwareModal,
 )
+from .panel_views import PictureSource, set_screen_picture
 
 
 @dataclass
@@ -81,6 +82,25 @@ class PanelNode:
                       whose only child is a picker opens with it already shown.
                       Every other child kind navigates exactly as before. False
                       keeps every screen exactly as it was.
+        picture:      Optional, default None. A square image shown as the thumbnail
+                      beside the first text of this node's own screens: the overview
+                      (root node), a menu page (inline pickers included), and every
+                      leaf editor screen and its steps (the select, modal trigger,
+                      dual modal, file upload, dict editor and its channel/role
+                      steps, paginated list pages, grouped select steps). A
+                      filesystem path, or a zero-argument callable returning a path
+                      or None, resolved on every draw. Sent as an attachment
+                      (``attachment://<name>``), uploaded with each draw of a
+                      pictured screen (replacing the message's files, so never
+                      stacked), removed on a screen without one. Drawn without
+                      it (and with no error) in a DM, without Attach Files, when
+                      the file is missing, unreadable or not a png, jpg, gif or
+                      webp image, or when Discord refuses the upload (403, 413,
+                      40005: the screen is sent once more without it, and that
+                      picture is not tried again in the panel session).
+                      Never a hosted URL. Not shown on modals, notices, confirm
+                      prompts or an action node's own screens (its handler draws
+                      those). None draws every screen exactly as before.
     """
 
     key: str
@@ -303,6 +323,10 @@ class PanelNode:
     # Status, Export, Publish, Reset, Purge, premium activation - which have no stored
     # value and must not inflate the badge. Set False to force-exclude any node.
     counts_as_setting: Optional[bool] = None
+
+    # Optional picture for this node's own screens (see the class docstring): a path,
+    # or a zero-argument callable returning a path or None. None = no picture.
+    picture: Optional[PictureSource] = None
 
 
 @dataclass
@@ -698,7 +722,7 @@ def build_menu_view(
 
     builder.add_item(row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 def _select_nonce() -> str:
@@ -968,7 +992,7 @@ def build_select_view(
 
     builder.add_item(btn_row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 def build_select_block(
@@ -1178,7 +1202,7 @@ def build_modal_trigger_view(
     back_row.add_item(back_btn)
     builder.add_item(back_row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 # -- Dual-field modal input support --------------------------------------------
@@ -1459,7 +1483,7 @@ def build_overview_view(
         builder.add_separator()
         builder.add_text(footer_text)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(root_node, "picture", None))
 
 
 def build_dual_modal_trigger_view(
@@ -1543,7 +1567,7 @@ def build_dual_modal_trigger_view(
     back_row.add_item(back_btn)
     builder.add_item(back_row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 # -- Dict Editor --------------------------------------------------------------
@@ -1747,7 +1771,7 @@ def build_dict_editor_view(
     back_btn.callback = on_back
     builder.add_action_row(back_btn)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 def build_dict_key_channel_view(
@@ -1811,7 +1835,7 @@ def build_dict_key_channel_view(
     back_btn.callback = on_back
     builder.add_action_row(back_btn)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 def build_dict_value_role_view(
@@ -1885,7 +1909,7 @@ def build_dict_value_role_view(
     back_btn.callback = on_back
     builder.add_action_row(back_btn)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 # -- File Upload --------------------------------------------------------------
@@ -2014,7 +2038,7 @@ def build_file_upload_view(
     back_row.add_item(back_btn)
     builder.add_item(back_row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 # -- Paginated list -----------------------------------------------------------
@@ -2139,7 +2163,7 @@ def build_paginated_list_view(
 
     builder.add_item(nav_row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
 
 def build_confirm_view(
@@ -2247,4 +2271,4 @@ def build_grouped_region_view(
     back_row.add_item(back_btn)
     builder.add_item(back_row)
 
-    return builder.build()
+    return set_screen_picture(builder.build(), getattr(node, "picture", None))

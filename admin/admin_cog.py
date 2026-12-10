@@ -23,6 +23,7 @@ import time
 import uuid
 import logging
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from typing import Optional
 
 import discord
@@ -90,7 +91,7 @@ from .views.base import (
     notice_container,
     with_support_line,
 )
-from .views.panel_views import PanelSession
+from .views.panel_views import PANEL_SESSION_ATTR, PanelSession, ScreenPicture
 from .setup_notice import panel_access_role_phrase
 
 logger = logging.getLogger("AdminCog")
@@ -102,6 +103,20 @@ logger = logging.getLogger("AdminCog")
 # kind draws only through _send_or_edit, which also draws on an interaction
 # that was acknowledged first.
 _ANSWERS_ITSELF_KINDS = frozenset({"modal_input", "action"})
+
+# The panel session an action handler (``on_run`` / ``list_extra_action``) was
+# started from, while the engine awaits it. ``_send_or_edit`` falls back to it for a
+# layout the handler did not register, so a handler's first screen, which replaces
+# the menu or list it was opened from, removes that screen's picture.
+_ACTION_SESSION: ContextVar[Optional[PanelSession]] = ContextVar("eos_admin_action_session", default=None)
+
+
+def _take_msg2_picture(session) -> Optional[ScreenPicture]:
+    """Hand over the picture tracker of the message 2 being replaced (see
+    ``PanelSession.take_msg2_picture``), or None for a session without picture
+    tracking, whose old message 2 is then closed with the plain edit."""
+    take = getattr(session, "take_msg2_picture", None)
+    return take() if take is not None else None
 
 
 def _bold_name(entity) -> str:
@@ -200,7 +215,7 @@ class _InlinePickerPage:
                 return
         self.open = None
         refreshed = await self.build_view()
-        await inter.edit_original_response(view=self.cog._rebind_session_view(self.session, refreshed))
+        await self.cog._draw(inter.edit_original_response, self.cog._rebind_session_view(self.session, refreshed), session=self.session, interaction=inter)
 
     async def pick(self, inter, child) -> None:
         """A picker child picked from the category dropdown: draw it open. If it
@@ -213,9 +228,9 @@ class _InlinePickerPage:
         self.open = None
         view = self.cog._rebind_session_view(self.session, await self.build_view())
         if inter.response.is_done():
-            await inter.edit_original_response(view=view)
+            await self.cog._draw(inter.edit_original_response, view, session=self.session, interaction=inter)
         else:
-            await inter.response.edit_message(view=view)
+            await self.cog._draw(inter.response.edit_message, view, session=self.session, interaction=inter)
         await inter.followup.send(
             view=build_failure_notice_layout("Something went wrong", f"Could not open **{child.label}**."),
             ephemeral=True,
@@ -400,7 +415,7 @@ class AdminCog(commands.Cog):
             await set_setting("hide_setup_guide", new_hidden, guild.id)
 
             layout = await _build_overview()
-            await toggle_interaction.edit_original_response(view=self._rebind_session_view(session, layout))
+            await self._draw(toggle_interaction.edit_original_response, self._rebind_session_view(session, layout), session=session, interaction=toggle_interaction, screen="msg1")
 
         async def on_toggle_details(toggle_interaction: discord.Interaction):
             if not self._check_cooldown(admin_id, "details_toggle", guild.id):
@@ -413,7 +428,7 @@ class AdminCog(commands.Cog):
             await self._ack(toggle_interaction, "overview details toggle")
             details_state["expanded"] = not details_state["expanded"]
             layout = await _build_overview()
-            await toggle_interaction.edit_original_response(view=self._rebind_session_view(session, layout))
+            await self._draw(toggle_interaction.edit_original_response, self._rebind_session_view(session, layout), session=session, interaction=toggle_interaction, screen="msg1")
 
         async def on_main_select(sel_interaction: discord.Interaction, child_key: str):
             child = MAIN_PANEL.children.get(child_key)
@@ -433,7 +448,7 @@ class AdminCog(commands.Cog):
                     # Answer first: the refusal redraws message 1 in place.
                     await self._ack(sel_interaction, f"{child_key} (locked)")
                     refreshed = await _build_overview()
-                    await sel_interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
+                    await self._draw(sel_interaction.edit_original_response, self._rebind_session_view(session, refreshed), session=session, interaction=sel_interaction, screen="msg1")
                     await sel_interaction.followup.send(view=notice, ephemeral=True)
                     return
 
@@ -445,7 +460,7 @@ class AdminCog(commands.Cog):
                 if denied_view is not None:
                     await self._ack(sel_interaction, f"{child_key} (pre_check)")
                     refreshed = await _build_overview()
-                    await sel_interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
+                    await self._draw(sel_interaction.edit_original_response, self._rebind_session_view(session, refreshed), session=session, interaction=sel_interaction, screen="msg1")
                     await sel_interaction.followup.send(view=denied_view, ephemeral=True)
                     return
 
@@ -455,6 +470,9 @@ class AdminCog(commands.Cog):
             # messages: closing the previous message 2 and refreshing message 1.
             # Tracking is cleared now so the new message 2 is tracked cleanly.
             old_msg2 = session.msg2_message
+            # The new message 2 starts with no picture; the old one keeps its own
+            # tracker so its close below removes whatever picture it carries.
+            old_msg2_picture = _take_msg2_picture(session)
             if old_msg2 is not None:
                 session.clear_msg2()
 
@@ -477,8 +495,10 @@ class AdminCog(commands.Cog):
                 # Auto-close the previous message 2.
                 if old_msg2 is not None:
                     try:
-                        await old_msg2.edit(
-                            view=create_empty_layout("Setting closed. Use the overview above to continue.")
+                        await self._draw(
+                            old_msg2.edit,
+                            create_empty_layout("Setting closed. Use the overview above to continue."),
+                            tracker=old_msg2_picture,
                         )
                     except Exception:
                         pass  # Message may have been deleted or interaction expired
@@ -488,7 +508,7 @@ class AdminCog(commands.Cog):
                 # and re-picking the same category won't re-fire the interaction.
                 try:
                     refreshed = await _build_overview()
-                    await interaction.edit_original_response(view=self._rebind_session_view(session, refreshed))
+                    await self._draw(interaction.edit_original_response, self._rebind_session_view(session, refreshed), session=session, interaction=interaction, screen="msg1")
                 except Exception as e:
                     logger.debug(f"Could not refresh overview select state: {e}")
 
@@ -532,7 +552,7 @@ class AdminCog(commands.Cog):
         layout = await _build_overview()
         # Deferred above, so edit the original (thinking) response into the panel
         # instead of send_message. This is the message edit_original_response targets.
-        await interaction.edit_original_response(view=layout)
+        await self._draw(interaction.edit_original_response, layout, session=session, interaction=interaction, screen="msg1")
         session.touch()
 
     # -- Category Menu on Message 2 --------------------------------------------
@@ -561,7 +581,7 @@ class AdminCog(commands.Cog):
         async def refresh_nav():
             try:
                 new_view = await build_overview()
-                await original_interaction.edit_original_response(view=self._rebind_session_view(session, new_view))
+                await self._draw(original_interaction.edit_original_response, self._rebind_session_view(session, new_view), session=session, interaction=original_interaction, screen="msg1")
             except Exception as e:
                 logger.debug(f"Could not refresh overview after save: {e}")
 
@@ -661,10 +681,12 @@ class AdminCog(commands.Cog):
         async def on_back(back_interaction: discord.Interaction):
             # Dismiss message 2
             session.clear_msg2()
-            await back_interaction.response.edit_message(
-                view=create_empty_layout(
+            await self._draw(
+                back_interaction.response.edit_message,
+                create_empty_layout(
                     "Setting closed. Use the overview above to continue."
-                )
+                ),
+                session=session, interaction=back_interaction,
             )
 
         async def on_toggle(toggle_interaction: discord.Interaction):
@@ -733,7 +755,10 @@ class AdminCog(commands.Cog):
         # Send as new followup (message 2)
         session.register_view(layout)
         self._log_answer_time(sel_interaction, f"{category_node.key} (message 2)")
-        await sel_interaction.response.send_message(view=layout, ephemeral=True)
+        await self._draw(
+            sel_interaction.response.send_message, layout,
+            session=session, interaction=sel_interaction, new_message=True, ephemeral=True,
+        )
         session.set_msg2(layout, await sel_interaction.original_response())
 
     # -- Top-level leaf on Message 2 --------------------------------------------
@@ -759,7 +784,7 @@ class AdminCog(commands.Cog):
         async def refresh_nav():
             try:
                 new_view = await build_overview()
-                await original_interaction.edit_original_response(view=self._rebind_session_view(session, new_view))
+                await self._draw(original_interaction.edit_original_response, self._rebind_session_view(session, new_view), session=session, interaction=original_interaction, screen="msg1")
             except Exception as e:
                 logger.debug(f"Could not refresh overview after save: {e}")
 
@@ -864,6 +889,7 @@ class AdminCog(commands.Cog):
             is_premium=await self._is_premium(guild.id),
             back_label=back_label,
         )
+        action_session = _ACTION_SESSION.set(session)
         try:
             await node.on_run(self, interaction, guild, ctx)
         except Exception:
@@ -876,6 +902,8 @@ class AdminCog(commands.Cog):
                     await interaction.response.send_message(view=notice, ephemeral=True)
             except Exception:
                 logger.exception("failed to send action failure notice for %s", node.key)
+        finally:
+            _ACTION_SESSION.reset(action_session)
 
     # -- Node Kind Handlers ----------------------------------------------------
     # -- Menu nodes (on message 2, e.g. counting_roles sub-menu) ---------------
@@ -1022,10 +1050,12 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await cancel_interaction.response.edit_message(
-                    view=create_empty_layout(
+                await self._draw(
+                    cancel_interaction.response.edit_message,
+                    create_empty_layout(
                         "Setting closed. Use the overview above to continue."
-                    )
+                    ),
+                    session=session, interaction=cancel_interaction,
                 )
 
         async def on_toggle(toggle_interaction: discord.Interaction):
@@ -1209,8 +1239,10 @@ class AdminCog(commands.Cog):
                     # custom id or the client keeps the rejected choice highlighted
                     # (seen live 2026-08-22: the card re-rendered, the pick did not).
                     redraw = await _render(stored, select_nonce=uuid.uuid4().hex[:8])
-                    await save_interaction.edit_original_response(
-                        view=self._rebind_session_view(session, redraw)
+                    await self._draw(
+                        save_interaction.edit_original_response,
+                        self._rebind_session_view(session, redraw),
+                        session=session, interaction=save_interaction,
                     )
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not redraw select view after refusal: %s", http_exc)
@@ -1292,7 +1324,7 @@ class AdminCog(commands.Cog):
                         logger.exception("post_save_hook failed for node=%s", node.key)
                 new_layout = await _render(values)
                 try:
-                    await save_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(save_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=save_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh select view: %s", http_exc)
                 if node.post_save_hook and not inline:
@@ -1316,8 +1348,10 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         on_clear_fn = None
@@ -1342,7 +1376,7 @@ class AdminCog(commands.Cog):
                         action="clear", parent_node=parent_node,
                     )
                     new_layout = await _render([])
-                    await clear_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(clear_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=clear_interaction)
                     if refresh_parent:
                         await refresh_parent()
                 else:
@@ -1557,8 +1591,10 @@ class AdminCog(commands.Cog):
                     fresh = list(await node.get_values(guild.id)) if node.get_values else []
                     new_layout = await _render(fresh)
                     if _view_bi[0] is not None:
-                        await _view_bi[0].edit_original_response(
-                            view=self._rebind_session_view(session, new_layout)
+                        await self._draw(
+                            _view_bi[0].edit_original_response,
+                            self._rebind_session_view(session, new_layout),
+                            session=session, interaction=_view_bi[0],
                         )
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh select view after create: %s", http_exc)
@@ -1665,7 +1701,7 @@ class AdminCog(commands.Cog):
                             attempted=raw_value,
                             is_premium=await self._is_premium(guild.id),
                         )
-                        await button_interaction.edit_original_response(view=self._rebind_session_view(session, retry_layout))
+                        await self._draw(button_interaction.edit_original_response, self._rebind_session_view(session, retry_layout), session=session, interaction=button_interaction)
                     except discord.HTTPException as http_exc:
                         logger.warning("Could not rebuild modal trigger after validation fail: %s", http_exc)
                     return
@@ -1712,7 +1748,7 @@ class AdminCog(commands.Cog):
                 )
                 new_layout = build_modal_trigger_view(node, new_vals, guild, on_save, on_back, on_clear_fn, back_label, is_premium=await self._is_premium(guild.id))
                 try:
-                    await button_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(button_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=button_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh modal trigger view: %s", http_exc)
                 if node.post_save_hook:
@@ -1739,8 +1775,10 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         on_clear_fn = None
@@ -1764,7 +1802,7 @@ class AdminCog(commands.Cog):
                         action="clear", parent_node=parent_node,
                     )
                     new_layout = build_modal_trigger_view(node, [], guild, on_save, on_back, on_clear_fn, back_label, is_premium=await self._is_premium(guild.id))
-                    await clear_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(clear_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=clear_interaction)
                     if refresh_parent:
                         await refresh_parent()
                 else:
@@ -1815,7 +1853,7 @@ class AdminCog(commands.Cog):
                 )
                 new_layout = build_dual_modal_trigger_view(node, new_vals, guild, on_save, on_back, back_label, is_premium=await self._is_premium(guild.id))
                 try:
-                    await button_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(button_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=button_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh dual modal view: %s", http_exc)
                 if refresh_parent:
@@ -1837,8 +1875,10 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         layout = build_dual_modal_trigger_view(node, current_values, guild, on_save, on_back, back_label, is_premium=await self._is_premium(guild.id))
@@ -1934,7 +1974,7 @@ class AdminCog(commands.Cog):
                     is_premium=await self._is_premium(guild.id),
                 )
                 try:
-                    await button_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(button_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=button_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh file upload view: %s", http_exc)
                 if node.post_save_hook:
@@ -1958,8 +1998,10 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         on_clear_fn = None
@@ -1986,7 +2028,7 @@ class AdminCog(commands.Cog):
                         is_premium=await self._is_premium(guild.id),
                     )
                     try:
-                        await clear_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                        await self._draw(clear_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=clear_interaction)
                     except discord.HTTPException as http_exc:
                         logger.warning("Could not refresh file upload view after clear: %s", http_exc)
                     if refresh_parent:
@@ -2094,8 +2136,10 @@ class AdminCog(commands.Cog):
                 await resp_interaction.response.defer(ephemeral=True)
                 await resp_interaction.followup.send(view=notice_view, ephemeral=True)
             try:
-                await ui_interaction.edit_original_response(
-                    view=self._rebind_session_view(session, await _build_view())
+                await self._draw(
+                    ui_interaction.edit_original_response,
+                    self._rebind_session_view(session, await _build_view()),
+                    session=session, interaction=ui_interaction,
                 )
             except discord.HTTPException as http_exc:
                 logger.warning("Could not redraw dict editor after refusal: %s", http_exc)
@@ -2221,7 +2265,7 @@ class AdminCog(commands.Cog):
                 )
                 new_layout = await _build_view()
                 try:
-                    await ui_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(ui_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=ui_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh dict editor: %s", http_exc)
                 if refresh_parent:
@@ -2239,8 +2283,10 @@ class AdminCog(commands.Cog):
 
         async def on_picker_back(back_interaction: discord.Interaction):
             """Leave a picker step without changing anything - back to the entries."""
-            await back_interaction.response.edit_message(
-                view=self._rebind_session_view(session, await _build_view())
+            await self._draw(
+                back_interaction.response.edit_message,
+                self._rebind_session_view(session, await _build_view()),
+                session=session, interaction=back_interaction,
             )
 
         async def _open_value_modal(trigger_interaction, key, *, original_key, default_value=""):
@@ -2284,8 +2330,10 @@ class AdminCog(commands.Cog):
             """Run the value step for a key just chosen on a component screen."""
             if value_is_role:
                 layout = await _role_picker_layout(key, original_key, current_value)
-                await component_interaction.response.edit_message(
-                    view=self._rebind_session_view(session, layout)
+                await self._draw(
+                    component_interaction.response.edit_message,
+                    self._rebind_session_view(session, layout),
+                    session=session, interaction=component_interaction,
                 )
             else:
                 await _open_value_modal(
@@ -2314,7 +2362,7 @@ class AdminCog(commands.Cog):
                     back_label="Back",
                     is_premium=await self._is_premium(guild.id),
                 )
-                await bi.response.edit_message(view=self._rebind_session_view(session, layout))
+                await self._draw(bi.response.edit_message, self._rebind_session_view(session, layout), session=session, interaction=bi)
                 return
 
             if value_is_role:
@@ -2347,7 +2395,7 @@ class AdminCog(commands.Cog):
                         key, key if key in current else None, current.get(key),
                     )
                     try:
-                        await bi.edit_original_response(view=self._rebind_session_view(session, layout))
+                        await self._draw(bi.edit_original_response, self._rebind_session_view(session, layout), session=session, interaction=bi)
                     except discord.HTTPException as http_exc:
                         logger.warning("Could not open role picker for %s: %s", node.key, http_exc)
 
@@ -2392,7 +2440,7 @@ class AdminCog(commands.Cog):
                 layout = await _role_picker_layout(
                     str(original_key), original_key, current_value,
                 )
-                await bi.response.edit_message(view=self._rebind_session_view(session, layout))
+                await self._draw(bi.response.edit_message, self._rebind_session_view(session, layout), session=session, interaction=bi)
                 return
 
             if value_is_role:
@@ -2412,7 +2460,7 @@ class AdminCog(commands.Cog):
                     await mi.response.defer(ephemeral=True)
                     layout = await _role_picker_layout(key, original_key, current_value)
                     try:
-                        await bi.edit_original_response(view=self._rebind_session_view(session, layout))
+                        await self._draw(bi.edit_original_response, self._rebind_session_view(session, layout), session=session, interaction=bi)
                     except discord.HTTPException as http_exc:
                         logger.warning("Could not open role picker for %s: %s", node.key, http_exc)
 
@@ -2479,7 +2527,7 @@ class AdminCog(commands.Cog):
                 )
                 new_layout = await _build_view()
                 try:
-                    await remove_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(remove_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=remove_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh dict editor after remove: %s", http_exc)
                 if refresh_parent:
@@ -2504,8 +2552,10 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         layout = await _build_view()
@@ -2567,6 +2617,7 @@ class AdminCog(commands.Cog):
                 is_premium=is_premium,
                 back_label=back_label,
             )
+            action_session = _ACTION_SESSION.set(session)
             try:
                 await node.list_extra_action(self, extra_interaction, guild, ctx)
             except Exception:
@@ -2582,14 +2633,16 @@ class AdminCog(commands.Cog):
                         await extra_interaction.response.send_message(view=notice, ephemeral=True)
                 except Exception:
                     logger.exception("failed to send extra-action failure notice for %s", node.key)
+            finally:
+                _ACTION_SESSION.reset(action_session)
 
         async def on_list_prev(prev_interaction: discord.Interaction):
             page_state["page"] = max(0, page_state["page"] - 1)
-            await prev_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_list_layout()))
+            await self._draw(prev_interaction.response.edit_message, self._rebind_session_view(session, await _build_list_layout()), session=session, interaction=prev_interaction)
 
         async def on_list_next(next_interaction: discord.Interaction):
             page_state["page"] += 1
-            await next_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_list_layout()))
+            await self._draw(next_interaction.response.edit_message, self._rebind_session_view(session, await _build_list_layout()), session=session, interaction=next_interaction)
 
         async def on_list_back(back_interaction: discord.Interaction):
             if parent_node:
@@ -2602,8 +2655,10 @@ class AdminCog(commands.Cog):
                     session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         async def on_list_pick(pick_interaction: discord.Interaction, value: str):
@@ -2616,7 +2671,7 @@ class AdminCog(commands.Cog):
             )
             if chosen is None:
                 # Item already gone (deleted elsewhere / list refreshed) - re-render.
-                await pick_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_list_layout()))
+                await self._draw(pick_interaction.response.edit_message, self._rebind_session_view(session, await _build_list_layout()), session=session, interaction=pick_interaction)
                 return
 
             confirm_text = (
@@ -2654,7 +2709,7 @@ class AdminCog(commands.Cog):
                         action="delete", parent_node=parent_node,
                     )
                     try:
-                        await confirm_interaction.edit_original_response(view=self._rebind_session_view(session, await _build_list_layout()))
+                        await self._draw(confirm_interaction.edit_original_response, self._rebind_session_view(session, await _build_list_layout()), session=session, interaction=confirm_interaction)
                     except discord.HTTPException as http_exc:
                         logger.warning("Could not refresh paginated list: %s", http_exc)
                     if refresh_parent:
@@ -2669,7 +2724,7 @@ class AdminCog(commands.Cog):
                     )
 
             async def on_list_cancel(cancel_interaction: discord.Interaction):
-                await cancel_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_list_layout()))
+                await self._draw(cancel_interaction.response.edit_message, self._rebind_session_view(session, await _build_list_layout()), session=session, interaction=cancel_interaction)
 
             confirm_layout = build_confirm_view(
                 f"{action_label}?",
@@ -2679,7 +2734,7 @@ class AdminCog(commands.Cog):
                 confirm_label=action_label,
                 key=node.key,
             )
-            await pick_interaction.response.edit_message(view=self._rebind_session_view(session, confirm_layout))
+            await self._draw(pick_interaction.response.edit_message, self._rebind_session_view(session, confirm_layout), session=session, interaction=pick_interaction)
 
         layout = await _build_list_layout()
         if session:
@@ -2736,7 +2791,7 @@ class AdminCog(commands.Cog):
         async def on_region_pick(pick_interaction: discord.Interaction, region: str):
             state["region"] = region
             state["page"] = 0
-            await pick_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_items_layout()))
+            await self._draw(pick_interaction.response.edit_message, self._rebind_session_view(session, await _build_items_layout()), session=session, interaction=pick_interaction)
 
         async def on_region_back(back_interaction: discord.Interaction):
             if parent_node:
@@ -2747,23 +2802,25 @@ class AdminCog(commands.Cog):
                     refresh_parent=refresh_parent, session=session,
                 )
             else:
-                await back_interaction.response.edit_message(
-                    view=create_empty_layout(f"{node.label} configuration closed.")
+                await self._draw(
+                    back_interaction.response.edit_message,
+                    create_empty_layout(f"{node.label} configuration closed."),
+                    session=session, interaction=back_interaction,
                 )
 
         async def on_item_prev(prev_interaction: discord.Interaction):
             state["page"] = max(0, state["page"] - 1)
-            await prev_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_items_layout()))
+            await self._draw(prev_interaction.response.edit_message, self._rebind_session_view(session, await _build_items_layout()), session=session, interaction=prev_interaction)
 
         async def on_item_next(next_interaction: discord.Interaction):
             state["page"] += 1
-            await next_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_items_layout()))
+            await self._draw(next_interaction.response.edit_message, self._rebind_session_view(session, await _build_items_layout()), session=session, interaction=next_interaction)
 
         async def on_item_back(back_interaction: discord.Interaction):
             # Back from the item step returns to the group-picker step.
             state["region"] = None
             state["page"] = 0
-            await back_interaction.response.edit_message(view=self._rebind_session_view(session, await _build_region_layout()))
+            await self._draw(back_interaction.response.edit_message, self._rebind_session_view(session, await _build_region_layout()), session=session, interaction=back_interaction)
 
         async def on_item_pick(pick_interaction: discord.Interaction, value: str):
             if not self._check_cooldown(pick_interaction.user.id, node.key, guild.id):
@@ -2799,7 +2856,7 @@ class AdminCog(commands.Cog):
                     )
                 else:
                     try:
-                        await pick_interaction.edit_original_response(view=self._rebind_session_view(session, await _build_region_layout()))
+                        await self._draw(pick_interaction.edit_original_response, self._rebind_session_view(session, await _build_region_layout()), session=session, interaction=pick_interaction)
                     except discord.HTTPException as e:
                         # Best-effort UI refresh: the original response may be gone/expired.
                         logger.debug(
@@ -2915,7 +2972,7 @@ class AdminCog(commands.Cog):
                 # Refresh parent menu view (the menu's own builder)
                 new_layout = await rebuild()
                 try:
-                    await sel_interaction.edit_original_response(view=self._rebind_session_view(session, new_layout))
+                    await self._draw(sel_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=sel_interaction)
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not refresh inline-modal parent menu: %s", http_exc)
                 # Refresh message 1 navigation if needed
@@ -3316,25 +3373,69 @@ class AdminCog(commands.Cog):
         }
         return True
 
+    async def _draw(
+        self,
+        send: Callable[..., Awaitable],
+        view: discord.ui.LayoutView,
+        *,
+        session=None,
+        interaction: discord.Interaction | None = None,
+        screen: str = "msg2",
+        tracker=None,
+        new_message: bool = False,
+        **send_kwargs,
+    ):
+        """Draw a panel screen: ``send(view=view, **send_kwargs)``, where ``send`` is the
+        discord.py send or edit method of the message being drawn.
+
+        Every panel draw goes through here so a node's ``picture`` follows the screen
+        (see ``ScreenPicture``): drawn through the tracker of that message, message 1
+        (``screen="msg1"``) or message 2 (the default), or ``tracker`` when the caller
+        holds a specific one (the message 2 being closed after a new one opened).
+        ``interaction`` is what Attach Files is read from. ``new_message`` marks a send
+        that creates the message. Without a session, or a session that tracks no
+        pictures, this is exactly ``send(view=view, **send_kwargs)``.
+        """
+        if tracker is None and session is not None:
+            tracker = getattr(session, f"{screen}_picture", None)
+        if tracker is None:
+            return await send(view=view, **send_kwargs)
+        return await tracker.draw(
+            send, view, interaction=interaction, new_message=new_message, **send_kwargs,
+        )
+
     async def _send_or_edit(
         self,
         interaction: discord.Interaction,
         layout: discord.ui.LayoutView,
         edit: bool,
     ) -> None:
-        """Send a new followup message (message 2) or edit the current one."""
+        """Send a new followup message (message 2) or edit the current one.
+
+        The draw keeps a node's picture right (see ``_draw``) through the panel
+        session: the one ``layout`` was registered with (``PanelSession.register_view``
+        marks the view), else, for a layout an action handler built and did not
+        register, the session of the panel that started the handler while the engine
+        is awaiting it. With neither this is the plain draw it always was."""
+        session = getattr(layout, PANEL_SESSION_ATTR, None) or _ACTION_SESSION.get()
         if not interaction.response.is_done():
             self._log_answer_time(interaction, "message 2 draw")
         try:
             if interaction.response.is_done():
                 if edit:
-                    await interaction.edit_original_response(view=layout)
+                    await self._draw(interaction.edit_original_response, layout, session=session, interaction=interaction)
                 else:
-                    await interaction.followup.send(view=layout, ephemeral=True)
+                    await self._draw(
+                        interaction.followup.send, layout,
+                        session=session, interaction=interaction, new_message=True, ephemeral=True,
+                    )
             elif edit:
-                await interaction.response.edit_message(view=layout)
+                await self._draw(interaction.response.edit_message, layout, session=session, interaction=interaction)
             else:
-                await interaction.response.send_message(view=layout, ephemeral=True)
+                await self._draw(
+                    interaction.response.send_message, layout,
+                    session=session, interaction=interaction, new_message=True, ephemeral=True,
+                )
         except discord.HTTPException as http_exc:
             logger.warning("Could not send/edit msg2 layout: %s", http_exc)
 

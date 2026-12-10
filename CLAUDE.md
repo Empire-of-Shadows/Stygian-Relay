@@ -221,6 +221,35 @@ the fleet is vendored; relay matches it.
   itself is not already counted. Every new metric needs a label in
   `dashboard/frontend/src/components/staff/featureLabels.ts` (looked up by metric alone).
   `test_usage_success_counts.py` lists every registered command and fails on a new one.
+- **In-bot artwork goes out through `utils/assets.py` only** (wired 2026-12-09). Every
+  picture in `assets/relay/` is a square crest, so it is an embed's thumbnail or the
+  accessory beside a Components v2 notice's first text, as on `/help` (whose
+  `assets/help_*` crests stay in `commands/help/`). Each picture is an `ART_*` constant;
+  `send_with_art(send, ART_X, build, can_attach=...)` sends it: `relay_active.gif` "Rule
+  created" and `relay_error.png` the channel refusals ("Cannot use / watch that channel", "No
+  writable channels") and `relay_limit.png` "Rule limit reached", all in
+  `admin/settings/forwarding_actions.py` (`_send_art_notice`); `relay_paused.png` the
+  auto-pause notice (`forward.py` `_auto_deactivate_rule`); `relay_limit.png` "Premium has
+  ended" (`premium_lapse.py` `_post_to_log_channel`); `relay_premium.png` `/premium status`.
+  `privacy_shield.png` (`PrivacyPanelConfig.picture`, `commands/privacy/privacy_cog.py`) is
+  set as `relay_picture(ART_PRIVACY)`, a callable returning the path or None when the file is
+  missing; the vendored admin engine draws it and owns its Attach Files / DM / refusal /
+  replace / remove handling, uploading the file with each draw of a pictured screen.
+  `relay_allowlist.png` was deleted 2026-12-09 (owner ruling): a `modal_input` node reached
+  only from a dropdown never draws its own screen, so no member could ever see it. Fallback
+  rule (for `send_with_art`): without Attach Files (`interaction_can_attach` /
+  `channel_can_attach`), with the file missing (`relay_asset` / `relay_art_file` return
+  None), or when Discord refuses the send WITH the file for permissions (403) or size, the
+  message is sent exactly as `build()` made it, without art; any other failure is raised as
+  before, so the lapse notice's 403 = "nowhere" still holds for a channel that refuses even
+  the plain post. A fresh `discord.File` per send. Upload once: every `send_with_art` message
+  is a new message never edited; an edit WITHOUT `attachments=` keeps what the message has (no
+  re-upload), and `attachments=[new_file]` replaces the whole list (a different picture
+  replaces, never stacks) - checked in discord.py 2.7.1 for `message.edit` /
+  `edit_original_response` and `interaction.response.edit_message`. A forwarded copy of a
+  member's message never carries art. The Daily Limit Notice is plain text, so it has no
+  thumbnail slot and carries none. `test_relay_art.py` pins all of it and fails on a picture
+  in `assets/relay/` that no message uses.
 
 ## Forwarding switch, audit categories, migrations (2026-09-13)
 

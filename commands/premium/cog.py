@@ -24,6 +24,7 @@ from storage.premium import (
     SOURCE_INTERACTION,
     SOURCE_MANUAL,
 )
+from utils.assets import ART_PREMIUM, interaction_can_attach, send_with_art
 
 from . import events
 from .entitlements import normalize
@@ -389,7 +390,13 @@ class PremiumCog(commands.Cog):
         elif limits:
             embed.add_field(name="Max Rules", value=str(limits.get("max_rules", "-")), inline=True)
             embed.add_field(name="Daily Limit", value=str(limits.get("daily_limit", "-")), inline=True)
-        await interaction.followup.send(embed=embed, ephemeral=True)
+        # The premium crest as the thumbnail; without Attach Files here the answer is sent
+        # exactly as before, without it.
+        await send_with_art(
+            interaction.followup.send, ART_PREMIUM,
+            lambda: {"embed": embed.copy(), "ephemeral": True},
+            can_attach=interaction_can_attach(interaction),
+        )
 
     @premium_admin.command(name="reconcile", description="Force a premium reconciliation with Discord")
     async def reconcile(self, interaction: discord.Interaction):

@@ -48,6 +48,7 @@ from storage.bot_specific.relay.guild.guild_manager import (
     PremiumLapseOutcome,
 )
 from storage.premium import SCOPE_GUILD
+from utils.assets import ART_LIMIT, channel_can_attach, send_with_art
 
 logger = logging.getLogger(__name__)
 
@@ -277,7 +278,13 @@ class PremiumLapse(commands.Cog):
             )
             return NOTICE_NOWHERE
         try:
-            await channel.send(embed=embed)
+            # The limit crest as the thumbnail. A refusal of the send WITH the picture
+            # (no Attach Files) is sent again without it inside send_with_art, so only a
+            # refusal of the plain notice lands below as "nowhere".
+            await send_with_art(
+                channel.send, ART_LIMIT, lambda: {"embed": embed.copy()},
+                can_attach=channel_can_attach(channel),
+            )
         except (discord.Forbidden, discord.NotFound) as e:
             logger.warning(
                 f"Premium lapse notice not posted: the bot cannot post in log channel "

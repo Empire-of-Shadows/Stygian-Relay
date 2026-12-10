@@ -36,6 +36,7 @@ from .base import (
     safe_edit,
     with_support_line,
 )
+from .panel_views import PictureSource, ScreenPicture, set_screen_picture
 
 logger = logging.getLogger("PrivacyPanel")
 
@@ -85,6 +86,17 @@ class PrivacyPanelConfig:
     overview_extra: Optional[Callable[[int, int], Awaitable[str]]] = None
     delete_preflight: Optional[Callable[[int, Optional[int]], Awaitable[str]]] = None
     timeout: float = 120.0
+    # Optional picture shown as the thumbnail beside the panel's title on the
+    # Overview, Toggles and Delete Data screens and the deletion result: a path, or a
+    # zero-argument callable returning a path or None, resolved on every draw. Sent as
+    # an attachment (``attachment://<name>``), never a hosted URL. Uploaded with each
+    # draw of a pictured screen (replacing the message's files, never stacked);
+    # removed on Dismiss, expiry and the refusal or failure notice. Drawn without it
+    # (no error) in a DM, without Attach Files, when the file is missing or
+    # unreadable or not a png, jpg, gif or webp image, and when Discord refuses the
+    # upload (then not tried again on this panel). None draws every screen exactly
+    # as before.
+    picture: Optional[PictureSource] = None
 
 
 class _PrivacyLayoutView(SupportAwareLayoutView):
@@ -177,6 +189,8 @@ class PrivacySession:
         self._status_note: str = ""
         self._overview_extra_text: str = ""
         self._delete_preflight_text: str = ""
+        # Which picture the panel message carries (see ScreenPicture).
+        self._picture = ScreenPicture()
 
     @property
     def has_toggles(self) -> bool:
@@ -187,9 +201,15 @@ class PrivacySession:
         await self._load_initial_data()
         view = self._build_current_view()
         if interaction.response.is_done():
-            self.message = await interaction.followup.send(view=view, ephemeral=True, wait=True)
+            self.message = await self._picture.draw(
+                interaction.followup.send, view,
+                interaction=interaction, new_message=True, ephemeral=True, wait=True,
+            )
         else:
-            await interaction.response.send_message(view=view, ephemeral=True)
+            await self._picture.draw(
+                interaction.response.send_message, view,
+                interaction=interaction, new_message=True, ephemeral=True,
+            )
             self.message = await interaction.original_response()
 
     async def _load_initial_data(self) -> None:
@@ -307,7 +327,7 @@ class PrivacySession:
                     logger.exception("privacy delete preflight failed for user %s", self.user_id)
                     self._delete_preflight_text = ""
             view = self._build_current_view()
-            await interaction.response.edit_message(view=view)
+            await self._picture.draw(interaction.response.edit_message, view, interaction=interaction)
 
         return _callback
 
@@ -342,7 +362,7 @@ class PrivacySession:
                     "Could not save that change. Please try again."
                 )
             view = self._build_current_view()
-            await interaction.response.edit_message(view=view)
+            await self._picture.draw(interaction.response.edit_message, view, interaction=interaction)
 
         return _callback
 
@@ -350,14 +370,14 @@ class PrivacySession:
         self.toggle_scope_all = not self.toggle_scope_all
         self._status_note = ""
         view = self._build_current_view()
-        await interaction.response.edit_message(view=view)
+        await self._picture.draw(interaction.response.edit_message, view, interaction=interaction)
 
     async def _on_dismiss(self, interaction: discord.Interaction) -> None:
         self._closed = True
         if self._active_view is not None:
             self._active_view.stop()
         layout = create_empty_layout("Privacy panel dismissed.")
-        await interaction.response.edit_message(view=layout)
+        await self._picture.draw(interaction.response.edit_message, layout, interaction=interaction)
 
     def _make_delete_modal_callback(
         self, scope_guild_id: Optional[int], scope_label: str
@@ -380,7 +400,7 @@ class PrivacySession:
             if self._active_view is not None:
                 self._active_view.stop()
             result_view = self._build_result_view(result, scope_label)
-            await interaction.edit_original_response(view=result_view)
+            await self._picture.draw(interaction.edit_original_response, result_view, interaction=interaction)
         except PrivacyDeleteRefused as refused:
             # Not an error: the bot deleted nothing and says why. The panel
             # closes on the reason; /privacy can be opened again at any time.
@@ -391,8 +411,10 @@ class PrivacySession:
             if self._active_view is not None:
                 self._active_view.stop()
             try:
-                await interaction.edit_original_response(
-                    view=build_notice_layout("Data Not Deleted", str(refused))
+                await self._picture.draw(
+                    interaction.edit_original_response,
+                    build_notice_layout("Data Not Deleted", str(refused)),
+                    interaction=interaction,
                 )
             except discord.HTTPException as exc:
                 logger.warning("could not show the privacy delete refusal: %s", exc)
@@ -406,7 +428,7 @@ class PrivacySession:
                 "Deletion Failed",
                 "An error occurred while deleting your data. Please try again later.",
             )
-            await interaction.edit_original_response(view=failure_view)
+            await self._picture.draw(interaction.edit_original_response, failure_view, interaction=interaction)
 
     async def _handle_timeout(self, timed_out_view: _PrivacyLayoutView) -> None:
         if self._closed or timed_out_view is not self._active_view:
@@ -416,7 +438,9 @@ class PrivacySession:
             expired = create_empty_layout(
                 "This privacy panel has expired. Use `/privacy` again to open a new one."
             )
-            await safe_edit(self.message, view=expired)
+            # The expired notice has no picture: one on the message is removed.
+            if await safe_edit(self.message, view=expired, **self._picture.clearing_kwargs()):
+                self._picture.forget()
 
     def _build_current_view(self) -> _PrivacyLayoutView:
         if self._active_view is not None:
@@ -432,7 +456,7 @@ class PrivacySession:
 
         view.add_item(self._build_nav_row())
         self._active_view = view
-        return view
+        return set_screen_picture(view, self.config.picture)
 
     def _populate_overview(self, view: _PrivacyLayoutView) -> None:
         container = discord.ui.Container(accent_color=READONLY_COLOR)
@@ -637,4 +661,4 @@ class PrivacySession:
                 container.add_item(discord.ui.Separator())
                 container.add_item(discord.ui.TextDisplay(result.footer.strip()))
         view.add_item(container)
-        return view
+        return set_screen_picture(view, self.config.picture)
