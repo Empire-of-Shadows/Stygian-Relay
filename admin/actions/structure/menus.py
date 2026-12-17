@@ -25,9 +25,11 @@ def menu_group(
     locked_children: Optional[Callable] = None,
     lock_reason: str = "",
     premium_label: Optional[str] = None,
+    enforce_permissions: bool = False,
 ) -> PanelNode:
     """A menu node holding child nodes. ``toggle_path`` wires a feature on/off toggle
-    backed by that config bool."""
+    backed by that config bool. ``enforce_permissions`` opts the menu into the
+    whole-feature permission check (see ``PanelNode.enforce_permissions``)."""
     toggle_get = toggle_set = None
     if toggle_path is not None:
         toggle_get, toggle_set = bool_toggle(toggle_path)
@@ -37,4 +39,5 @@ def menu_group(
         toggle_get=toggle_get, toggle_set=toggle_set,
         locked_children=locked_children, lock_reason=lock_reason,
         premium_label=premium_label,
+        enforce_permissions=enforce_permissions,
     )

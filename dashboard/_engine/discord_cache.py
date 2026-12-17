@@ -78,6 +78,9 @@ PERMISSION_BITS: Dict[str, int] = {
     "attach_files": 1 << 15,
     "read_message_history": 1 << 16,
     "mention_everyone": 1 << 17,
+    # EcomRebuild's Weekly Active Counter category needs it (the bot manages and
+    # locks a voice channel there); added 2026-12-17.
+    "connect": 1 << 20,
     "manage_roles": 1 << 28,
     "manage_threads": 1 << 34,
     "create_public_threads": 1 << 35,

@@ -279,6 +279,12 @@ CORE_NODE = PanelNode(
     description="Manager role and log channel.",
     # Picker settings open on this page, under the settings list.
     inline_pickers=True,
+    # The Log Channel is checked when it is picked; this re-checks the STORED one on
+    # every draw and says what the bot has lost since (2026-12-17, the fleet's
+    # whole-feature permission check). The page has no switch, so it is a note only:
+    # nothing is refused. It matters here because the log channel is where the bot
+    # reports a rule it paused, and those sends swallow their errors.
+    enforce_permissions=True,
     children={
         # Deliberately NO requires_role_manage on manager_role: the bot never
         # assigns or edits this role - it only checks membership - and the

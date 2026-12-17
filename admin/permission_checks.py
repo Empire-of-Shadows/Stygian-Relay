@@ -280,3 +280,218 @@ def check_role_permissions(
         return True, None
 
     return check_assignable_role(guild, role_id)
+
+
+# -- Whole-feature checks (2026-12-17) --------------------------------------
+#
+# The checks above run when ONE value is saved. A feature can still be switched
+# on, or left on, while the bot cannot do its job: the permission was removed
+# after the channel was picked, or the feature was enabled later through a
+# different screen. `feature_permission_problems` re-runs the same per-node
+# declarations against what is STORED, so the enable press and the feature's
+# own page can say so. It only reports missing permissions: a stored channel or
+# role that no longer exists is skipped, because that is a "not configured"
+# problem the feature's own summary already covers.
+
+def check_guild_permissions(
+    node: PanelNode,
+    guild: discord.Guild,
+) -> tuple[bool, str | None]:
+    """Check that the bot holds every server-wide permission listed on
+    ``node.required_guild_perms`` (None or empty -> no check).
+
+    For features that need a permission no picked channel carries, such as
+    Kick Members. Returns (True, None) if OK, (False, error_message) otherwise.
+    """
+    required = node.required_guild_perms
+    if not required:
+        return True, None
+    perms = guild.me.guild_permissions
+    missing = [name for name in required if not getattr(perms, name, False)]
+    if not missing:
+        return True, None
+    missing_display = ", ".join(f"**{_display(p)}**" for p in missing)
+    return False, (
+        f"The bot is missing server permissions:\n"
+        f"{missing_display}\n\n"
+        f"Grant them to the bot's role in Server Settings > Roles, then try again."
+    )
+
+
+def _as_id(raw) -> int | None:
+    """A stored snowflake as an int, or None for anything that is not one."""
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+async def _node_permission_problems(node: PanelNode, guild: discord.Guild) -> list[str]:
+    """Problems for one node's own declarations against its stored values."""
+    problems: list[str] = []
+
+    ok, err = check_guild_permissions(node, guild)
+    if not ok:
+        problems.append(err)
+
+    if node.kind == "channel_select" and node.required_channel_perms and node.get_values:
+        for raw in await node.get_values(guild.id) or []:
+            channel_id = _as_id(raw)
+            if channel_id is None or guild.get_channel(channel_id) is None:
+                continue
+            ok, err = check_channel_permissions(node, guild, channel_id)
+            if not ok:
+                problems.append(err)
+
+    elif node.kind == "role_select" and node.requires_role_manage and node.get_values:
+        for raw in await node.get_values(guild.id) or []:
+            role_id = _as_id(raw)
+            if role_id is None or guild.get_role(role_id) is None:
+                continue
+            ok, err = check_role_permissions(node, guild, role_id)
+            if not ok:
+                problems.append(err)
+
+    elif node.kind == "dict_editor" and node.dict_get_values:
+        channel_keys = node.dict_key_kind == "channel" and bool(node.required_channel_perms)
+        role_values = node.dict_value_kind == "role"
+        if channel_keys or role_values:
+            entries = await node.dict_get_values(guild.id) or {}
+            for key, value in entries.items():
+                if channel_keys:
+                    channel_id = _as_id(key)
+                    if channel_id is not None and guild.get_channel(channel_id) is not None:
+                        ok, err = check_channel_permissions(node, guild, channel_id)
+                        if not ok:
+                            problems.append(err)
+                if role_values:
+                    role_id = _as_id(value)
+                    if role_id is not None and guild.get_role(role_id) is not None:
+                        ok, err = check_assignable_role(guild, role_id)
+                        if not ok:
+                            problems.append(err)
+
+    return problems
+
+
+async def feature_permission_problems(node: PanelNode, guild: discord.Guild) -> list[str]:
+    """Every permission the bot is missing for a feature's STORED settings.
+
+    Inputs:
+        node:  The feature's node: a menu (its own ``required_guild_perms`` plus
+               every direct child's declarations) or a single leaf.
+        guild: Guild being checked.
+
+    Reads each child's stored value through its own getter and runs the same
+    checks a save runs (``required_channel_perms``, ``requires_role_manage``,
+    ``required_guild_perms``, a dict_editor's channel keys and role values).
+    Child menus are not descended into: a nested menu is its own feature with
+    its own switch. What the feature needs from elsewhere in the panel is named
+    in ``node.permission_requires``: each PanelNode there is checked as a feature
+    of its own (so a whole menu may be named), each callable is awaited with the
+    guild and returns its problems. Returns the problems in child order, without
+    duplicates; an empty list means nothing is missing. A getter that raises is
+    not caught here: the caller decides what an unreadable setting means.
+    """
+    problems = await _node_permission_problems(node, guild)
+    if node.kind == "menu":
+        for child in node.children.values():
+            if child.kind == "menu":
+                continue
+            problems.extend(await _node_permission_problems(child, guild))
+    for extra in node.permission_requires or ():
+        if isinstance(extra, PanelNode):
+            problems.extend(await feature_permission_problems(extra, guild))
+        else:
+            problems.extend(await extra(guild) or [])
+    return list(dict.fromkeys(problems))
+
+
+def join_permission_problems(problems: list[str]) -> str:
+    """Several problem messages as one notice body (plain paragraphs)."""
+    return "\n\n".join(problems)
+
+
+def requirement(
+    key: str,
+    *,
+    guild_perms: list[str] | None = None,
+    channel_perms: list[str] | None = None,
+    get_channels=None,
+) -> PanelNode:
+    """A node that only carries a permission need, for the whole-feature check.
+
+    For a need no panel node declares: a server-wide permission one switch uses
+    (``guild_perms``), or an extra permission in a channel another node stores
+    (``channel_perms`` with ``get_channels``, async (guild_id) -> list of ids).
+    Never placed in a panel tree; pass it to ``switch_on_validator`` or
+    ``feature_permission_problems``.
+    """
+    return PanelNode(
+        key=key, label=key,
+        kind="channel_select" if channel_perms else "requirement",
+        required_guild_perms=list(guild_perms) if guild_perms else None,
+        required_channel_perms=list(channel_perms) if channel_perms else None,
+        get_values=get_channels,
+    )
+
+
+def switch_on_validator(get_current, *checks, on_value: str = "true"):
+    """A ``value_validator`` for a single on/off option_select.
+
+    Inputs:
+        get_current: async (guild_id) -> the stored selection (a list).
+        checks:      What switching on needs. Each is a PanelNode (checked with
+                     ``feature_permission_problems``: a real panel leaf, a menu,
+                     or a ``requirement``), or an async (guild) -> list[str] of
+                     problems for a need that depends on other settings.
+        on_value:    The option value that means "on".
+
+    The returned validator refuses the save only when the switch goes from off
+    to ``on_value`` and a check finds a missing permission. Already on, or
+    switching off, is never refused.
+    """
+    async def _validate(guild: discord.Guild, values: list) -> str | None:
+        if not values or str(values[0]) != on_value:
+            return None
+        if on_value in {str(v) for v in await get_current(guild.id) or []}:
+            return None
+        problems: list[str] = []
+        for check in checks:
+            if isinstance(check, PanelNode):
+                problems.extend(await feature_permission_problems(check, guild))
+            else:
+                problems.extend(await check(guild) or [])
+        return join_permission_problems(list(dict.fromkeys(problems))) or None
+
+    return _validate
+
+
+def feature_enable_validator(features: dict[str, PanelNode], get_enabled):
+    """A ``value_validator`` for an option_select that switches features on and off.
+
+    Inputs:
+        features:    {option value: that feature's PanelNode}. Options without an
+                     entry are never checked.
+        get_enabled: async (guild_id) -> the option values enabled right now.
+
+    The returned validator refuses the save when a feature that is being
+    switched ON (picked now, not enabled before) has a permission problem, with
+    the same wording the feature's own Enable button gives. Features already on
+    are left alone, so an unrelated change on the same screen is never blocked
+    by an old problem.
+    """
+    async def _validate(guild: discord.Guild, values: list) -> str | None:
+        already = {str(v) for v in await get_enabled(guild.id) or []}
+        problems: list[str] = []
+        for value in values:
+            feature = features.get(str(value))
+            if feature is None or str(value) in already:
+                continue
+            found = await feature_permission_problems(feature, guild)
+            if found:
+                problems.append(f"**{feature.label}** cannot be enabled yet.")
+                problems.extend(found)
+        return join_permission_problems(list(dict.fromkeys(problems))) or None
+
+    return _validate

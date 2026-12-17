@@ -146,6 +146,15 @@ the fleet is vendored; relay matches it.
   the engine's `value_validator` hook on the node, calling the vendored
   `check_delegation_role`. The inbound allowlist is capped at the panel text
   box (`INBOUND_TEXT_MAX`, 2000 characters joined) so the panel screen always opens.
+- **The Core page shows a "Missing permissions" note** (2026-12-17, the fleet's whole-feature
+  permission check). No menu here has an Enable button, and a rule's destination is checked
+  per rule (a failing rule is paused and reported), so the only stored channel with declared
+  permissions is the Log Channel. `CORE_NODE` sets `enforce_permissions=True`, so the page
+  re-checks the STORED log channel on every draw and says what the bot has lost since.
+  Nothing is refused by it, the two feature switches need nothing in Discord, and the
+  dashboard needs no mirror (a changed log channel is already checked). A menu that later
+  gains an Enable switch must set the flag: `test_panel_enable_permissions.py` fails
+  otherwise.
 - **No role is handed out to members.** The only role the bot assigns is the premium role,
   synced to the guild OWNER only (`commands/premium/cog.py::_sync_roles`), which the owner ruled
   out of the fleet's dangerous-role rule (2026-11-21). The Manager Role is a gating role. So the

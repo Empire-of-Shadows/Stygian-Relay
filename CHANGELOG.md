@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-12-17 (missing permissions in the log channel)
+
+### Changed
+- **The Core page now tells you when the bot has lost a permission in your Log Channel.** If
+  the bot can no longer see, post or embed there, the page in `/admin panel` says which
+  permission is missing. Before, the reports about paused rules and premium changes just
+  stopped arriving with no word to anyone.
+
 ## [Unreleased] - 2026-12-17 (holiday artwork on the dashboard)
 
 ### Added

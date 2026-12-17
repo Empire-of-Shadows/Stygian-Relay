@@ -49,6 +49,8 @@ from .permission_checks import (
     check_bot_guild_permission,
     check_channel_permissions,
     check_role_permissions,
+    feature_permission_problems,
+    join_permission_problems,
 )
 from .actions.discord_objects.create import (
     channel_kind_for_types,
@@ -629,6 +631,7 @@ class AdminCog(commands.Cog):
                 guild=guild,
                 is_premium=await self._is_premium(guild.id),
                 description_override=await self._resolve_async_description(category_node, guild),
+                permission_warning=await self._permission_warning(category_node, guild, new_toggle),
                 active_key=active_key,
                 active_items=active_items,
             )
@@ -737,7 +740,7 @@ class AdminCog(commands.Cog):
             # Answer first: the write and the bot's toggle callback may be slow.
             await self._ack(toggle_interaction, f"{category_node.key} toggle")
             current = await category_node.toggle_get(guild.id)
-            refusal = await self._toggle_refusal(category_node, guild.id, not current)
+            refusal = await self._toggle_refusal(category_node, guild, not current)
             if refusal is not None:
                 await toggle_interaction.followup.send(view=refusal, ephemeral=True)
                 return
@@ -790,6 +793,7 @@ class AdminCog(commands.Cog):
             guild=guild,
             is_premium=await self._is_premium(guild.id),
             description_override=await self._resolve_async_description(category_node, guild),
+            permission_warning=await self._permission_warning(category_node, guild, toggle_state),
         )
         # Send as new followup (message 2)
         session.register_view(layout)
@@ -1005,6 +1009,7 @@ class AdminCog(commands.Cog):
                 is_premium=await self._is_premium(guild.id),
                 breadcrumb=breadcrumb,
                 description_override=await _resolve_menu_description(),
+                permission_warning=await self._permission_warning(node, guild, new_toggle),
                 active_key=active_key,
                 active_items=active_items,
             )
@@ -1122,7 +1127,7 @@ class AdminCog(commands.Cog):
             # Answer first: the write and the bot's toggle callback may be slow.
             await self._ack(toggle_interaction, f"{node.key} toggle")
             current = await node.toggle_get(guild.id)
-            refusal = await self._toggle_refusal(node, guild.id, not current)
+            refusal = await self._toggle_refusal(node, guild, not current)
             if refusal is not None:
                 await toggle_interaction.followup.send(view=refusal, ephemeral=True)
                 return
@@ -1169,6 +1174,7 @@ class AdminCog(commands.Cog):
             is_premium=await self._is_premium(guild.id),
             breadcrumb=breadcrumb,
             description_override=await _resolve_menu_description(),
+            permission_warning=await self._permission_warning(node, guild, toggle_state),
         )
         if session:
             session.register_view(layout)
@@ -3362,26 +3368,59 @@ class AdminCog(commands.Cog):
             await self._ack(interaction, target.key)
 
     async def _toggle_refusal(
-        self, node: PanelNode, guild_id: int, new_state: bool,
+        self, node: PanelNode, guild: discord.Guild, new_state: bool,
     ) -> discord.ui.LayoutView | None:
         """The notice refusing a toggle press, or None to let it through.
 
         Asks the node's optional ``toggle_guard`` (async (guild_id, new_state) ->
         reason or None). A reason is shown as is and nothing is written. A guard
         that fails refuses with the engine's failure notice, since the switch
-        could not be checked."""
-        if node.toggle_guard is None:
+        could not be checked.
+
+        Then, for a menu that opted in with ``enforce_permissions``, switching ON
+        is refused while the bot is missing a permission its stored settings
+        need (``feature_permission_problems``). Switching off is never refused
+        for permissions. A check that fails refuses the same way a failing guard
+        does."""
+        if node.toggle_guard is not None:
+            try:
+                reason = await node.toggle_guard(guild.id, new_state)
+            except Exception:
+                logger.exception("toggle_guard failed for %s", node.key)
+                return build_failure_notice_layout(
+                    "Failed to update", f"Could not update **{node.label}**.",
+                )
+            if reason:
+                return build_notice_layout("Cannot Enable" if new_state else "Cannot Disable", reason)
+        if new_state and node.enforce_permissions:
+            try:
+                problems = await feature_permission_problems(node, guild)
+            except Exception:
+                logger.exception("permission check failed for %s", node.key)
+                return build_failure_notice_layout(
+                    "Failed to update", f"Could not update **{node.label}**.",
+                )
+            if problems:
+                return build_notice_layout("Cannot Enable", join_permission_problems(problems))
+        return None
+
+    @staticmethod
+    async def _permission_warning(
+        node: PanelNode, guild: discord.Guild, toggle_state: bool | None,
+    ) -> str | None:
+        """The warning text for an ``enforce_permissions`` menu page, or None.
+
+        Shown only while the feature is on (or has no switch): a feature that is
+        off is told at the Enable press instead. A check that fails draws no
+        warning, so a page is never lost to it."""
+        if not node.enforce_permissions or toggle_state is False:
             return None
         try:
-            reason = await node.toggle_guard(guild_id, new_state)
+            problems = await feature_permission_problems(node, guild)
         except Exception:
-            logger.exception("toggle_guard failed for %s", node.key)
-            return build_failure_notice_layout(
-                "Failed to update", f"Could not update **{node.label}**.",
-            )
-        if not reason:
+            logger.exception("permission warning failed for %s", node.key)
             return None
-        return build_notice_layout("Cannot Enable" if new_state else "Cannot Disable", reason)
+        return join_permission_problems(problems) or None
 
     @staticmethod
     async def _run_toggle_callback(node: PanelNode, guild: discord.Guild, enabled: bool) -> bool:

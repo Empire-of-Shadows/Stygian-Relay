@@ -242,6 +242,24 @@ class PanelNode:
     #   AND outrank every role assigned through this node (role_select).
     required_channel_perms: list[str] | None = None
     requires_role_manage: bool = False
+    # required_guild_perms: discord.Permissions attribute names the bot must hold
+    #   SERVER-WIDE for this node's feature (e.g. "kick_members"), for needs no
+    #   picked channel carries. Only read by the whole-feature check below.
+    # enforce_permissions: (menu only) opt-in, default False. When True, the
+    #   engine re-checks the permission declarations of this menu and its direct
+    #   children against the STORED settings
+    #   (permission_checks.feature_permission_problems): pressing Enable is
+    #   refused with a "Cannot Enable" notice naming what is missing, and while
+    #   the feature is on its page shows the same text as a warning. False keeps
+    #   the toggle and the page exactly as they were.
+    # permission_requires: what this node's feature needs that is declared
+    #   somewhere else in the panel: other PanelNodes (a shared channels menu, a
+    #   nested menu of role pickers; each is checked as a feature of its own), or
+    #   async (guild) -> list[str] of problems. Read only by the whole-feature
+    #   check, so it does nothing without enforce_permissions or a validator.
+    required_guild_perms: list[str] | None = None
+    enforce_permissions: bool = False
+    permission_requires: list | None = None
 
     # Dashboard grouping for top-level children (see ADMIN_PANEL_STANDARD.md §7).
     # "main" renders above the disabled "── Feature Configurations ──" divider in
@@ -602,6 +620,7 @@ def build_menu_view(
     breadcrumb: str | None = None,
     active_key: str | None = None,
     active_items: list[discord.ui.Item] | None = None,
+    permission_warning: str | None = None,
 ) -> discord.ui.LayoutView:
     """Build an overview menu view for a PanelNode with kind="menu".
 
@@ -624,6 +643,10 @@ def build_menu_view(
         active_items:    That picker's items (from ``build_select_block``), drawn
                          inside the editable block directly below the category
                          dropdown. None (the default) draws nothing extra.
+        permission_warning: Text naming permissions the bot is missing for this
+                         feature's stored settings (an ``enforce_permissions``
+                         menu, resolved by the cog). Drawn as a notice block
+                         under the description. None (the default) draws nothing.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
@@ -657,6 +680,12 @@ def build_menu_view(
     # This is the "what this setting does" + premium-tier breakdown.
     if desc_text:
         builder.add_item(readonly_container(discord.ui.TextDisplay(desc_text)))
+
+    # Notice block: the feature is on but the bot is missing a permission it needs.
+    if permission_warning:
+        builder.add_item(notice_container(discord.ui.TextDisplay(
+            f"**Missing permissions**\n\n{permission_warning}"
+        )))
 
     # Editable block: admin-settable child summaries.
     # Each line shows the current value of a configurable child the user can edit.
