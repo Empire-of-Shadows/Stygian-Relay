@@ -284,7 +284,7 @@ the fleet is vendored; relay matches it.
   Discord answers 4xx; a failure records nothing and the next check retries; an unreadable
   record leaves the profile alone. A picture uploaded by hand in the Developer Portal stays
   until the wanted set next changes. `HOLIDAY_PROFILE_ART=off` in `docker/.env` stops the
-  cog touching the profile. Dashboard favicons are not switched. Pinned by
+  cog touching the profile. The dashboard's favicon and bot avatar follow the same calendar (see below). Pinned by
   `test_profile_art.py`.
 
 ## Forwarding switch, audit categories, migrations (2026-09-13)
@@ -467,3 +467,14 @@ the fleet is vendored; relay matches it.
   `bot_settings` at most once per `_RUNTIME_CONFIG_TTL_SECONDS` (60), and applies a new rate to
   live per-guild buckets.
 
+### Holiday favicon and avatar on the dashboard (`dashboard/holiday_brand.py`, 2026-12-17)
+
+The pages link fixed addresses (`/favicon.png`, `/favicon.ico`, `/brand/bot-avatar.svg`); on a holiday `spa_fallback` in `dashboard/app.py`
+answers them with the file from `assets/holidays/<holiday>/` (`favicons/` and
+`avatars/bot-avatar-transparent.svg`), so nothing in the frontend changes and no rebuild is
+needed. Same calendar as the bot (`utils.holiday_art.current_holiday`), no per-server switch: a favicon
+is one picture for the site. Those addresses are always sent `Cache-Control: no-cache`, on a
+holiday and off one, or the change would wait out a browser's cache. Off a holiday, a missing
+file or a failing calendar serves the standard file as before. The other brand marks have no
+holiday versions and do not switch. The calendar needs `pytz` in whichever requirements file
+`docker/Dockerfile.dashboard` installs. Pinned by `test_dashboard_holiday_brand.py`.

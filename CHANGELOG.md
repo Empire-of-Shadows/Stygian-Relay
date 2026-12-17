@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-17 (holiday artwork on the dashboard)
+
+### Added
+- **The web dashboard dresses up for the holidays too.** Its browser tab icon and the bot's
+  picture in the page header now follow the same dates as the bot: Halloween for all of October, Christmas from
+  December 1 to 25, and New Year from December 26 to January 3.
+
 ## [Unreleased] - 2026-12-17 (holiday artwork)
 
 ### Added

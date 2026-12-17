@@ -10,3 +10,4 @@ pydantic~=2.13.4         # request/response models in the rules + settings route
 loguru~=0.7.2            # required by the vendored storage.log, imported at dashboard startup
 backoff~=2.2.1           # importing storage.log runs storage/__init__.py, which pulls in the
                          # engine core (collection_manager -> backoff) at import time
+pytz~=2026.2             # the holiday calendar (dashboard/holiday_brand.py)
