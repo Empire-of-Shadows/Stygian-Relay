@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-12-16 (artwork without the ring)
+
+### Changed
+- **Stygian Relay's pictures no longer sit inside a dark card and ring.** Every picture the bot sends
+  now stands on its own with a clear background, and the picture itself is larger and easier
+  to read, on both dark and light Discord themes. The circular ring stays on the bot's profile
+  picture only. A few animations move a little less far than before so the picture stays big
+  for the whole loop. Nothing else about the messages changed.
+
 ## [Unreleased] - 2026-12-09 (relay artwork)
 
 ### Fixed
