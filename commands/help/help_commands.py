@@ -17,6 +17,8 @@ from discord import ui, app_commands
 from discord.ext import commands
 
 from commands.common.interaction_errors import SupportAwareViewMixin
+from utils.assets import art_path
+from utils.holiday_art import holiday_for_guild
 from commands.help.help_content import (
     CATEGORIES,
     CATEGORY_ORDER,
@@ -72,8 +74,12 @@ class RelayHelpView(SupportAwareViewMixin, ui.LayoutView):
         current_key: str = DEFAULT_CATEGORY,
         can_attach: bool = True,
         timeout: float = 300.0,
+        holiday: str | None = None,
     ):
         super().__init__(timeout=timeout)
+        # The holiday whose version of the page crest this server is shown, or None
+        # (utils/holiday_art.py: asked for when /help opens and on every category pick).
+        self.holiday = holiday
         self.bot = bot
         self.is_admin = is_admin
         category = CATEGORIES.get(current_key)
@@ -98,7 +104,10 @@ class RelayHelpView(SupportAwareViewMixin, ui.LayoutView):
         if category.thumbnail and self.can_attach:
             media = f"attachment://{category.thumbnail}"
             self.files = [
-                discord.File(ASSETS_DIR / category.thumbnail, filename=category.thumbnail)
+                discord.File(
+                    art_path(category.thumbnail, self.holiday) or ASSETS_DIR / category.thumbnail,
+                    filename=category.thumbnail,
+                )
             ]
         else:
             media = str(self.bot.user.display_avatar.url)
@@ -152,6 +161,7 @@ class RelayHelpView(SupportAwareViewMixin, ui.LayoutView):
             current_key=selected,
             can_attach=can_attach_files(interaction),
             timeout=self.timeout or 300.0,
+            holiday=await holiday_for_guild(getattr(interaction, "guild_id", None)),
         )
         await interaction.response.edit_message(
             view=refreshed, attachments=refreshed.files
@@ -195,7 +205,10 @@ class HelpCommands(commands.Cog):
     async def help(self, interaction: discord.Interaction):
         try:
             is_admin = await self._is_admin(interaction)
-            view = RelayHelpView(self.bot, is_admin, can_attach=can_attach_files(interaction))
+            view = RelayHelpView(
+                self.bot, is_admin, can_attach=can_attach_files(interaction),
+                holiday=await holiday_for_guild(getattr(interaction, "guild_id", None)),
+            )
             await interaction.response.send_message(
                 view=view, files=view.files, ephemeral=True
             )

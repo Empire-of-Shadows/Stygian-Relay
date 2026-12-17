@@ -116,6 +116,7 @@ async def _send_art_notice(send, interaction: discord.Interaction, title: str, b
         send, art,
         lambda: {"view": build_notice_layout(title, body), "ephemeral": True},
         can_attach=interaction_can_attach(interaction),
+        guild_id=getattr(interaction, "guild_id", None),
     )
 
 

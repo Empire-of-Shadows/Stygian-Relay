@@ -80,6 +80,8 @@ class PanelNode:
                       Picking another picker child replaces it, so the page holds
                       at most the category dropdown and one value picker. A menu
                       whose only child is a picker opens with it already shown.
+                      An ``action`` child with ``inline_action=True`` is drawn
+                      on this page the same way (its handler supplies the items).
                       Every other child kind navigates exactly as before. False
                       keeps every screen exactly as it was.
         picture:      Optional, default None. A square image shown as the thumbnail
@@ -294,6 +296,14 @@ class PanelNode:
 
     # action only - a leaf that runs an arbitrary handler (no value contract).
     on_run: Optional[Callable] = None                  # async (interaction, ctx) -> None
+    # action only - opt-in, default False. On an ``inline_pickers`` menu, picking this
+    # action from the category dropdown keeps the menu page: the handler receives
+    # ``ctx.inline_host`` (see ActionContext) and draws its own items directly below
+    # the dropdown, where a value picker would be. Picking another child replaces it.
+    # Anywhere else (a menu without ``inline_pickers``, a top-level leaf, a list's
+    # extra action) ``ctx.inline_host`` is None and the handler draws its own screen.
+    # False keeps the action exactly as it was.
+    inline_action: bool = False
 
     # Dashboard summary overrides (consumed by some overview renderers).
     view_only: bool = False
@@ -346,6 +356,18 @@ class ActionContext:
         refresh_parent:   async () -> None; refresh the overview (msg1) after a change
         is_premium:       whether the guild has premium (already resolved)
         back_label:       "Back" / "Close" per the §1 navigation table
+        inline_host:      None, except for an ``inline_action`` node picked on an
+                          ``inline_pickers`` menu. Then an async
+                          ``(items, owner, opening) -> LayoutView`` returning the
+                          host menu page with ``items`` drawn below its category
+                          dropdown. ``owner`` is the handler's own async
+                          ``() -> items`` (the same object on every call): it
+                          identifies this open section and lets the page redraw it.
+                          ``opening`` is True on the first draw only. A later draw
+                          from a section that is no longer the open one (the admin
+                          picked another entry meanwhile) returns the page as it is
+                          NOW instead. The handler sends the returned view itself
+                          (``cog._rebind_session_view`` then ``cog._send_or_edit``).
     """
     session: Optional[object] = None
     parent_node: Optional["PanelNode"] = None
@@ -354,6 +376,7 @@ class ActionContext:
     refresh_parent: Optional[Callable] = None
     is_premium: bool = False
     back_label: str = "Back"
+    inline_host: Optional[Callable] = None
 
 
 # -- Helpers -------------------------------------------------------------------

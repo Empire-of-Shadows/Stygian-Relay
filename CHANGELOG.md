@@ -1,5 +1,19 @@
 # Changelog
 
+## [Unreleased] - 2026-12-17 (holiday artwork)
+
+### Added
+- **Stygian Relay's pictures now change for the holidays.** Halloween pictures show all of
+  October, Christmas pictures from December 1 to 25, and New Year pictures from December 26
+  to January 3. After that the standard pictures come back on their own. This covers `/help`,
+  `/privacy`, `/premium status`, the rule notices in the admin panel, and the notices the bot
+  posts in your log channel.
+- **A switch to keep the standard pictures.** Admins can open `/admin panel`, choose
+  **Holiday Artwork** and pick **Off** to keep the standard pictures all year in their server.
+  It is on by default.
+- **The bot's own profile picture and banner follow the same dates.** These are the same in
+  every server, so the Holiday Artwork switch does not change them.
+
 ## [Unreleased] - 2026-12-16 (artwork without the ring)
 
 ### Changed

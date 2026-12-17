@@ -699,6 +699,7 @@ class Forwarding(commands.Cog):
             await send_with_art(
                 channel.send, ART_PAUSED, lambda: {"embed": embed.copy()},
                 can_attach=channel_can_attach(channel),
+                guild_id=getattr(getattr(channel, "guild", None), "id", None),
             )
         except discord.HTTPException as e:
             logger.warning(f"Failed to post auto-deactivate notice to log channel: {e}")

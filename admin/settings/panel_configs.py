@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 import discord
 
 from storage.bot_specific.relay import guild_manager
+from utils.holiday_art import holiday_art_enabled, set_holiday_art_enabled
 
 from ..auth import manage_guild_pre_check
 from ..permission_checks import check_delegation_role
@@ -412,6 +413,50 @@ PREMIUM_NODE = PanelNode(
     async_description=_premium_description,
 )
 
+# ─── Holiday artwork ─────────────────────────────────────────────────────────
+# The per-server switch for the holiday versions of the bot's pictures
+# (utils/holiday_art.py), stored at features.holiday_art_enabled (missing = on). A
+# top-level leaf like the other bots' entry, so ``blurb`` is its dashboard select option
+# (100-char cap). bindings.audit_log_entry records its saves as the bool it stores.
+HOLIDAY_ART_KEY = "holiday_art"
+
+
+async def _get_holiday_art(guild_id: int) -> list:
+    return ["true" if await holiday_art_enabled(guild_id) else "false"]
+
+
+async def _set_holiday_art(guild_id: int, values: list) -> bool:
+    if not values or values[0] not in ("true", "false"):
+        return False
+    return await set_holiday_art_enabled(guild_id, values[0] == "true")
+
+
+def holiday_choice_as_bool(value):
+    """The Holiday Artwork choice list (``["true"]`` / ``["false"]``) as the bool it
+    stores; anything else is returned unchanged."""
+    if isinstance(value, (list, tuple)) and len(value) == 1 and value[0] in ("true", "false"):
+        return value[0] == "true"
+    return value
+
+
+HOLIDAY_ART_NODE = PanelNode(
+    key=HOLIDAY_ART_KEY,
+    label="Holiday Artwork",
+    kind="option_select",
+    blurb="Show Halloween, Christmas and New Year pictures on their dates.",
+    description=(
+        "My pictures change for the holidays: Halloween all of October, Christmas "
+        "from December 1 to 25, and New Year from December 26 to January 3. "
+        "Choose **Off** to keep the standard pictures all year in this server."
+    ),
+    options=[("true", "On"), ("false", "Off")],
+    get_values=_get_holiday_art,
+    set_values=_set_holiday_art,
+    min_values=1,
+    max_values=1,
+)
+
+
 MAIN_PANEL = PanelNode(
     key="main",
     label="Stygian-Relay Settings",
@@ -420,6 +465,7 @@ MAIN_PANEL = PanelNode(
     children={
         "core": CORE_NODE,
         "features": FEATURES_NODE,
+        "holiday_art": HOLIDAY_ART_NODE,
         "forwarding_rules": FORWARDING_RULES_NODE,
         "premium": PREMIUM_NODE,
     },

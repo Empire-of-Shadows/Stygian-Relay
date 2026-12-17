@@ -396,6 +396,7 @@ class PremiumCog(commands.Cog):
             interaction.followup.send, ART_PREMIUM,
             lambda: {"embed": embed.copy(), "ephemeral": True},
             can_attach=interaction_can_attach(interaction),
+            guild_id=getattr(interaction, "guild_id", None),
         )
 
     @premium_admin.command(name="reconcile", description="Force a premium reconciliation with Discord")

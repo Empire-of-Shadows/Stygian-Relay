@@ -173,6 +173,11 @@ async def audit_log_entry(
         if key in FEATURE_SWITCH_KEYS:
             old_value = switch_choice_as_bool(old_value)
             new_value = switch_choice_as_bool(new_value)
+    from .panel_configs import HOLIDAY_ART_KEY, holiday_choice_as_bool
+    if key == HOLIDAY_ART_KEY:
+        # The same reason as the switches above: the change history reads new_value as on/off.
+        old_value = holiday_choice_as_bool(old_value)
+        new_value = holiday_choice_as_bool(new_value)
     await audit_log.log(
         "rules" if section == "forwarding_rules" else "settings",
         str(guild_id),

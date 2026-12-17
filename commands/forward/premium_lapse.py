@@ -285,6 +285,7 @@ class PremiumLapse(commands.Cog):
             await send_with_art(
                 channel.send, ART_LIMIT, lambda: {"embed": embed.copy()},
                 can_attach=channel_can_attach(channel),
+                guild_id=getattr(getattr(channel, "guild", None), "id", None),
             )
         except (discord.Forbidden, discord.NotFound) as e:
             logger.warning(

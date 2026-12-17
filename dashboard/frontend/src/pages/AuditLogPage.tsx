@@ -168,6 +168,8 @@ function describePanel(
       return `Turned forwarding ${p.new_value ? "on" : "off"} in the Discord panel.`;
     case "notify_on_error":
       return `Turned the daily limit notice ${p.new_value ? "on" : "off"} in the Discord panel.`;
+    case "holiday_art":
+      return `Turned holiday artwork ${p.new_value ? "on" : "off"} in the Discord panel.`;
     default:
       return `Changed ${key.replace(/_/g, " ")} in the Discord panel.`;
   }

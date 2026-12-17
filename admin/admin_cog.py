@@ -171,6 +171,30 @@ class _InlinePickerPage:
             return await self.build_view(child_key, items)
         return await self.current_page()
 
+    def action_host(self, child_key: str):
+        """``ActionContext.inline_host`` for the ``inline_action`` child
+        ``child_key``: ``host`` with the key filled in, so the handler's items are
+        drawn where a value picker would be."""
+        async def _host(items: list, owner, opening: bool) -> discord.ui.LayoutView:
+            return await self.host(child_key, items, owner, opening)
+        return _host
+
+    async def after_action(self, inter, child_key: str) -> None:
+        """Called once an ``inline_action`` handler returned. If its section is
+        not the open one (the handler failed before drawing; ``_show_action``
+        already sent the notice), the page is redrawn closed, so the category
+        dropdown stops showing a pick that opened nothing. Never raises."""
+        if self.open is not None and self.open[0] == child_key:
+            return
+        try:
+            if not inter.response.is_done():
+                return
+            self.open = None
+            view = self.cog._rebind_session_view(self.session, await self.build_view())
+            await self.cog._draw(inter.edit_original_response, view, session=self.session, interaction=inter)
+        except Exception:
+            logger.exception("Could not redraw %s after %s did not open", self.menu.key, child_key)
+
     async def current_page(self) -> discord.ui.LayoutView:
         """The page with the currently open picker (from stored values), or closed."""
         if self.open is not None:
@@ -211,6 +235,12 @@ class _InlinePickerPage:
         if self.open is not None:
             key = self.open[0]
             child = self.menu.children.get(key)
+            if child is not None and child.kind not in PICKER_KINDS:
+                # An inline action's section: its owner rebuilds the items
+                # (current_page closes it if it is locked now or cannot draw).
+                page = await self.current_page()
+                await self.cog._draw(inter.edit_original_response, self.cog._rebind_session_view(self.session, page), session=self.session, interaction=inter)
+                return
             if child is not None and await self.try_open(inter, key, child):
                 return
         self.open = None
@@ -657,6 +687,15 @@ class AdminCog(commands.Cog):
             if category_node.inline_pickers and child.kind in PICKER_KINDS:
                 await inline_page.pick(child_interaction, child)
                 return
+            # Inline actions: an action child that opts in draws its own section
+            # on this page (same parent chain as navigating into it below).
+            if category_node.inline_pickers and child.kind == "action" and child.inline_action:
+                await self._show_action(
+                    child_interaction, child, guild, category_node, None, True, "Back",
+                    refresh_nav, session, inline_host=inline_page.action_host(child_key),
+                )
+                await inline_page.after_action(child_interaction, child_key)
+                return
             # Anything else leaves this page (or opens a modal over it), so no
             # picker is open when the admin comes back.
             inline_page.close()
@@ -866,8 +905,14 @@ class AdminCog(commands.Cog):
 
     async def _show_action(
         self, interaction, node, guild, parent_node, grandparent_node, edit, back_label, refresh_parent, session=None,
+        *, inline_host: Callable[..., Awaitable[discord.ui.LayoutView]] | None = None,
     ):
         """Dispatch an ``action``-kind node to its bot-specific handler.
+
+        ``inline_host`` (an ``inline_pickers`` menu passes it for an
+        ``inline_action`` child, see ``_InlinePickerPage.action_host``) reaches the
+        handler as ``ctx.inline_host``; None everywhere else.
+
 
         ``action`` is the single extension point: any interactive flow that doesn't
         fit the generic (guild_id, values) leaf contract (premium activation, bulk
@@ -888,6 +933,7 @@ class AdminCog(commands.Cog):
             refresh_parent=refresh_parent,
             is_premium=await self._is_premium(guild.id),
             back_label=back_label,
+            inline_host=inline_host,
         )
         action_session = _ACTION_SESSION.set(session)
         try:
@@ -1016,6 +1062,15 @@ class AdminCog(commands.Cog):
             # Inline pickers: a picker child opens on this page, below the dropdown.
             if node.inline_pickers and child.kind in PICKER_KINDS:
                 await inline_page.pick(sel_interaction, child)
+                return
+            # Inline actions: an action child that opts in draws its own section
+            # on this page (same parent chain as navigating into it below).
+            if node.inline_pickers and child.kind == "action" and child.inline_action:
+                await self._show_action(
+                    sel_interaction, child, guild, node, parent_node, True, "Back",
+                    refresh_parent, session, inline_host=inline_page.action_host(child_key),
+                )
+                await inline_page.after_action(sel_interaction, child_key)
                 return
             # Anything else leaves this page (or opens a modal over it), so no
             # picker is open when the admin comes back.

@@ -252,6 +252,40 @@ the fleet is vendored; relay matches it.
   member's message never carries art. The Daily Limit Notice is plain text, so it has no
   thumbnail slot and carries none. `test_relay_art.py` pins all of it and fails on a picture
   in `assets/relay/` that no message uses.
+- **Holiday artwork** (`utils/holiday_art.py`, 2026-12-17, after TheCodex, TheDecree and
+  ImperialReminder). Every picture has a Halloween, Christmas and New Year version at
+  `assets/holidays/<halloween|christmas|newyears>/<the standard path>`, same file names.
+  The calendar: Halloween all of October, Christmas December 1 to 25, New Year December 26
+  to January 3, standard from January 4, by the date in the fixed `HOLIDAY_TIMEZONE`
+  (`America/Chicago`). The per-server switch is `features.holiday_art_enabled` on the
+  settings document (missing = on, unreadable = on, no migration), set from the panel's
+  top-level **Holiday Artwork** leaf (`HOLIDAY_ART_NODE` in `admin/settings/panel_configs.py`).
+  It is read with `find_guild_settings`, never `get_guild_settings`, so a picture can never
+  create a settings document for a departed server; the panel save calls
+  `get_guild_settings` first because `update_guild_settings` only updates an existing
+  document. `bindings.audit_log_entry` records its saves as bools (the dashboard's Change
+  history reads `new_value` as on/off and has a sentence for key `holiday_art`). The
+  dashboard has no control for it, and its settings PUT refuses any `features` key but its
+  two (`FEATURE_KEYS`). Everything goes through `holiday_for_guild(guild_id)`:
+  `send_with_art(..., guild_id=)` (every call passes it; a test fails on one that does not),
+  `relay_picture(name)` is now an ASYNC callable taking the server id, which the vendored
+  admin engine calls through `resolve_picture_for(source, interaction)`, and `/help` asks on
+  open and on every category pick (`RelayHelpView(holiday=)`, files through
+  `assets.art_path`). A missing holiday file falls back to the standard one and uploads
+  always carry the standard file name. The suite pins "now" to the standard set in
+  `conftest.py`. Pinned by `test_holiday_art.py`.
+- **The bot's own avatar and banner follow the same calendar**
+  (`commands/common/profile_art.py`, auto-loaded cog), for every server at once: a profile
+  is not per server, so the switch plays no part. It checks at start and hourly and calls
+  `bot.user.edit` ONLY when the wanted files' content hashes differ from what it last
+  applied, stored per application in `discord_forwarding_bot.ProfileArt` (registry key
+  `profile_art`; no server or member data, so no purge step touches it; keyed by application
+  id, so a development bot never touches production's record). GIFs first, the PNGs once if
+  Discord answers 4xx; a failure records nothing and the next check retries; an unreadable
+  record leaves the profile alone. A picture uploaded by hand in the Developer Portal stays
+  until the wanted set next changes. `HOLIDAY_PROFILE_ART=off` in `docker/.env` stops the
+  cog touching the profile. Dashboard favicons are not switched. Pinned by
+  `test_profile_art.py`.
 
 ## Forwarding switch, audit categories, migrations (2026-09-13)
 

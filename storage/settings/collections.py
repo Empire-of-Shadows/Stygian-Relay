@@ -191,6 +191,18 @@ COLLECTIONS["pending_guild_purges"] = CollectionConfig(
     ],
 )
 
+# What commands/common/profile_art.py last applied as the bot's own avatar and banner
+# (2026-12-17): one document per Discord application, so a restart does not upload the same
+# pictures again. Holds no server and no member data, so no purge step touches it.
+COLLECTIONS["profile_art"] = CollectionConfig(
+    name="ProfileArt",
+    database=RELAY_DB,
+    connection="primary",
+    indexes=[
+        IndexModel([("application_id", 1)], unique=True, name="profile_art_application_id_uq"),
+    ],
+)
+
 
 class DatabaseManager(DatabaseManagerBase):
     """Relay's MongoDB manager: engine core + compat seam for the motor-era domain layer."""

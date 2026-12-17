@@ -14,6 +14,14 @@ picture; ``attachments=[new_file]`` replaces every existing attachment with that
 message that changes to a DIFFERENT picture passes ``attachments=[new_file]`` (replaced, not
 stacked); one that keeps its picture passes no ``attachments`` at all. None of the messages
 sent through ``send_with_art`` is edited after it is sent.
+
+Holiday versions (2026-12-17): every picture has a Halloween, Christmas and New Year version
+at ``assets/holidays/<holiday>/<the standard path>``, same file name. Which one a server is
+shown is ``utils/holiday_art.holiday_for_guild`` (the calendar, unless the server switched
+Holiday Artwork off in the admin panel). ``send_with_art`` takes the server as ``guild_id=``;
+``relay_picture`` returns an async callable that takes the server id, which the admin engine
+calls with the server it is drawing for. A holiday file that is missing falls back to the
+standard picture, and the file is always sent under its standard name.
 """
 
 from __future__ import annotations
@@ -24,10 +32,15 @@ from typing import Any, Awaitable, Callable, Optional
 
 import discord
 
+from utils.holiday_art import holiday_for_guild
+
 logger = logging.getLogger("RelayArt")
 
 ASSETS_DIR = Path(__file__).resolve().parents[1] / "assets"
-RELAY_DIR = ASSETS_DIR / "relay"
+RELAY_FOLDER = "relay"
+RELAY_DIR = ASSETS_DIR / RELAY_FOLDER
+#: Holiday versions live at ``assets/holidays/<holiday>/<the standard path>``.
+HOLIDAYS_FOLDER = "holidays"
 
 # The pictures in use, each named once here. tests/test_relay_art.py fails when a file under
 # assets/relay/ has no constant here that some message actually uses.
@@ -40,18 +53,37 @@ ART_PREMIUM = "relay_premium.png"  # /premium status (commands/premium/cog.py)
 ART_PRIVACY = "privacy_shield.png"  # the /privacy panel (commands/privacy/privacy_cog.py)
 
 
-def relay_asset(filename: str) -> Optional[Path]:
+def art_path(relative: str, holiday: Optional[str] = None) -> Optional[Path]:
+    """The file for a picture named by its path under ``assets/`` (``help_overview.gif``,
+    ``avatars/bot-avatar.gif``): the holiday's version when ``holiday`` is given and that
+    file exists, else the standard one, else None."""
+    if holiday:
+        seasonal = ASSETS_DIR / HOLIDAYS_FOLDER / holiday / relative
+        if seasonal.is_file():
+            return seasonal
+    path = ASSETS_DIR / relative
+    return path if path.is_file() else None
+
+
+def relay_asset(filename: str, holiday: Optional[str] = None) -> Optional[Path]:
+    """A crest under ``assets/relay/``: the holiday's version when ``holiday`` is given and
+    that file exists, else the standard one, else None."""
+    if holiday:
+        seasonal = ASSETS_DIR / HOLIDAYS_FOLDER / holiday / RELAY_FOLDER / filename
+        if seasonal.is_file():
+            return seasonal
     path = RELAY_DIR / filename
     return path if path.is_file() else None
 
 
-def relay_picture(filename: str) -> Callable[[], Optional[Path]]:
+def relay_picture(filename: str) -> Callable[..., Awaitable[Optional[Path]]]:
     """A ``picture=`` source for the vendored admin engine (``PanelNode.picture``,
-    ``PrivacyPanelConfig.picture``): a zero-argument callable the engine resolves on every
-    draw, returning the picture's path or None when the file is missing. The engine itself
+    ``PrivacyPanelConfig.picture``): an async callable taking the id of the server the screen
+    is drawn in (None outside one), resolved by the engine on every draw, returning that
+    server's version of the picture or None when the file is missing. The engine itself
     handles Attach Files, DMs, a refused upload, upload-once, replacement and removal."""
-    def _resolve() -> Optional[Path]:
-        return relay_asset(filename)
+    async def _resolve(guild_id: Any = None) -> Optional[Path]:
+        return relay_asset(filename, await holiday_for_guild(guild_id))
     return _resolve
 
 
@@ -60,10 +92,11 @@ def attachment_url(filename: str) -> str:
     return f"attachment://{filename}"
 
 
-def relay_art_file(filename: str) -> Optional[discord.File]:
+def relay_art_file(filename: str, holiday: Optional[str] = None) -> Optional[discord.File]:
     """A NEW ``discord.File`` for one send (a File is read to its end by the send that
-    carries it, so it is never reused), or None when the picture is missing or unreadable."""
-    path = relay_asset(filename)
+    carries it, so it is never reused), the holiday's version when there is one, under the
+    standard file name, or None when the picture is missing or unreadable."""
+    path = relay_asset(filename, holiday)
     if path is None:
         return None
     try:
@@ -151,6 +184,7 @@ async def send_with_art(
     build: Callable[[], dict],
     *,
     can_attach: bool = True,
+    guild_id: Any = None,
 ) -> Any:
     """Send a message with a relay picture as its thumbnail, never at the message's cost.
 
@@ -162,9 +196,13 @@ async def send_with_art(
     4xx (a 4xx is answered before Discord creates the message, so this cannot post twice)
     is sent once more without it; a 5xx or any non-HTTP failure, and any failure of the
     send without the picture, is raised to the caller as before.
+
+    ``guild_id`` is the server the message is for: it decides whether the holiday version of
+    the picture goes out (``holiday_for_guild``). Every caller passes it; without it the
+    calendar alone decides, which would ignore a server's Holiday Artwork switch.
     """
     kwargs = build()
-    art = relay_art_file(filename) if can_attach else None
+    art = relay_art_file(filename, await holiday_for_guild(guild_id)) if can_attach else None
     if art is None:
         return await send(**kwargs)
     try:

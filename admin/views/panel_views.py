@@ -20,6 +20,7 @@ refused it.
 """
 
 import asyncio
+import inspect
 import logging
 import os
 import re
@@ -42,6 +43,9 @@ logger = logging.getLogger("AdminViews")
 # A bot opts in per screen with a picture: a filesystem path, or a zero-argument
 # callable returning a path or None. Unset (None) draws every screen exactly as
 # before, byte for byte: the draw is then the same ``send(view=...)`` call it always was.
+# A callable that takes one argument is handed the id of the server the screen is drawn
+# in (None outside one) and may be async, so a bot can choose the picture per server
+# (``resolve_picture_for``). A zero-argument callable is called exactly as before.
 
 PictureSource = Union[str, "os.PathLike[str]", Callable[[], Optional[Union[str, "os.PathLike[str]"]]]]
 
@@ -220,6 +224,34 @@ def _open_picture(path: Path, filename: str) -> Optional[discord.File]:
         return None
 
 
+def _takes_the_server(source) -> bool:
+    """Whether a picture callable accepts a positional argument (the server id)."""
+    try:
+        parameters = inspect.signature(source).parameters.values()
+    except (TypeError, ValueError):
+        return False
+    return any(
+        p.kind in (p.POSITIONAL_ONLY, p.POSITIONAL_OR_KEYWORD, p.VAR_POSITIONAL)
+        for p in parameters
+    )
+
+
+async def resolve_picture_for(source: Optional[PictureSource], interaction=None) -> Optional[Path]:
+    """``resolve_picture`` for one draw: a callable that takes an argument is called with
+    the interaction's server id and awaited when it answers with an awaitable. Anything
+    else goes straight to ``resolve_picture``. Never raises: it runs on every draw."""
+    if source is None or not callable(source) or not _takes_the_server(source):
+        return resolve_picture(source)
+    try:
+        raw = source(getattr(interaction, "guild_id", None))
+        if inspect.isawaitable(raw):
+            raw = await raw
+    except Exception as exc:
+        logger.warning("screen picture could not be resolved (%s); drawn without it", type(exc).__name__)
+        return None
+    return resolve_picture(raw)
+
+
 class ScreenPicture:
     """Which picture one panel message carries, and the one way to draw on it.
 
@@ -279,7 +311,10 @@ class ScreenPicture:
                 send, view, interaction=interaction, new_message=True, **send_kwargs,
             )
         source = getattr(view, PICTURE_ATTR, None)
-        path = resolve_picture(source) if source is not None and can_attach_files(interaction) else None
+        path = (
+            await resolve_picture_for(source, interaction)
+            if source is not None and can_attach_files(interaction) else None
+        )
         if path is None or str(path) in self.refused:
             return await self._draw_plain(send, view, new_message, send_kwargs)
 
