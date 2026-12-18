@@ -72,7 +72,7 @@
 
       <circle cx="256" cy="256" r="226" fill="none" stroke="url(#ring)" stroke-width="8"/>
       <g transform="rotate(2.50 256 256)">
-        <circle cx="256" cy="256" r="206" fill="none" stroke="#2c2448" stroke-width="2" stroke-dasharray="6 8" opacity="0.75"/>
+        <circle cx="256" cy="256" r="206" fill="none" stroke="#2c2448" stroke-width="2" stroke-dasharray="5.77829 7.70438" opacity="0.75"/>
       </g>
       <polygon points="256,18 266,30 256,42 246,30" fill="#7a3df0" stroke="#0c0a18" stroke-width="3"/>
       <polygon points="256,470 266,482 256,494 246,482" fill="#ffd166" stroke="#0c0a18" stroke-width="3"/>

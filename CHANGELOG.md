@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-12-17 (redrawn avatar, banner and tab icon)
+
+### Changed
+- **The slowly turning dashed ring around Stygian Relay's avatar now loops smoothly** instead of
+  skipping once a cycle, in the everyday picture and in all three holiday versions.
+- **Stygian Relay's still pictures now match its animation.** The avatar, the banner, the dashboard's
+  browser tab icon and the picture in the dashboard header are taken from the middle of the
+  animation, and the animated avatar starts on that same picture.
+
 ## [Unreleased] - 2026-12-17 (missing permissions in the log channel)
 
 ### Changed
