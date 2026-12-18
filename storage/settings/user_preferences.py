@@ -4,10 +4,14 @@ Relay is the one bot in the fleet that republishes a member's own words somewher
 so a member gets two switches over that, and this module is the bot side of them:
 
   ``relay_messages``  Do not relay my messages. Nothing I post in a watched channel is
-                      copied anywhere, by any rule, in any server.
+                      copied anywhere, by any rule.
   ``show_name``       Do not show my name on forwarded copies. The message is still
                       relayed, but the author line is left off it.
   ``all``             Both of the above (the engine's ``global_key``).
+
+Each switch can be set account-wide (``features``, every server) or for one server
+(``guilds.<guild id>``, only messages posted in that server); ``opted_out_of`` below
+reads both when it is given the server the message was posted in.
 
 POLARITY, because it reads backwards at a glance: a flag set to ``True`` means the member
 has OPTED OUT of that thing. ``show_name: True`` means "do not show my name". That is the
@@ -71,7 +75,9 @@ def preference_cache() -> UserPreferenceCache:
             db_manager.get_collection_manager(USER_PREFERENCES),
             id_field="user_id",
             flags_field=FLAGS_FIELD,
-            # Fixed key set (not dynamic): relay's flags are per-feature, not per-guild.
+            # Fixed key set (not dynamic): the flag NAMES are a fixed list of features.
+            # Each can still be set per server (``guilds.<guild id>``), which the engine
+            # reads when ``is_opted_out`` is given a guild id.
             keys=(FLAG_RELAY_MESSAGES, FLAG_SHOW_NAME),
             global_key=FLAG_ALL,
             ttl=_CACHE_TTL_SECONDS,

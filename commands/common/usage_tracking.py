@@ -329,19 +329,25 @@ class UsageTracking(commands.Cog):
         return result
 
     async def refresh_member_counts(self) -> int:
-        """One hourly refresh: store member counts, then mark as left every directory server
-        missing from a COMPLETE, non-empty fetch (never from a failed or partial one). Any
+        """One hourly refresh: mark as left every directory server missing from a COMPLETE,
+        non-empty fetch (never from a failed or partial one), then store member counts. Any
         error is logged and the loop carries on. A process that is not the production
-        application fetches nothing, writes nothing and returns 0."""
+        application fetches nothing, writes nothing and returns 0.
+
+        A server that joins while the fetch awaits is not in Discord's list, so the marking
+        skips every row written since the pass began. It runs BEFORE the counts are stored,
+        because storing a count rewrites the row too, including the row of a server the bot
+        is no longer in, which would otherwise look freshly written and never be marked."""
         if not self._owns_directory():
             return 0
+        # Taken before the server list is gathered: a server joined while this pass awaits
+        # the fetch is written after it, so it is never marked as left below.
+        started = self.directory.now()
         try:
             snapshot = await fetch_member_counts(self.bot)
-            written = await self.directory.set_member_counts(snapshot.counts)
         except Exception as exc:
             logger.warning(f"Member count refresh failed ({type(exc).__name__})")
             return 0
-        logger.debug(f"Member counts refreshed: servers={written}")
         if snapshot.listed_ids is not None:
             # An unavailable server (a Discord outage) is still one the bot is in.
             still_in = set(snapshot.listed_ids) | {
@@ -349,12 +355,19 @@ class UsageTracking(commands.Cog):
                 if getattr(g, "unavailable", False)
             }
             try:
-                marked = await self.directory.mark_missing_as_left(still_in)
+                marked = await self.directory.mark_missing_as_left(
+                    still_in, written_before=started)
             except Exception as exc:
                 logger.warning(f"Marking departed servers failed ({type(exc).__name__})")
             else:
                 if marked:
                     logger.info(f"Guild directory: servers no longer listed by Discord={marked}")
+        try:
+            written = await self.directory.set_member_counts(snapshot.counts)
+        except Exception as exc:
+            logger.warning(f"Member count refresh failed ({type(exc).__name__})")
+            return 0
+        logger.debug(f"Member counts refreshed: servers={written}")
         return written
 
     async def _directory_call(self, what: str, guild_id: Any, call) -> None:

@@ -78,6 +78,11 @@ class GuildDirectory:
         self._collection = collection
         self._clock = clock or _utc_now
 
+    def now(self) -> datetime:
+        """The current UTC time by this directory's clock. A refresh pass takes it before it
+        gathers its server list and hands it to ``mark_missing_as_left(written_before=)``."""
+        return self._clock()
+
     async def upsert(self, guild: Any, *, with_member_count: bool = True) -> bool:
         """Record that the bot is in ``guild`` now: name, icon and (optionally) size.
 
@@ -121,8 +126,9 @@ class GuildDirectory:
         """Bring the directory in line with the servers the bot is in right now.
 
         Upserts every server in ``guilds`` and marks every stored present server that is not
-        in it as left. Does NOTHING when the bot is not ready or the list is empty: an empty
-        or half-filled cache must never mark every server as left. One server failing to
+        in it, and was not written since this pass began, as left. Does NOTHING when the bot
+        is not ready or the list is empty: an empty or half-filled cache must never mark
+        every server as left. One server failing to
         upsert is logged (type only) and the rest carry on; it is still treated as present.
         """
         guild_list = [g for g in (guilds or []) if g is not None]
@@ -133,6 +139,9 @@ class GuildDirectory:
             )
             return {"skipped": True, "upserted": 0, "failed": 0, "marked_left": 0}
 
+        # The list was taken before this pass began; a server joined while the upserts
+        # below await is not in it, so rows written from here on are never marked left.
+        started = self._clock()
         upserted = failed = 0
         for guild in guild_list:
             try:
@@ -145,7 +154,8 @@ class GuildDirectory:
                     f"({type(exc).__name__})"
                 )
 
-        marked_left = await self.mark_missing_as_left([g.id for g in guild_list])
+        marked_left = await self.mark_missing_as_left(
+            [g.id for g in guild_list], written_before=started)
         return {
             "skipped": False,
             "upserted": upserted,
@@ -153,21 +163,42 @@ class GuildDirectory:
             "marked_left": marked_left,
         }
 
-    async def mark_missing_as_left(self, present_guild_ids: Iterable[Any]) -> int:
+    async def mark_missing_as_left(
+        self,
+        present_guild_ids: Iterable[Any],
+        *,
+        written_before: Optional[datetime] = None,
+    ) -> int:
         """Mark every stored present server whose id is NOT in ``present_guild_ids`` as left.
 
         Pass only a COMPLETE list of the servers the bot is in (a finished ``sync`` list, or a
         ``fetch_guilds`` that ran to the end without an error). An empty list marks nothing,
         so a failed or empty answer can never empty the directory. Returns how many were
         marked.
+
+        ``written_before`` (optional, a UTC ``datetime``): only a row NOT written at or after
+        that moment may be marked. Pass the time a refresh pass began, taken before its
+        server list was gathered, so a server joined while the pass awaited (its upsert
+        stamps ``updated_at``, which the engine ``CollectionManager`` sets to the write
+        time) is never marked as left by a list that could not contain it. A row whose
+        ``updated_at`` is missing or not a date is not protected. Not given, every missing
+        present row is marked, exactly as before. The moment is cut down to the whole
+        millisecond, because MongoDB stores dates in milliseconds: a write in the same
+        millisecond as the start, but after it, is stored as that same millisecond and so
+        is still protected.
         """
         present_ids = [str(gid) for gid in (present_guild_ids or []) if gid is not None]
         if not present_ids:
             logger.warning("Mark-missing skipped: empty server list; nothing is marked as left")
             return 0
         now = self._clock()
+        flt: Dict[str, Any] = {"present": True, "guild_id": {"$nin": present_ids}}
+        if written_before is not None:
+            cutoff = written_before.replace(
+                microsecond=written_before.microsecond // 1000 * 1000)
+            flt["updated_at"] = {"$not": {"$gte": cutoff}}
         marked_left = await self._collection.update_many(
-            {"present": True, "guild_id": {"$nin": present_ids}},
+            flt,
             {"$set": {"present": False, "left_at": now, "updated_at": now}},
         )
         return int(marked_left or 0)

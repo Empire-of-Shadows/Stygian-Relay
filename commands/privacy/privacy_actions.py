@@ -45,6 +45,40 @@ def _named_in_rule(rule: dict, uid: str) -> list[str]:
     return hits
 
 
+def _id_forms(uid: str) -> list[Any]:
+    """The str and int spellings of a member id, so a ``$pull`` removes either."""
+    forms: list[Any] = [uid]
+    try:
+        forms.append(int(uid))
+    except (TypeError, ValueError):
+        pass
+    return forms
+
+
+def _unname_write(
+    guild_id: str, index: int, rule: dict, hits: list[str], uid: str
+) -> tuple[dict, dict]:
+    """The filter and update that take this member's id out of one rule's lists.
+
+    A ``$pull`` of just that id from just the lists that hold it, so nothing else in
+    the rule is rewritten: an admin's concurrent edit to another filter key survives,
+    and a list left empty stays as an empty list, as before. The rule is found by its
+    ``rule_id`` with the positional ``$`` (how the rest of relay addresses a rule), so a
+    rule added or removed meanwhile cannot move the write. A rule with no ``rule_id``
+    falls back to its index, guarded by the same id check as before.
+    """
+    rule_id = rule.get("rule_id")
+    pull_value = {"$in": _id_forms(uid)}
+    if rule_id:
+        flt: dict[str, Any] = {"guild_id": guild_id, "rules.rule_id": rule_id}
+        prefix = "rules.$"
+    else:
+        flt = {"guild_id": guild_id, f"rules.{index}.rule_id": rule_id}
+        prefix = f"rules.{index}"
+    pull = {f"{prefix}.settings.author_filters.{key}": pull_value for key in hits}
+    return flt, {"$pull": pull}
+
+
 async def get_privacy_flags(
     bot: commands.Bot, user_id: int, guild_id: int | None = None
 ) -> dict[str, bool]:
@@ -120,16 +154,8 @@ async def delete_user_data(
             hits = _named_in_rule(rule, uid)
             if not hits:
                 continue
-            filters = dict((rule.get("settings") or {}).get("author_filters") or {})
-            for key in hits:
-                filters[key] = [v for v in (filters.get(key) or []) if str(v) != uid]
-            result = await col.update_one(
-                {
-                    "guild_id": str(doc.get("guild_id")),
-                    f"rules.{index}.rule_id": rule.get("rule_id"),
-                },
-                {"$set": {f"rules.{index}.settings.author_filters": filters}},
-            )
+            flt, update = _unname_write(str(doc.get("guild_id")), index, rule, hits, uid)
+            result = await col.update_one(flt, update)
             if result.modified_count > 0:
                 rules_unnamed += 1
 

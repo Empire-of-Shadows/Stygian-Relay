@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] - 2026-12-17 (the /privacy panel)
+
+### Fixed
+- **Deleting your data with `/privacy` no longer says "Deletion Failed" after it worked.** If
+  the panel could not show the result (for example because it had already closed), your data
+  was still removed, but the panel told you the deletion failed and to try again.
+- **The `/privacy` panel answers more reliably when the bot is busy.** Opening it, switching
+  tabs and flipping a privacy switch are answered straight away, so they no longer fail with
+  "This interaction failed" when loading or saving your choices takes a moment.
+- **A member deleting their data no longer undoes an admin's rule edit.** Deleting your data
+  takes your ID out of each forwarding rule's allowed and blocked member lists. It used to
+  rewrite the rule's whole author filter, so a change an admin saved to that rule's filters at
+  the same moment could be lost, and a rule added or removed at that moment could leave your ID
+  in place. Now only your ID is taken out, and nothing else in the rule is touched.
+- **`/help` now says your privacy choices can cover one server.** It used to say you could
+  only stop your messages being relayed anywhere; you can choose all your servers or just one,
+  with `/privacy` or on the dashboard's Privacy page.
+
 ## [Unreleased] - 2026-12-17 (redrawn avatar, banner and tab icon)
 
 ### Changed

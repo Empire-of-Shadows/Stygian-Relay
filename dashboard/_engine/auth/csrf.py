@@ -12,6 +12,10 @@ via the `X-CSRF-Token` header (or `csrf_token` form field for HTML form posts).
 The token is unguessable and bound to the session, so it stops cross-site
 request forgery even if an attacker can trick the browser into sending the
 session cookie.
+
+As a second layer, a state-changing request whose `Sec-Fetch-Site` header is
+exactly `cross-site` is refused before the token is looked at. Requests with no
+such header (non-browser clients) or from the same site behave as before.
 """
 
 import logging
@@ -47,16 +51,43 @@ async def get_or_create_csrf_token(session_token: str) -> str | None:
 
 
 async def _validate(session_token: str, csrf: str) -> bool:
+    """True only when ``csrf`` equals the token stored on this session.
+
+    The stored token is fetched by session and compared here in constant time,
+    rather than matched inside the database query. A missing session, a session
+    with no stored token, or a submitted value that is not a non-empty string all
+    fail closed.
+    """
+    if not isinstance(csrf, str) or not csrf:
+        return False
     coll = db.shared_sessions()
-    doc = await coll.find_one(
-        {"token": session_token, "csrf_token": csrf},
-        {"_id": 1},
-    )
-    return doc is not None
+    doc = await coll.find_one({"token": session_token}, {"csrf_token": 1})
+    if not doc:
+        return False
+    stored = doc.get("csrf_token")
+    if not isinstance(stored, str) or not stored:
+        return False
+    return secrets.compare_digest(stored.encode("utf-8"), csrf.encode("utf-8"))
+
+
+_CROSS_SITE_DETAIL = "Cross-site request refused"
+
+
+def _is_cross_site(request: Request) -> bool:
+    """True when the browser says this request came from another site.
+
+    Only the exact value ``cross-site`` is refused. An absent header (non-browser
+    clients), ``same-origin``, ``same-site`` (the dashboards are sibling
+    subdomains of one site) and ``none`` (typed by the user) are left alone.
+    """
+    return request.headers.get("Sec-Fetch-Site") == "cross-site"
 
 
 async def verify_csrf(request: Request) -> None:
     """FastAPI dependency: validate CSRF token on state-changing requests."""
+    if request.method in _UNSAFE_METHODS and _is_cross_site(request):
+        raise HTTPException(status_code=403, detail=_CROSS_SITE_DETAIL)
+
     raw = _raw_token(request)
     if not raw:
         raise HTTPException(status_code=401, detail="Not authenticated")
@@ -101,6 +132,10 @@ async def csrf_middleware(request: Request, call_next):
 
     if any(request.url.path.startswith(p) for p in _EXEMPT_PATH_PREFIXES):
         return await call_next(request)
+
+    if _is_cross_site(request):
+        from fastapi.responses import JSONResponse
+        return JSONResponse(status_code=403, content={"detail": _CROSS_SITE_DETAIL})
 
     raw = _raw_token(request)
     if not raw:

@@ -63,8 +63,12 @@ IS_PRODUCTION = (
 HOST = os.getenv("DASHBOARD_HOST") or os.getenv("HOST", "0.0.0.0")
 PORT = int(os.getenv("DASHBOARD_PORT") or os.getenv("PORT", "54013"))
 
-CORS_ORIGINS: list[str] = [
+# CORS. Dev origins (Vite/localhost) are gated out of production: with
+# allow_credentials=True a stray localhost page must never be a valid origin.
+_DEV_CORS_ORIGINS: list[str] = [
     "http://localhost:5173",
+]
+CORS_ORIGINS: list[str] = ([] if IS_PRODUCTION else _DEV_CORS_ORIGINS) + [
     "https://relay.eosofficial.club",
 ]
 

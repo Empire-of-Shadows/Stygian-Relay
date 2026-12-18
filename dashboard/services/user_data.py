@@ -21,8 +21,8 @@ joining through Discord.
 
 WHAT DELETE DOES, per owner ruling 2026-08-13 (full erasure):
 
-  Removed  - their id is ``$pull``ed out of every rule's four author-filter lists, in
-             every server in scope. This CHANGES WHAT GETS RELAYED: a deny entry that was
+  Removed  - their id is ``$pull``ed out of every rule's two author-filter USER lists
+             (``allow_user_ids`` / ``deny_user_ids``), in every server in scope. This CHANGES WHAT GETS RELAYED: a deny entry that was
              keeping their messages out is gone, and an allow entry that was the only
              thing letting them through is gone too. The page says so before the member
              confirms.
@@ -78,6 +78,40 @@ def _named_in_rule(rule: dict, uid: str) -> list[str]:
         if any(str(v) == uid for v in values):
             hits.append(key)
     return hits
+
+
+def _id_forms(uid: str) -> list:
+    """The str and int spellings of a member id, so a ``$pull`` removes either."""
+    forms: list = [uid]
+    try:
+        forms.append(int(uid))
+    except (TypeError, ValueError):
+        pass
+    return forms
+
+
+def _unname_write(
+    guild_id: str, index: int, rule: dict, hits: list[str], uid: str
+) -> tuple[dict, dict]:
+    """The filter and update that take this member's id out of one rule's lists.
+
+    A ``$pull`` of just that id from just the lists that hold it, so nothing else in
+    the rule is rewritten: an admin's concurrent edit to another filter key survives,
+    and a list left empty stays as an empty list, as before. The rule is found by its
+    ``rule_id`` with the positional ``$`` (as ``rule_service`` addresses a rule), so a
+    rule added or removed meanwhile cannot move the write. A rule with no ``rule_id``
+    falls back to its index, guarded by the same id check as before.
+    """
+    rule_id = rule.get("rule_id")
+    pull_value = {"$in": _id_forms(uid)}
+    if rule_id:
+        flt: dict = {"guild_id": guild_id, "rules.rule_id": rule_id}
+        prefix = "rules.$"
+    else:
+        flt = {"guild_id": guild_id, f"rules.{index}.rule_id": rule_id}
+        prefix = f"rules.{index}"
+    pull = {f"{prefix}.settings.author_filters.{key}": pull_value for key in hits}
+    return flt, {"$pull": pull}
 
 
 # ── Privacy preferences ──────────────────────────────────────────────────────
@@ -312,19 +346,11 @@ async def delete_all(user_id: str, guild_id: str | None = None) -> dict[str, int
             hits = _named_in_rule(rule, uid)
             if not hits:
                 continue
-            filters = dict((rule.get("settings") or {}).get("author_filters") or {})
-            for key in hits:
-                filters[key] = [v for v in (filters.get(key) or []) if str(v) != uid]
-            # A dotted positional write cannot address "the Nth element" of an array, so
-            # the index is written explicitly. Matched on the rule_id as well as the
-            # index so a concurrent rule edit cannot make this land on a different rule.
-            result = await db.guild_settings().update_one(
-                {
-                    "guild_id": str(doc.get("guild_id")),
-                    f"rules.{index}.rule_id": rule.get("rule_id"),
-                },
-                {"$set": {f"rules.{index}.settings.author_filters": filters}},
-            )
+            # Only this member's id is pulled, from only the lists that hold it, in the
+            # rule found by its rule_id: never a rewrite of the whole author_filters map,
+            # which would undo an admin's edit made between this read and the write.
+            flt, update = _unname_write(str(doc.get("guild_id")), index, rule, hits, uid)
+            result = await db.guild_settings().update_one(flt, update)
             if result.modified_count > 0:
                 rules_unnamed += 1
 

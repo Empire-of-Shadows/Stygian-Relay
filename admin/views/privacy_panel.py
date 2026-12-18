@@ -129,9 +129,13 @@ class _PrivacyLayoutView(SupportAwareLayoutView):
 class _DeleteConfirmModal(SupportAwareModal):
     """Modal requiring the member to type DELETE before erasing data."""
 
+    # Seconds the confirm box stays listening. discord.py's Modal default is no
+    # timeout, so a box the member closed without submitting was never released.
+    CONFIRM_TIMEOUT = 120.0
+
     def __init__(self, session: "PrivacySession", guild_id: Optional[int], scope_label: str):
         title = "Delete Data (This Server)" if guild_id is not None else "Delete Data (All Servers)"
-        super().__init__(title=title)
+        super().__init__(title=title, timeout=self.CONFIRM_TIMEOUT)
         self._session = session
         self._guild_id = guild_id
         self._scope_label = scope_label
@@ -198,20 +202,29 @@ class PrivacySession:
         return bool(self.config.toggles and self.config.get_toggles and self.config.set_toggle)
 
     async def start(self, interaction: discord.Interaction) -> None:
-        """Load initial state and send the ephemeral /privacy panel."""
-        await self._load_initial_data()
-        view = self._build_current_view()
+        """Load initial state and send the ephemeral /privacy panel.
+
+        The command is answered before anything is read: loading the toggles can
+        outlast Discord's 3 second window on a busy bot. An unanswered interaction
+        is deferred EPHEMERALLY (a public defer would make the panel public) and the
+        panel is then drawn into that deferred response, the way /admin panel opens.
+        A caller that already answered gets the panel as a followup, as before.
+        """
         if interaction.response.is_done():
+            await self._load_initial_data()
+            view = self._build_current_view()
             self.message = await self._picture.draw(
                 interaction.followup.send, view,
                 interaction=interaction, new_message=True, ephemeral=True, wait=True,
             )
-        else:
-            await self._picture.draw(
-                interaction.response.send_message, view,
-                interaction=interaction, new_message=True, ephemeral=True,
-            )
-            self.message = await interaction.original_response()
+            return
+        await interaction.response.defer(ephemeral=True, thinking=True)
+        await self._load_initial_data()
+        view = self._build_current_view()
+        await self._picture.draw(
+            interaction.edit_original_response, view, interaction=interaction,
+        )
+        self.message = await interaction.original_response()
 
     async def _load_initial_data(self) -> None:
         if self.has_toggles and self.config.get_toggles is not None:
@@ -317,6 +330,9 @@ class PrivacySession:
         self, target_tab: str
     ) -> Callable[[discord.Interaction], Awaitable[None]]:
         async def _callback(interaction: discord.Interaction) -> None:
+            # Answer the press first (a deferred update: nothing is posted), then
+            # read, then redraw this message through edit_original_response.
+            await interaction.response.defer()
             self.active_tab = target_tab
             self._status_note = ""
             if target_tab == self.TAB_DELETE and self.config.delete_preflight is not None:
@@ -328,7 +344,7 @@ class PrivacySession:
                     logger.exception("privacy delete preflight failed for user %s", self.user_id)
                     self._delete_preflight_text = ""
             view = self._build_current_view()
-            await self._picture.draw(interaction.response.edit_message, view, interaction=interaction)
+            await self._picture.draw(interaction.edit_original_response, view, interaction=interaction)
 
         return _callback
 
@@ -338,6 +354,9 @@ class PrivacySession:
         async def _callback(interaction: discord.Interaction) -> None:
             if self.config.set_toggle is None:
                 return
+            # Answer the press before the save (a deferred update), then redraw
+            # this message through edit_original_response.
+            await interaction.response.defer()
             scope_guild_id = None if self.toggle_scope_all else self.guild_id
             scope_text = "all servers" if self.toggle_scope_all else self.guild_name
             try:
@@ -363,7 +382,7 @@ class PrivacySession:
                     "Could not save that change. Please try again."
                 )
             view = self._build_current_view()
-            await self._picture.draw(interaction.response.edit_message, view, interaction=interaction)
+            await self._picture.draw(interaction.edit_original_response, view, interaction=interaction)
 
         return _callback
 
@@ -395,13 +414,11 @@ class PrivacySession:
         scope_guild_id: Optional[int],
         scope_label: str,
     ) -> None:
+        # The deletion and the drawing of its result are separate steps: once the
+        # data is gone, a failure to show the result (an expired or refused edit)
+        # is logged and never reported to the member as a failed deletion.
         try:
             result = await self.config.delete_data(self.user_id, scope_guild_id)
-            self._closed = True
-            if self._active_view is not None:
-                self._active_view.stop()
-            result_view = self._build_result_view(result, scope_label)
-            await self._picture.draw(interaction.edit_original_response, result_view, interaction=interaction)
         except PrivacyDeleteRefused as refused:
             # Not an error: the bot deleted nothing and says why. The panel
             # closes on the reason; /privacy can be opened again at any time.
@@ -419,6 +436,7 @@ class PrivacySession:
                 )
             except discord.HTTPException as exc:
                 logger.warning("could not show the privacy delete refusal: %s", exc)
+            return
         except Exception:
             logger.exception(
                 "failed to delete user data for user %s (guild=%s)",
@@ -430,6 +448,20 @@ class PrivacySession:
                 "An error occurred while deleting your data. Please try again later.",
             )
             await self._picture.draw(interaction.edit_original_response, failure_view, interaction=interaction)
+            return
+
+        self._closed = True
+        if self._active_view is not None:
+            self._active_view.stop()
+        try:
+            result_view = self._build_result_view(result, scope_label)
+            await self._picture.draw(interaction.edit_original_response, result_view, interaction=interaction)
+        except Exception:
+            logger.exception(
+                "deleted user data for user %s (guild=%s) but could not show the result",
+                self.user_id,
+                scope_guild_id,
+            )
 
     async def _handle_timeout(self, timed_out_view: _PrivacyLayoutView) -> None:
         if self._closed or timed_out_view is not self._active_view:
