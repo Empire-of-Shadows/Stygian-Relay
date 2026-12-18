@@ -84,6 +84,18 @@ class PanelNode:
                       on this page the same way (its handler supplies the items).
                       Every other child kind navigates exactly as before. False
                       keeps every screen exactly as it was.
+        section_layout: (menu only) opt-in, default False. When True, the
+                      menu page draws its button row (Enable/Disable, the
+                      Done/Back button and any extra buttons) inside the
+                      editable block, directly under the category dropdown,
+                      and the open setting's items (``active_items``: an
+                      inline value picker or an inline action's section) in
+                      an editable block of their own below it, instead of
+                      under a separator inside the same block. Meant for an
+                      ``inline_pickers`` menu whose sections are long, so the
+                      page's own buttons stay next to its dropdown. A menu
+                      with no children keeps the button row at the bottom.
+                      False keeps every page exactly as it was.
         picture:      Optional, default None. A square image shown as the thumbnail
                       beside the first text of this node's own screens: the overview
                       (root node), a menu page (inline pickers included), and every
@@ -356,6 +368,11 @@ class PanelNode:
     # Optional picture for this node's own screens (see the class docstring): a path,
     # or a zero-argument callable returning a path or None. None = no picture.
     picture: Optional[PictureSource] = None
+
+    # menu only - opt-in, default False. The page's button row sits under the category
+    # dropdown and the open setting's items get a block of their own (see the class
+    # docstring). Last in the class so no positional argument moves.
+    section_layout: bool = False
 
 
 @dataclass
@@ -642,7 +659,9 @@ def build_menu_view(
                          is open. None (the default) marks nothing.
         active_items:    That picker's items (from ``build_select_block``), drawn
                          inside the editable block directly below the category
-                         dropdown. None (the default) draws nothing extra.
+                         dropdown (in a block of their own below it when the node
+                         sets ``section_layout``). None (the default) draws
+                         nothing extra.
         permission_warning: Text naming permissions the bot is missing for this
                          feature's stored settings (an ``enforce_permissions``
                          menu, resolved by the cog). Drawn as a notice block
@@ -686,6 +705,38 @@ def build_menu_view(
         builder.add_item(notice_container(discord.ui.TextDisplay(
             f"**Missing permissions**\n\n{permission_warning}"
         )))
+
+    def _button_row() -> discord.ui.ActionRow:
+        """Optional toggle button + Done button + any extra buttons."""
+        row = discord.ui.ActionRow()
+
+        if on_toggle is not None and toggle_state is not None:
+            toggle_btn = discord.ui.Button(
+                label="Disable" if toggle_state else "Enable",
+                style=discord.ButtonStyle.danger if toggle_state else discord.ButtonStyle.success,
+                custom_id=cid("editor", "toggle", node.key),
+            )
+            toggle_btn.callback = on_toggle
+            row.add_item(toggle_btn)
+
+        back_style = discord.ButtonStyle.danger if back_label == "Close Panel" else discord.ButtonStyle.secondary
+        done_btn = discord.ui.Button(
+            label=back_label,
+            style=back_style,
+            custom_id=cid("editor", "done", node.key),
+        )
+        done_btn.callback = on_cancel
+        row.add_item(done_btn)
+
+        if extra_buttons:
+            for btn in extra_buttons:
+                row.add_item(btn)
+        return row
+
+    # section_layout (opt-in): the button row under the category dropdown, and the
+    # open setting's items in a block of their own below. Off: the page as it was.
+    section_layout = bool(getattr(node, "section_layout", False)) and bool(node.children)
+    open_block: list[discord.ui.Item] = []
 
     # Editable block: admin-settable child summaries.
     # Each line shows the current value of a configurable child the user can edit.
@@ -741,39 +792,26 @@ def build_menu_view(
             select_row = discord.ui.ActionRow()
             select_row.add_item(select)
             editable_items.append(select_row)
+            if section_layout:
+                # The page's buttons right under its dropdown; the open setting's
+                # items get their own block below this one.
+                editable_items.append(_button_row())
+                if active_items:
+                    open_block = list(active_items)
             # An inline_pickers menu draws the open setting's value picker right
             # under the category dropdown, inside the same editable block.
-            if active_items:
+            elif active_items:
                 editable_items.append(discord.ui.Separator())
                 editable_items.extend(active_items)
         builder.add_item(editable_container(*editable_items))
 
-    # Action row: optional toggle button + Done button
-    row = discord.ui.ActionRow()
+    if open_block:
+        builder.add_item(editable_container(*open_block))
 
-    if on_toggle is not None and toggle_state is not None:
-        toggle_btn = discord.ui.Button(
-            label="Disable" if toggle_state else "Enable",
-            style=discord.ButtonStyle.danger if toggle_state else discord.ButtonStyle.success,
-            custom_id=cid("editor", "toggle", node.key),
-        )
-        toggle_btn.callback = on_toggle
-        row.add_item(toggle_btn)
-
-    back_style = discord.ButtonStyle.danger if back_label == "Close Panel" else discord.ButtonStyle.secondary
-    done_btn = discord.ui.Button(
-        label=back_label,
-        style=back_style,
-        custom_id=cid("editor", "done", node.key),
-    )
-    done_btn.callback = on_cancel
-    row.add_item(done_btn)
-
-    if extra_buttons:
-        for btn in extra_buttons:
-            row.add_item(btn)
-
-    builder.add_item(row)
+    # Action row: optional toggle button + Done button (under the dropdown instead
+    # on a section_layout page).
+    if not section_layout:
+        builder.add_item(_button_row())
 
     return set_screen_picture(builder.build(), getattr(node, "picture", None))
 
