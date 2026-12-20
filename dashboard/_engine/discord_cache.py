@@ -46,6 +46,29 @@ Create support (added 2026-11-20, additive; used by ``discord_objects.py``)::
     perms = await discord_cache.bot_guild_permissions(guild_id)
     raw = await discord_cache.guild_channels_raw(guild_id)   # with overwrites
     discord_cache.invalidate_guild(guild_id)                 # after a create
+
+Invite and grant freshness (added 2026-12-20, additive; nothing above changes)::
+
+    # Is the bot in THIS server? Asks Discord about that one server (GET
+    # /guilds/{id}); True / False, or None when there was no answer. Each answer
+    # is kept _PRESENCE_TTL (10 s) per server and concurrent asks share one call.
+    # True also joins the cached bot server list, so every route sees it at once.
+    present = await discord_cache.bot_in_guild(guild_id)
+
+    # The cached bot server list (plain TTL, never a forced refetch) plus every
+    # candidate missing from it that bot_in_guild confirms: at most max_checks
+    # Discord calls (a cached answer is free), oldest-asked first, so repeated
+    # calls work through a long candidate list instead of re-asking the first few.
+    # ``prefer`` (optional) puts those ids first, e.g. the server an invite was
+    # just opened for. A bot's GET /guilds passes "servers the member manages that
+    # the bot list lacks"; this replaces bot_guild_ids(max_age=0) there.
+    ids = await discord_cache.bot_guild_ids_with(candidates, max_checks=5)
+
+    # After a grant: drop that server's cached channels, roles, members (the bot's
+    # own record included), features and presence answer, so the new permission
+    # shows at once. At most once per _FORGET_MIN_INTERVAL (10 s) per server;
+    # False when it was skipped for that reason.
+    discord_cache.forget_guild(guild_id)
 """
 
 from __future__ import annotations
@@ -54,7 +77,7 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from typing import Any, Dict, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set
 
 import httpx
 
@@ -73,6 +96,16 @@ _GUILDS_MIN_REFRESH = 15.0
 _RESOURCE_TTL = 60.0  # per-guild channels/roles/members
 _MAX_MEMBER_ENTRIES = 2000  # guild:user pairs; one page of names is a few dozen at most
 _MAX_GUILD_ENTRIES = 512  # bound on the per-guild caches (oldest evicted)
+# bot_in_guild (2026-12-20): how long one server's answer is kept, positive,
+# negative or "no answer" alike, so a failing Discord is not asked on every request.
+_PRESENCE_TTL = 10.0
+# bot_guild_ids_with: most presence asks in flight at once for one call.
+_PRESENCE_CONCURRENCY = 3
+# forget_guild: at most one drop per server per this many seconds.
+_FORGET_MIN_INTERVAL = 10.0
+# Discord's answers to GET /guilds/{id} that mean "the bot is not in that server":
+# 403 Missing Access (a real server the bot is not in), 404 Unknown Guild.
+_NOT_IN_GUILD_STATUSES = (403, 404)
 
 
 # Discord permission bits used by settings validation (discord.com/developers/docs/topics/permissions).
@@ -191,12 +224,18 @@ def _token() -> str:
     return getattr(_config, "BOT_TOKEN", "") or ""
 
 
+def _is_snowflake(value: str) -> bool:
+    """ASCII digits only: what a Discord id looks like, and nothing that could
+    change the path of a Discord URL it is put into."""
+    return bool(value) and value.isascii() and value.isdigit()
+
+
 def _api_base() -> str:
     return getattr(_config, "DISCORD_API_BASE", "https://discord.com/api/v10")
 
 
-async def _get_with_retry(client: httpx.AsyncClient, url: str) -> Optional[httpx.Response]:
-    """One GET with a single 429 retry. Returns None on non-200."""
+async def _get_retrying_429(client: httpx.AsyncClient, url: str) -> httpx.Response:
+    """One GET with a single 429 retry; the response whatever its status."""
     headers = {"Authorization": f"Bot {_token()}"}
     resp = await client.get(url, headers=headers)
     if resp.status_code == 429:
@@ -204,6 +243,12 @@ async def _get_with_retry(client: httpx.AsyncClient, url: str) -> Optional[httpx
         logger.info("Discord rate-limited on %s, retrying in %.1fs", url, retry_after)
         await asyncio.sleep(retry_after)
         resp = await client.get(url, headers=headers)
+    return resp
+
+
+async def _get_with_retry(client: httpx.AsyncClient, url: str) -> Optional[httpx.Response]:
+    """One GET with a single 429 retry. Returns None on non-200."""
+    resp = await _get_retrying_429(client, url)
     if resp.status_code != 200:
         logger.warning("Discord GET %s failed: %s", url, resp.status_code)
         return None
@@ -226,6 +271,11 @@ class _BoundedTTLMap:
 
     def pop(self, key: str) -> None:
         self._map.pop(key, None)
+
+    def pop_prefix(self, prefix: str) -> None:
+        """Drop every entry whose key starts with ``prefix`` (fresh or not)."""
+        for key in [k for k in self._map if k.startswith(prefix)]:
+            self._map.pop(key, None)
 
     def set(self, key: str, data: Any) -> None:
         if key not in self._map and len(self._map) >= self._max:
@@ -257,6 +307,14 @@ class DiscordApiCache:
         self._members = _BoundedTTLMap(_MAX_MEMBER_ENTRIES, _RESOURCE_TTL)
         # Guild feature flags (guild_features, 2026-11-20); change only with boosts.
         self._features = _BoundedTTLMap(_MAX_GUILD_ENTRIES, _GUILDS_TTL)
+        # bot_in_guild answers (2026-12-20), each stored as ("answer", True/False/None)
+        # so a kept "no answer" is told apart from a miss.
+        self._presence = _BoundedTTLMap(_MAX_GUILD_ENTRIES, _PRESENCE_TTL)
+        # When each server's presence was last asked of Discord (monotonic), so
+        # bot_guild_ids_with asks the longest-unasked candidates first. Bounded.
+        self._presence_asked = _BoundedTTLMap(_MAX_GUILD_ENTRIES, float("inf"))
+        # forget_guild's throttle: a fresh entry means "dropped less than 10 s ago".
+        self._forgotten = _BoundedTTLMap(_MAX_GUILD_ENTRIES, _FORGET_MIN_INTERVAL)
         # Per-guild single-flight locks; pruned alongside the caches by virtue of
         # being recreated rarely (a lock per active guild, bounded in practice by
         # the caches above - stale locks are just idle asyncio.Lock objects).
@@ -325,6 +383,113 @@ class DiscordApiCache:
                 return guild_ids
             finally:
                 self._bot_guilds_attempt_ts = time.monotonic()
+
+    # -- one server's presence (added 2026-12-20, additive) ------------------------
+    #
+    # The process-wide max_age floor above is shared by every request, so the page
+    # load just before an invite (or another member) can leave the post-invite check
+    # with the stale list. These ask about ONE server instead, which is what an
+    # invite changes, and keep that answer per server.
+
+    async def _ask_presence(self, guild_id: str) -> Optional[bool]:
+        """GET /guilds/{id} with the bot token: True on 200, False on 403/404, None
+        on any other status or when the request itself failed."""
+        try:
+            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                resp = await _get_retrying_429(client, f"{_api_base()}/guilds/{guild_id}")
+        except Exception as exc:  # transport error, timeout: no answer
+            logger.warning(
+                "Discord presence check for guild %s failed: %s", guild_id, type(exc).__name__
+            )
+            return None
+        if resp.status_code == 200:
+            return True
+        if resp.status_code in _NOT_IN_GUILD_STATUSES:
+            return False
+        logger.warning(
+            "Discord presence check for guild %s answered %s", guild_id, resp.status_code
+        )
+        return None
+
+    async def bot_in_guild(self, guild_id: str) -> Optional[bool]:
+        """Whether the bot is in this one server, asked of Discord directly.
+
+        True / False, or None when Discord gave no answer (an error status other
+        than 403/404, a network failure, no bot token). Every answer, None
+        included, is kept ``_PRESENCE_TTL`` seconds per server, and concurrent
+        asks for the same server share one call. True also adds the server to the
+        cached bot server list (without moving its timestamp), so every other
+        route sees it at once. An id that is not a Discord id is False, unasked."""
+        guild_id = str(guild_id)
+        if not _is_snowflake(guild_id):
+            return False
+        if not _token():
+            return None
+        hit = self._presence.get(guild_id)
+        if hit is not None:
+            return hit[1]
+        async with self._resource_locks[f"p:{guild_id}"]:
+            hit = self._presence.get(guild_id)
+            if hit is not None:
+                return hit[1]
+            answer = await self._ask_presence(guild_id)
+            self._presence.set(guild_id, ("answer", answer))
+            self._presence_asked.set(guild_id, time.monotonic())
+            if answer:
+                # A new set, never an in-place add: bot_guild_ids hands its set
+                # out by reference.
+                self._bot_guilds = self._bot_guilds | {guild_id}
+            return answer
+
+    async def bot_guild_ids_with(
+        self,
+        candidates: Iterable[str],
+        max_checks: int = 5,
+        prefer: Iterable[str] = (),
+    ) -> Set[str]:
+        """The cached bot server list plus each candidate missing from it that
+        ``bot_in_guild`` confirms. Always a new set.
+
+        The list is the plain TTL cache (``bot_guild_ids()``, never a forced
+        refetch). A candidate with a kept presence answer costs nothing; the rest
+        are asked, at most ``max_checks`` of them per call and at most
+        ``_PRESENCE_CONCURRENCY`` at once, the ones in ``prefer`` first and then
+        the longest-unasked, so repeated calls work through a long list. ``prefer``
+        only orders candidates: an id that is not a candidate is never asked."""
+        listed = set(await self.bot_guild_ids())
+        if not _token():
+            return listed
+        preferred = {str(g) for g in prefer}
+        confirmed: Set[str] = set()
+        to_ask: List[str] = []
+        seen: Set[str] = set()
+        for gid in candidates:
+            gid = str(gid)
+            if gid in listed or gid in seen or not _is_snowflake(gid):
+                continue
+            seen.add(gid)
+            hit = self._presence.get(gid)
+            if hit is None:
+                to_ask.append(gid)
+            elif hit[1]:
+                confirmed.add(gid)
+
+        def _order(gid: str) -> tuple:
+            asked = self._presence_asked.get(gid)
+            return (gid not in preferred, float("-inf") if asked is None else asked)
+
+        to_ask.sort(key=_order)  # stable: never-asked ones keep the caller's order
+        to_ask = to_ask[: max(0, int(max_checks))]
+        if to_ask:
+            gate = asyncio.Semaphore(_PRESENCE_CONCURRENCY)
+
+            async def _one(gid: str) -> Optional[bool]:
+                async with gate:
+                    return await self.bot_in_guild(gid)
+
+            answers = await asyncio.gather(*(_one(g) for g in to_ask))
+            confirmed.update(g for g, a in zip(to_ask, answers) if a is True)
+        return listed | confirmed
 
     # -- bot id (invite URL) ----------------------------------------------------
 
@@ -624,6 +789,26 @@ class DiscordApiCache:
         guild_id = str(guild_id)
         self._channels.pop(guild_id)
         self._roles.pop(guild_id)
+
+    def forget_guild(self, guild_id: str) -> bool:
+        """Drop everything cached about one server: channels, roles, members (the
+        bot's own record included, which is what its permissions are read from),
+        feature flags and the presence answer. For use after a permission grant, so
+        the new permission shows at once instead of after up to 60 s.
+
+        At most once per ``_FORGET_MIN_INTERVAL`` seconds per server, a cheap
+        guard against a page that calls it in a loop; returns False when skipped
+        for that reason, True when the caches were dropped."""
+        guild_id = str(guild_id)
+        if self._forgotten.get(guild_id) is not None:
+            return False
+        self._forgotten.set(guild_id, True)
+        self._channels.pop(guild_id)
+        self._roles.pop(guild_id)
+        self._features.pop(guild_id)
+        self._presence.pop(guild_id)
+        self._members.pop_prefix(f"{guild_id}:")
+        return True
 
 
 # Module-level singleton - one cache per dashboard process.

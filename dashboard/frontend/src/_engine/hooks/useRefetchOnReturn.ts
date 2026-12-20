@@ -27,6 +27,10 @@ function sameJson(a: unknown, b: unknown): boolean {
  *
  * Fires on `visibilitychange` to visible and on window `focus`, at most once per
  * `minIntervalMs` (both events usually arrive together; one request covers both).
+ * A return that lands inside that window is not dropped (2026-12-20): one trailing
+ * reload is scheduled for the moment the window ends, and runs then if the tab is
+ * still visible. Without it, a member who came back from an invite a few seconds
+ * after the page loaded saw the old list until their next return.
  * It never runs on mount: the page's own first load does that.
  *
  * Only `setValue` is touched, and only when the answer differs from what is
@@ -49,11 +53,24 @@ export function useRefetchOnReturn<T>(
   useEffect(() => {
     let alive = true;
     let inFlight = false;
+    let trailing: ReturnType<typeof setTimeout> | undefined;
 
     const run = () => {
-      if (document.visibilityState !== "visible") return;
+      if (!alive || document.visibilityState !== "visible") return;
       const now = Date.now();
-      if (inFlight || now - lastRun.current < minIntervalMs) return;
+      const wait = minIntervalMs - (now - lastRun.current);
+      if (wait > 0) {
+        // Inside the window (a reload in flight is inside it too, as lastRun is
+        // stamped when it starts): one trailing run at the end, never more.
+        if (trailing === undefined) {
+          trailing = setTimeout(() => {
+            trailing = undefined;
+            run();
+          }, wait);
+        }
+        return;
+      }
+      if (inFlight) return;
       lastRun.current = now;
       inFlight = true;
       load()
@@ -77,6 +94,7 @@ export function useRefetchOnReturn<T>(
     window.addEventListener("focus", run);
     return () => {
       alive = false;
+      if (trailing !== undefined) clearTimeout(trailing);
       document.removeEventListener("visibilitychange", onVisibility);
       window.removeEventListener("focus", run);
     };

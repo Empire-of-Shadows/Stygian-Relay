@@ -21,6 +21,7 @@ Schema (shared across every EoS dashboard + main site):
 import asyncio
 import logging
 import secrets
+import time
 from collections import OrderedDict
 from datetime import datetime, timedelta, timezone
 from typing import Any
@@ -74,6 +75,15 @@ DISCORD_CALL_TOTAL_SECONDS = 15
 # duplicate refresh (the pre-lock behavior).
 _MAX_REFRESH_LOCKS = 2048
 _refresh_locks: "OrderedDict[str, asyncio.Lock]" = OrderedDict()
+
+# refresh_guilds_now (2026-12-20): a member coming back from an invite or grant tab asks
+# for their own server list at once, so a server they only just created, or only just got
+# Manage Server on, shows without waiting out GUILDS_REFRESH_TTL_SECONDS. At most one such
+# Discord call per session per this many seconds in this process (token -> monotonic time
+# of the last one; bounded, oldest dropped first, like the locks above).
+GUILDS_REFRESH_NOW_MIN_SECONDS = 15
+_MAX_REFRESH_NOW_ENTRIES = 2048
+_refresh_now_at: "OrderedDict[str, float]" = OrderedDict()
 
 
 def _get_refresh_lock(token: str) -> asyncio.Lock:
@@ -160,6 +170,7 @@ async def get_session(token: str) -> dict[str, Any] | None:
 async def delete_session(token: str):
     await db.shared_sessions().delete_one({"token": token})
     _refresh_locks.pop(token, None)
+    _refresh_now_at.pop(token, None)
 
 
 def _as_utc(dt: datetime | None) -> datetime | None:
@@ -225,6 +236,30 @@ async def _get_guilds(access_token: str):
         )
 
 
+async def _fetch_guild_list(access_token: str) -> tuple[bool, Any]:
+    """The member's server list from Discord as ``(True, guilds)``, or ``(False, None)``
+    when the call failed in ANY way: transport error, no answer within
+    DISCORD_CALL_TOTAL_SECONDS, non-200, unreadable body. Shared by the stale refresh and
+    ``refresh_guilds_now`` (2026-12-20), so both fail and log the same way."""
+    try:
+        resp = await asyncio.wait_for(
+            _get_guilds(access_token), DISCORD_CALL_TOTAL_SECONDS
+        )
+    except Exception as e:
+        logger.warning("Guild refresh error: %s: %s", type(e).__name__, e)
+        return False, None
+
+    if resp.status_code != 200:
+        logger.info("Guild refresh failed: %s", resp.status_code)
+        return False, None
+
+    try:
+        return True, resp.json()
+    except Exception as e:
+        logger.warning("Guild refresh returned an unreadable body: %s", type(e).__name__)
+        return False, None
+
+
 async def _backoff(token: str, session: dict, updates: dict | None = None) -> dict:
     set_doc = dict(updates or {})
     set_doc["guilds_fetched_at"] = datetime.now(timezone.utc) - timedelta(
@@ -269,24 +304,31 @@ async def refresh_guilds_if_stale(session: dict) -> dict:
     Only the process that claims the refresh calls Discord (see ``_claim_guild_refresh``);
     every other caller keeps the cached list. A failed refresh backs off about a minute and
     still saves a just-rotated refresh token."""
+    await _refresh_guilds_if_stale(session)
+    return session
+
+
+async def _refresh_guilds_if_stale(session: dict) -> bool:
+    """The body of ``refresh_guilds_if_stale``: updates ``session`` in place and returns
+    True only when a new list was fetched from Discord and saved."""
     token = session.get("token")
     if not token or not session.get("access_token"):
-        return session
+        return False
     if not _is_stale(session.get("guilds_fetched_at")):
-        return session
+        return False
 
     async with _get_refresh_lock(token):
         latest = await db.shared_sessions().find_one({"token": token})
         if latest is None:
-            return session
+            return False
         if not _is_stale(latest.get("guilds_fetched_at")):
             session["guilds"] = latest.get("guilds", session.get("guilds"))
             session["guilds_fetched_at"] = latest.get("guilds_fetched_at")
-            return session
+            return False
         # One refresh per session across every process; the others keep the cached list.
         if not await _claim_guild_refresh(token, latest):
             session["guilds"] = latest.get("guilds", session.get("guilds"))
-            return session
+            return False
 
         access_token = latest.get("access_token")
         refresh_token = latest.get("refresh_token")
@@ -295,10 +337,12 @@ async def refresh_guilds_if_stale(session: dict) -> dict:
 
         if access_token and token_expires_at and token_expires_at <= datetime.now(timezone.utc):
             if not refresh_token:
-                return await _backoff(token, session)
+                await _backoff(token, session)
+                return False
             new_tokens = await _refresh_access_token(refresh_token)
             if not new_tokens:
-                return await _backoff(token, session)
+                await _backoff(token, session)
+                return False
             access_token = new_tokens.get("access_token", access_token)
             updates["access_token"] = access_token
             if new_tokens.get("refresh_token"):
@@ -313,29 +357,85 @@ async def refresh_guilds_if_stale(session: dict) -> dict:
         # Discord has already spent the old refresh token, so dropping the rotated one would
         # leave the session unable to refresh ever again (2026-12-05, as the main site does).
         # Running out of DISCORD_CALL_TOTAL_SECONDS is one of those failures.
-        try:
-            resp = await asyncio.wait_for(
-                _get_guilds(access_token), DISCORD_CALL_TOTAL_SECONDS
-            )
-        except Exception as e:
-            logger.warning("Guild refresh error: %s: %s", type(e).__name__, e)
-            return await _backoff(token, session, updates)
-
-        if resp.status_code != 200:
-            logger.info("Guild refresh failed: %s", resp.status_code)
-            return await _backoff(token, session, updates)
-
-        try:
-            guilds = resp.json()
-        except Exception as e:
-            logger.warning("Guild refresh returned an unreadable body: %s", type(e).__name__)
-            return await _backoff(token, session, updates)
+        ok, guilds = await _fetch_guild_list(access_token)
+        if not ok:
+            await _backoff(token, session, updates)
+            return False
 
         updates["guilds"] = guilds
         updates["guilds_fetched_at"] = datetime.now(timezone.utc)
         await db.shared_sessions().update_one({"token": token}, {"$set": updates})
         session.update(updates)
-        return session
+        return True
+
+
+def _adopt_stored_guilds(session: dict, latest: dict) -> None:
+    """Hand the caller the list as stored now (another request may have just saved it)."""
+    session["guilds"] = latest.get("guilds", session.get("guilds"))
+    session["guilds_fetched_at"] = latest.get("guilds_fetched_at")
+
+
+def _note_refresh_now(token: str, now: float) -> None:
+    _refresh_now_at[token] = now
+    _refresh_now_at.move_to_end(token)
+    while len(_refresh_now_at) > _MAX_REFRESH_NOW_ENTRIES:
+        _refresh_now_at.popitem(last=False)
+
+
+async def refresh_guilds_now(session: dict) -> bool:
+    """Refresh the member's own server list now, not when it turns stale. Added 2026-12-20
+    for the return from an invite or grant tab: a server the member only just created, or
+    only just got Manage Server on, is otherwise missing for up to
+    GUILDS_REFRESH_TTL_SECONDS, so a bot's server list never offers it.
+
+    Updates ``session`` in place (as ``refresh_guilds_if_stale`` does) and returns True only
+    when a new list was fetched from Discord and saved. Nothing is asked of Discord when:
+
+    - this process already asked for this session less than GUILDS_REFRESH_NOW_MIN_SECONDS
+      ago (the throttle; the caller is handed the list as stored now, which covers a call
+      that waited behind the one in flight);
+    - the stored list is itself younger than that (someone just refreshed it).
+
+    With a live access token this is a plain read of the member's server list: it spends no
+    refresh token and writes only ``guilds`` and ``guilds_fetched_at``, so it needs no
+    cross-process claim (a duplicate read in another process is harmless). A failed read
+    writes nothing and keeps the cached list; the throttle spaces the next try. When the
+    access token has expired the refresh token must be spent, which only the claimed stale
+    refresh may do, so the call is handed to ``refresh_guilds_if_stale``'s path (fetch,
+    claim, rotation and back-off all as there) and refreshes only if the list is stale.
+    """
+    token = session.get("token")
+    if not token or not session.get("access_token"):
+        return False
+
+    async with _get_refresh_lock(token):
+        latest = await db.shared_sessions().find_one({"token": token})
+        if latest is None:
+            return False
+        now = time.monotonic()
+        last = _refresh_now_at.get(token)
+        if last is not None and now - last < GUILDS_REFRESH_NOW_MIN_SECONDS:
+            _adopt_stored_guilds(session, latest)
+            return False
+        if not _is_stale(latest.get("guilds_fetched_at"), GUILDS_REFRESH_NOW_MIN_SECONDS):
+            _adopt_stored_guilds(session, latest)
+            return False
+        _note_refresh_now(token, now)
+
+        access_token = latest.get("access_token")
+        token_expires_at = _as_utc(latest.get("token_expires_at"))
+        expired = token_expires_at is not None and token_expires_at <= datetime.now(timezone.utc)
+        if access_token and not expired:
+            ok, guilds = await _fetch_guild_list(access_token)
+            if not ok:
+                return False
+            updates = {"guilds": guilds, "guilds_fetched_at": datetime.now(timezone.utc)}
+            await db.shared_sessions().update_one({"token": token}, {"$set": updates})
+            session.update(updates)
+            return True
+
+    # Outside the lock: the stale path takes the same (non-reentrant) lock itself.
+    return await _refresh_guilds_if_stale(session)
 
 
 OAUTH_STATE_TTL_SECONDS = 600

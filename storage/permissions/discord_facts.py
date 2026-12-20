@@ -1,0 +1,202 @@
+# ---------------------------------------------------------------------------
+# VENDORED from storage_engine/ - DO NOT EDIT HERE.
+# Edit the master at <repo-root>/EmpireSystems/storage_engine/ and run:
+#     python tools/sync_storage_engine.py
+# Drift is enforced by:  python tools/sync_storage_engine.py --check
+# ---------------------------------------------------------------------------
+"""The bot side: ``Facts`` from the discord.py cache, and the runtime guard.
+
+The ONLY module of ``permissions`` that imports discord. ``permissions/__init__.py`` does not
+import it, so a dashboard can import the package without discord.py; a bot imports it
+directly::
+
+    from storage.permissions.discord_facts import GuildFacts, run_guarded
+
+``run_guarded`` wraps one elevated Discord call (create a channel, add a role, kick): it
+checks first and skips the call when a permission is missing, catches ``Forbidden``,
+records an incident either way, and clears the incident when the call works.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any, Awaitable, Callable, Optional
+
+import discord
+
+from ..log import get_logger
+from .evaluate import RoleFacts, Verdict, declared_permissions, evaluate_action
+from .manifest import Manifest
+
+logger = get_logger("PermissionGuard")
+
+#: The incident text when Discord refused a call and a re-check finds nothing missing.
+FORBIDDEN_TEXT = (
+    "Discord refused the bot's last attempt. It is probably missing one of the "
+    "permissions listed."
+)
+
+
+def _as_int(raw: Any) -> Optional[int]:
+    try:
+        return int(raw)
+    except (TypeError, ValueError):
+        return None
+
+
+def role_facts(role: Any) -> RoleFacts:
+    """A discord.py ``Role`` as ``RoleFacts`` (its own permission bits, not resolved)."""
+    is_default = getattr(role, "is_default", None)
+    return RoleFacts(
+        id=str(role.id),
+        name=str(getattr(role, "name", "")),
+        position=int(getattr(role, "position", 0)),
+        managed=bool(getattr(role, "managed", False)),
+        is_default=bool(is_default()) if callable(is_default) else False,
+        mentionable=bool(getattr(role, "mentionable", False)),
+        permissions=int(getattr(getattr(role, "permissions", None), "value", 0) or 0),
+    )
+
+
+class GuildFacts:
+    """``Facts`` read from one ``discord.Guild``'s cache. Reads happen on each call, so a
+    long-lived object sees permission changes; build one per check to be sure."""
+
+    def __init__(self, guild: Any):
+        self._guild = guild
+        self.guild_id = str(guild.id)
+
+    def _me(self) -> Any:
+        return getattr(self._guild, "me", None)
+
+    def server_perms(self) -> Optional[int]:
+        me = self._me()
+        perms = getattr(me, "guild_permissions", None) if me is not None else None
+        return int(perms.value) if perms is not None else None
+
+    def _channel(self, channel_id: Any) -> Any:
+        cid = _as_int(channel_id)
+        if cid is None:
+            return None
+        getter = getattr(self._guild, "get_channel_or_thread", None) or self._guild.get_channel
+        return getter(cid)
+
+    def channel_perms(self, channel_id: str) -> Optional[int]:
+        channel = self._channel(channel_id)
+        me = self._me()
+        if channel is None or me is None:
+            return None
+        return int(channel.permissions_for(me).value)
+
+    def channel_known(self, channel_id: str) -> Optional[bool]:
+        if self._channel(channel_id) is not None:
+            return True
+        return None if getattr(self._guild, "unavailable", False) else False
+
+    def role(self, role_id: str) -> Optional[RoleFacts]:
+        rid = _as_int(role_id)
+        role = self._guild.get_role(rid) if rid is not None else None
+        return role_facts(role) if role is not None else None
+
+    def role_list_known(self) -> bool:
+        return not getattr(self._guild, "unavailable", False)
+
+    def bot_top_role(self) -> Optional[RoleFacts]:
+        me = self._me()
+        top = getattr(me, "top_role", None) if me is not None else None
+        return role_facts(top) if top is not None else None
+
+    def bot_top_position(self) -> Optional[int]:
+        top = self.bot_top_role()
+        return top.position if top is not None else None
+
+    def self_role_perms(self) -> Optional[int]:
+        role = getattr(self._guild, "self_role", None)
+        return int(role.permissions.value) if role is not None else None
+
+
+@dataclass(frozen=True)
+class GuardResult:
+    """What ``run_guarded`` did.
+
+    ``ok``: the action ran and returned ``result``. Otherwise ``refused`` is why: the
+    pre-check found a problem (``verdict`` carries it; the action was not called) or Discord
+    answered ``Forbidden`` (``forbidden`` True; ``verdict`` is the re-check afterwards,
+    which may find nothing). ``missing`` is what the incident recorded.
+    """
+
+    ok: bool
+    result: Any = None
+    verdict: Verdict = Verdict()
+    forbidden: bool = False
+    missing: tuple[str, ...] = ()
+
+    @property
+    def refused(self) -> bool:
+        return not self.ok
+
+
+async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_key: str,
+                      action: Callable[[], Awaitable[Any]], *, channel: Any = None,
+                      role: Any = None, role_use: str = "assign", where: str = "",
+                      channel_setting: Optional[str] = None) -> GuardResult:
+    """Run one elevated Discord call for ``feature_key`` under the permission guard.
+
+    Inputs:
+        incidents:  a ``PermissionIncidents`` (or None: nothing is recorded or cleared).
+        manifest:   the bot's manifest.
+        guild:      the ``discord.Guild`` the call acts in.
+        action:     a zero-argument coroutine function making the call.
+        channel / role: the channel and role the call acts on (objects or ids), checked
+                    against the feature's channel need (``channel_setting``, else its
+                    first) and as a role used for ``role_use``.
+        where:      a short note of the call site, stored on the incident.
+
+    Pre-check problem: the incident is recorded with the verdict's names and text, and
+    ``action`` is NOT called. A pre-check whose problems are ALL "unknown" (the roles, the
+    server permissions or the hierarchy could not be read) also skips the call but records
+    nothing: it is not a missing permission. Discord ``Forbidden``: the incident is
+    recorded with the names and text a re-check finds, or, when it finds nothing, the
+    feature's declared server and channel permissions and ``FORBIDDEN_TEXT``. Success: the
+    incident is cleared and the result returned. Any other exception propagates unchanged
+    (no record, no clear).
+    """
+    channel_id = getattr(channel, "id", channel)
+    role_id = getattr(role, "id", role)
+
+    def _check() -> Verdict:
+        return evaluate_action(manifest, feature_key, GuildFacts(guild), channel_id=channel_id,
+                               channel_setting=channel_setting, role_id=role_id, role_use=role_use)
+
+    verdict = _check()
+    if not verdict.ok:
+        if all(p.scope == "unknown" for p in verdict.problems):
+            # Could not read the roles, the server permissions or the hierarchy: not a
+            # missing permission, and an incident would name nothing. Skip, record nothing.
+            logger.info(f"Guarded call skipped, permissions could not be read "
+                        f"guild={guild.id} feature={feature_key} where={where or '-'}")
+            return GuardResult(ok=False, verdict=verdict)
+        missing = tuple(verdict.missing())
+        if incidents is not None:
+            await incidents.record(guild.id, feature_key, missing, where, text=verdict.text())
+        return GuardResult(ok=False, verdict=verdict, missing=missing)
+
+    try:
+        result = await action()
+    except discord.Forbidden:
+        after = _check()
+        missing = tuple(after.missing())
+        text = after.text()
+        if not missing:
+            missing = tuple(declared_permissions(manifest, feature_key, channel_setting=channel_setting))
+        if after.ok:
+            text = FORBIDDEN_TEXT
+        logger.info(f"Discord refused a guarded call guild={guild.id} feature={feature_key} "
+                    f"where={where or '-'}")
+        if incidents is not None:
+            await incidents.record(guild.id, feature_key, missing, where, text=text)
+        return GuardResult(ok=False, verdict=after, forbidden=True, missing=missing)
+
+    if incidents is not None:
+        await incidents.clear(guild.id, feature_key)
+    return GuardResult(ok=True, result=result, verdict=verdict)

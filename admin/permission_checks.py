@@ -35,6 +35,20 @@ _PERM_DISPLAY_NAMES: dict[str, str] = {
     "use_external_emojis": "Use External Emojis",
     "mention_everyone": "Mention Everyone",
     "pin_messages": "Pin Messages",
+    # Discord's own labels where the title-cased attribute name differs from what an admin
+    # sees in Server Settings > Roles (2026-12-20; checked against Discord's role guide,
+    # its developer docs and its support articles). Kept equal to
+    # storage_engine/permissions/bits.DISPLAY_NAMES, which a test pins.
+    "create_instant_invite": "Create Invite",
+    "kick_members": "Kick, Approve, and Reject Members",
+    "manage_guild": "Manage Server",
+    "stream": "Video",
+    "send_tts_messages": "Send Text-to-Speech Messages",
+    "use_voice_activation": "Use Voice Activity",
+    "send_messages_in_threads": "Send Messages in Threads",
+    "use_embedded_activities": "Use Activities",
+    "moderate_members": "Timeout Members",
+    "send_polls": "Create Polls",
 }
 
 

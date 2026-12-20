@@ -1,0 +1,114 @@
+# ---------------------------------------------------------------------------
+# VENDORED from storage_engine/ - DO NOT EDIT HERE.
+# Edit the master at <repo-root>/EmpireSystems/storage_engine/ and run:
+#     python tools/sync_storage_engine.py
+# Drift is enforced by:  python tools/sync_storage_engine.py --check
+# ---------------------------------------------------------------------------
+"""storage_engine.permissions - the fleet's shared permission core (2026-12-20).
+
+One declaration per bot of what each feature needs from Discord (a ``Manifest`` in the
+bot's ``storage/settings/permissions.py``), one evaluator that reads it against facts about
+a server, and one record of runtime failures. Opt-in: inert until a bot wires it. Design:
+the vault note ``02 - EmpireSystems/Permission System Design.md``.
+
+Discord-free, so a dashboard can import it::
+
+    from storage.permissions import (
+        Manifest, Feature, Switch, ChannelNeed, RoleNeed,     # the declaration
+        evaluate, evaluate_switch_on, evaluate_action,       # the checks
+        Verdict, Problem, RoleFacts, StaticFacts, grant_url, # the answers and facts
+        PermissionIncidents,                                 # runtime failures
+        PERMISSION_BITS, BASELINE, bits_of, names_of, display, has,
+    )
+
+The bot side (imports discord.py, so it is NOT imported here)::
+
+    from storage.permissions.discord_facts import GuildFacts, run_guarded, GuardResult
+"""
+
+from .bits import (
+    ALIASES,
+    ALL_BITS,
+    BASELINE,
+    CANONICAL,
+    DISPLAY_NAMES,
+    PERMISSION_BITS,
+    bits_of,
+    canonical,
+    display,
+    has,
+    is_known,
+    names_of,
+    raw_has,
+)
+from .evaluate import (
+    DANGEROUS_ROLE_PERMISSIONS,
+    Facts,
+    Problem,
+    RoleFacts,
+    StaticFacts,
+    Verdict,
+    channel_permissions_text,
+    declared_permissions,
+    escape_markdown,
+    evaluate,
+    evaluate_action,
+    evaluate_switch_on,
+    grant_url,
+    join_permission_problems,
+    server_permission_text,
+    server_permissions_text,
+)
+from .incidents import PermissionIncidents, incident_id
+from .manifest import (
+    ChannelNeed,
+    Feature,
+    Manifest,
+    ManifestError,
+    RoleNeed,
+    Switch,
+    read_ids,
+    read_path,
+)
+
+__all__ = [
+    "ALIASES",
+    "ALL_BITS",
+    "BASELINE",
+    "CANONICAL",
+    "DISPLAY_NAMES",
+    "PERMISSION_BITS",
+    "bits_of",
+    "canonical",
+    "display",
+    "has",
+    "is_known",
+    "names_of",
+    "raw_has",
+    "DANGEROUS_ROLE_PERMISSIONS",
+    "Facts",
+    "Problem",
+    "RoleFacts",
+    "StaticFacts",
+    "Verdict",
+    "channel_permissions_text",
+    "declared_permissions",
+    "escape_markdown",
+    "evaluate",
+    "evaluate_action",
+    "evaluate_switch_on",
+    "grant_url",
+    "join_permission_problems",
+    "server_permission_text",
+    "server_permissions_text",
+    "PermissionIncidents",
+    "incident_id",
+    "ChannelNeed",
+    "Feature",
+    "Manifest",
+    "ManifestError",
+    "RoleNeed",
+    "Switch",
+    "read_ids",
+    "read_path",
+]
