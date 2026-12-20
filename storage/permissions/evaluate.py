@@ -53,14 +53,9 @@ DANGEROUS_ROLE_PERMISSIONS: tuple[str, ...] = (
     "kick_members",
 )
 
-_DANGEROUS_LABELS: dict[str, str] = {
-    "administrator": "Administrator",
-    "manage_guild": "Manage Server",
-    "manage_roles": "Manage Roles",
-    "manage_channels": "Manage Channels",
-    "ban_members": "Ban Members",
-    "kick_members": "Kick Members",
-}
+#: Each dangerous permission's server label (what Server Settings > Roles shows, where the
+#: admin would remove it from the role). Equal to ``permission_checks._DANGEROUS_LABELS``.
+_DANGEROUS_LABELS: dict[str, str] = {p: display(p) for p in DANGEROUS_ROLE_PERMISSIONS}
 
 _AUTHORIZE_URL = (
     "https://discord.com/oauth2/authorize?client_id={client_id}"
@@ -89,8 +84,10 @@ def escape_markdown(text: str) -> str:
     return _ESCAPE_REGEX.sub(_replace, text or "")
 
 
-def _bold_list(names: Iterable[str]) -> str:
-    return ", ".join(f"**{display(n)}**" for n in names)
+def _bold_list(names: Iterable[str], where: str = "server") -> str:
+    """The names as bold labels, in the form Discord shows ``where`` ("server" for Server
+    Settings > Roles, "channel" for a channel's permission settings)."""
+    return ", ".join(f"**{display(n, where)}**" for n in names)
 
 
 def server_permissions_text(missing: Sequence[str]) -> str:
@@ -113,10 +110,11 @@ def server_permission_text(name: str) -> str:
 
 
 def channel_permissions_text(channel_id: Any, missing: Sequence[str]) -> str:
-    """The refusal for permissions missing in a channel (``permission_checks._channel_check``)."""
+    """The refusal for permissions missing in a channel (``permission_checks._channel_check``).
+    The labels are the channel settings' own (the admin fixes it there)."""
     return (
         f"The bot is missing permissions in <#{channel_id}>:\n"
-        f"{_bold_list(missing)}\n\n"
+        f"{_bold_list(missing, 'channel')}\n\n"
         f"Grant these permissions to the bot in that channel's settings, then try again."
     )
 
@@ -200,10 +198,11 @@ def ping_warning_text(role_name: str, channel_id: Any = None) -> str:
     """The warning for a role the bot pings but whose ping Discord would drop: it offers
     both fixes, granting Mention Everyone or making the role mentionable."""
     where = f" in <#{channel_id}>" if channel_id is not None else ""
+    label = display("mention_everyone", "channel" if channel_id is not None else "server")
     return (
         f"**@{escape_markdown(role_name)}** will not be pinged: it is not mentionable, and the bot "
-        f"is missing the **{display('mention_everyone')}** permission{where}.\n\n"
-        f"Grant the bot {display('mention_everyone')}, or make the role mentionable in "
+        f"is missing the **{label}** permission{where}.\n\n"
+        f"Grant the bot {label}, or make the role mentionable in "
         f"Server Settings > Roles (switch on **Allow anyone to @mention this role**)."
     )
 
@@ -220,7 +219,7 @@ def optional_server_text(missing: Sequence[str]) -> str:
 def optional_channel_text(channel_id: Any, missing: Sequence[str]) -> str:
     return (
         f"The bot is missing optional permissions in <#{channel_id}>:\n"
-        f"{_bold_list(missing)}\n\n"
+        f"{_bold_list(missing, 'channel')}\n\n"
         f"The feature works without them, but what they add stays off until they are "
         f"granted to the bot in that channel's settings."
     )
@@ -264,7 +263,8 @@ class Facts(Protocol):
       and the role itself for its name and the tie-break Discord applies at one position),
       None when not known.
     - ``self_role_perms()``: the bits of the bot's own managed role (what a grant link
-      must keep), None without one.
+      must keep), 0 when it is known to hold none, None when that is not known (no grant
+      link is built then).
     """
 
     guild_id: str
@@ -366,12 +366,15 @@ def grant_url(client_id: Any, guild_id: Any, self_role_perms: Optional[int],
     """Discord's authorize link that grants ``names`` to the bot in one server, or None.
 
     Same URL and rule as ``permission_checks.grant_permissions_url``: the requested
-    permissions are the bot's managed role permissions (0 without one) plus the named
-    ones, because re-authorizing sets that role to exactly what is requested. ``names``
-    must already be the ones lacking server-wide (``Verdict.missing_server()``). None when
-    there is no client id or nothing to grant.
+    permissions are the bot's managed role permissions plus the named ones, because
+    re-authorizing sets that role to exactly what is requested. ``self_role_perms`` is 0
+    when the bot is KNOWN to hold no managed role (installed with no permissions);
+    None means it is not known, and then there is no link, because a link requesting
+    only the named permissions would strip that role of everything else (2026-12-20).
+    ``names`` must already be the ones lacking server-wide (``Verdict.missing_server()``).
+    None when there is no client id, the role is unknown, or nothing to grant.
     """
-    if not client_id:
+    if not client_id or self_role_perms is None:
         return None
     wanted = 0
     for name in dict.fromkeys(names or ()):
@@ -381,7 +384,7 @@ def grant_url(client_id: Any, guild_id: Any, self_role_perms: Optional[int],
             continue
     if not wanted:
         return None
-    current = int(self_role_perms or 0)
+    current = int(self_role_perms)
     return _AUTHORIZE_URL.format(client_id=client_id, permissions=current | wanted, guild_id=guild_id)
 
 
@@ -675,6 +678,62 @@ def evaluate_switch_on(manifest: Manifest, feature_key: str,
     if not feature.when or not feature.is_on(merged) or feature.is_on(old):
         return Verdict()
     return evaluate(manifest, feature_key, merged, facts, include_requires=include_requires)
+
+
+def _reads_setting(manifest: Manifest, feature_key: str, setting: str) -> bool:
+    """True when ``feature_key`` or a feature it requires reads ``setting``."""
+    return any(setting in item.settings() for item in manifest.chain(feature_key))
+
+
+def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[str, Any]],
+                     facts: Facts, *, feature_key: Optional[str] = None) -> Verdict:
+    """The problems and warnings of ONE setting being saved (a channel or role picker).
+
+    Inputs:
+        manifest:    The bot's manifest (validated once, on first use).
+        setting:     The dotted path being saved.
+        values:      dotted setting path -> stored value, with the value about to be saved
+                     at ``setting`` laid over it.
+        facts:       What Discord says about the server.
+        feature_key: The feature the picker belongs to (``KeyError`` when the manifest has
+                     none), or None.
+
+    Collected, keeping only what is about ``setting``:
+    - ``feature_key``'s chain evaluated with its OWN ``when`` switches treated as on (laid
+      over ``values``; a required feature's switches are never consulted). An unusable
+      pick is refused at once whatever the feature's switch says, as a panel picker's own
+      declared permissions and a dashboard's changed-values check do; Enable then has
+      nothing left to find.
+    - every other feature that reads ``setting`` (itself or through what it requires) and
+      IS on by ``values``, evaluated as ``evaluate`` does. A need that applies only while
+      another switch is on (Manage Threads on an announcement channel while Auto-Delete
+      Threads is on) therefore applies only then.
+    Each text once. ``evaluate`` and ``evaluate_switch_on`` are unchanged by this.
+    """
+    manifest.ensure_valid()
+    values = dict(values or {})
+    problems: list[Problem] = []
+    warnings: list[Problem] = []
+
+    def _collect(verdict: Verdict) -> None:
+        problems.extend(p for p in verdict.problems if p.setting == setting)
+        warnings.extend(w for w in verdict.warnings if w.setting == setting)
+
+    if feature_key is not None:
+        own = manifest.feature(feature_key)
+        forced = dict(values)
+        for switch in own.when:
+            if not switch.is_on(forced.get(switch.path)):
+                forced[switch.path] = switch.on[0]
+        _collect(evaluate(manifest, feature_key, forced, facts))
+
+    for key, feature in manifest.features.items():
+        if key == feature_key or not _reads_setting(manifest, key, setting):
+            continue
+        if not feature.is_on(values):
+            continue
+        _collect(evaluate(manifest, key, values, facts))
+    return _build(problems, warnings)
 
 
 def evaluate_action(manifest: Manifest, feature_key: str, facts: Facts, *,

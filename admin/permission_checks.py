@@ -15,45 +15,113 @@ Each check reads requirements from the calling PanelNode itself
 declare different perms per node without editing this module.
 """
 
+import importlib
+import logging
+from collections.abc import Mapping
+from dataclasses import dataclass
+from typing import Any, Optional
+
 import discord
 
+from .views.base import GRANT_PERMISSIONS_LABEL, build_failure_notice_layout, build_notice_layout
 from .views.panel_engine import PanelNode
+
+logger = logging.getLogger("AdminPermissions")
 
 
 # -- Display Helpers --------------------------------------------------------
 
+# Discord's own label for every permission, as Server Settings > Roles shows it (owner
+# ruling 2026-12-20: permissions use Discord's wording, no exceptions). Kept equal to
+# storage_engine/permissions/bits.DISPLAY_NAMES, which a test pins.
 _PERM_DISPLAY_NAMES: dict[str, str] = {
-    "send_messages": "Send Messages",
-    "embed_links": "Embed Links",
-    "manage_channels": "Manage Channels",
-    "manage_messages": "Manage Messages",
-    "manage_roles": "Manage Roles",
-    "read_message_history": "Read Message History",
-    "add_reactions": "Add Reactions",
-    "view_channel": "View Channel",
-    "attach_files": "Attach Files",
-    "use_external_emojis": "Use External Emojis",
-    "mention_everyone": "Mention Everyone",
-    "pin_messages": "Pin Messages",
-    # Discord's own labels where the title-cased attribute name differs from what an admin
-    # sees in Server Settings > Roles (2026-12-20; checked against Discord's role guide,
-    # its developer docs and its support articles). Kept equal to
-    # storage_engine/permissions/bits.DISPLAY_NAMES, which a test pins.
     "create_instant_invite": "Create Invite",
     "kick_members": "Kick, Approve, and Reject Members",
+    "ban_members": "Ban Members",
+    "administrator": "Administrator",
+    "manage_channels": "Manage Channels",
     "manage_guild": "Manage Server",
+    "add_reactions": "Add Reactions",
+    "view_audit_log": "View Audit Log",
+    "priority_speaker": "Priority Speaker",
     "stream": "Video",
+    "view_channel": "View Channels",
+    "send_messages": "Send Messages",
     "send_tts_messages": "Send Text-to-Speech Messages",
+    "manage_messages": "Manage Messages",
+    "embed_links": "Embed Links",
+    "attach_files": "Attach Files",
+    "read_message_history": "Read Message History",
+    "mention_everyone": "Mention @everyone, @here, and All Roles",
+    "use_external_emojis": "Use External Emoji",
+    "view_guild_insights": "View Server Insights",
+    "connect": "Connect",
+    "speak": "Speak",
+    "mute_members": "Mute Members",
+    "deafen_members": "Deafen Members",
+    "move_members": "Move Members",
     "use_voice_activation": "Use Voice Activity",
+    "change_nickname": "Change Nickname",
+    "manage_nicknames": "Manage Nicknames",
+    "manage_roles": "Manage Roles",
+    "manage_webhooks": "Manage Webhooks",
+    "manage_expressions": "Manage Expressions",
+    "use_application_commands": "Use Application Commands",
+    "request_to_speak": "Request to Speak",
+    "manage_events": "Manage Events",
+    "manage_threads": "Manage Threads",
+    "create_public_threads": "Create Public Threads",
+    "create_private_threads": "Create Private Threads",
+    "use_external_stickers": "Use External Stickers",
     "send_messages_in_threads": "Send Messages in Threads",
     "use_embedded_activities": "Use Activities",
     "moderate_members": "Timeout Members",
+    "view_creator_monetization_analytics": "View Server Subscription Insights",
+    "use_soundboard": "Use Soundboard",
+    "create_expressions": "Create Expressions",
+    "create_events": "Create Events",
+    "use_external_sounds": "Use External Sounds",
+    "send_voice_messages": "Send Voice Messages",
+    "set_voice_channel_status": "Set Voice Channel Status",
     "send_polls": "Create Polls",
+    "use_external_apps": "Use External Apps",
+    "pin_messages": "Pin Messages",
+    "bypass_slowmode": "Bypass Slowmode",
+}
+
+# Where a channel's own permission settings name a permission differently. Kept equal to
+# bits.CHANNEL_DISPLAY_NAMES.
+_CHANNEL_DISPLAY_NAMES: dict[str, str] = {
+    "view_channel": "View Channel",
+    "manage_channels": "Manage Channel",
+    "manage_roles": "Manage Permissions",
+}
+
+# discord.py's alias names, each read as the permission it names. Kept equal to
+# bits.ALIASES.
+_PERM_ALIASES: dict[str, str] = {
+    "read_messages": "view_channel",
+    "external_emojis": "use_external_emojis",
+    "manage_permissions": "manage_roles",
+    "manage_emojis": "manage_expressions",
+    "manage_emojis_and_stickers": "manage_expressions",
+    "external_stickers": "use_external_stickers",
+    "create_polls": "send_polls",
 }
 
 
-def _display(perm: str) -> str:
-    """Return the human-readable label for a permission attribute name."""
+def _display(perm: str, where: str = "server") -> str:
+    """Return Discord's label for a permission attribute name.
+
+    ``where`` is "server" (Server Settings > Roles: server-wide and role texts) or
+    "channel" (a channel's permission settings: a text about one channel). A name in no
+    table reads as itself with underscores as spaces, title-cased.
+    """
+    if where not in ("server", "channel"):
+        raise ValueError(f"unknown display place {where!r}")
+    perm = _PERM_ALIASES.get(perm, perm)
+    if where == "channel" and perm in _CHANNEL_DISPLAY_NAMES:
+        return _CHANNEL_DISPLAY_NAMES[perm]
     return _PERM_DISPLAY_NAMES.get(perm, perm.replace("_", " ").title())
 
 
@@ -89,7 +157,7 @@ def _channel_check(
     if not missing:
         return None, []
 
-    missing_display = ", ".join(f"**{_display(p)}**" for p in missing)
+    missing_display = ", ".join(f"**{_display(p, 'channel')}**" for p in missing)
     return (
         f"The bot is missing permissions in <#{channel_id}>:\n"
         f"{missing_display}\n\n"
@@ -177,14 +245,8 @@ DANGEROUS_ROLE_PERMISSIONS: tuple[str, ...] = (
     "kick_members",
 )
 
-_DANGEROUS_LABELS: dict[str, str] = {
-    "administrator": "Administrator",
-    "manage_guild": "Manage Server",
-    "manage_roles": "Manage Roles",
-    "manage_channels": "Manage Channels",
-    "ban_members": "Ban Members",
-    "kick_members": "Kick Members",
-}
+# Each dangerous permission's server label (where the admin would remove it from the role).
+_DANGEROUS_LABELS: dict[str, str] = {p: _display(p) for p in DANGEROUS_ROLE_PERMISSIONS}
 
 
 def dangerous_role_permissions(role: discord.Role) -> list[str]:
@@ -725,3 +787,677 @@ def grant_permissions_url(guild: discord.Guild, missing, client_id) -> str | Non
 def with_grant_sentence(body: str) -> str:
     """``body`` followed by ``GRANT_LINK_SENTENCE``, for a notice that shows the link."""
     return f"{body}\n\n{GRANT_LINK_SENTENCE}" if body else GRANT_LINK_SENTENCE
+
+
+# -- Manifest-backed features (2026-12-20, opt-in) ---------------------------
+#
+# The fleet permission system's panel half (vault: 02 - EmpireSystems/Permission
+# System Design.md, section 3). A bot that declares its features once in a
+# permission manifest (storage/settings/permissions.py ``MANIFEST``, read
+# through the storage engine's evaluator ``storage.permissions``) gets every
+# panel check from that one declaration, with its text and the permission names
+# behind it, so every server-wide gap carries the Grant permissions link:
+#
+#   - the Enable refusal of a menu with ``PanelNode.permission_feature``;
+#   - that page's "Missing permissions" note while the feature is on, its
+#     warnings (optional permissions, a ping that would be dropped) and its open
+#     runtime incident (``PermissionIncidents``), as notice blocks of their own;
+#   - the save checks of its pickers that name ``permission_setting``;
+#   - the panel home's "Needs attention" line;
+#   - ``permission_gate`` for slash commands and ``flow.PanelFlow.refuse``.
+#
+# It is on only when ALL of these are present, and every function below is a
+# no-op (or answers "not adopted") otherwise, so a bot without them is
+# untouched:
+#   - ``storage/settings/permissions.py`` defining ``MANIFEST``;
+#   - ``PERMISSION_VALUES`` in ``admin/settings/bindings.py`` (async
+#     ``(guild_id, paths) -> {dotted path: stored value}``);
+#   - a node naming a manifest feature in ``permission_feature``.
+# ``PERMISSION_INCIDENTS`` (``() -> PermissionIncidents | None``) in the same
+# bindings turns on the incident notices and the "Needs attention" line.
+#
+# The grant link here is not gated on ``PERMISSION_GRANT_LINKS``: declaring a
+# manifest is the opt-in, and the design gives every server-wide gap the
+# button. It needs the application id and the bot's managed role permissions
+# (``GuildFacts.self_role_perms``; None when they cannot be known, and then
+# there is no link, because a link requesting only the missing permissions
+# would replace that role's permissions with them).
+#
+# The core and the manifest are imported lazily by module name, because the
+# engine master is tested without a ``storage`` package; tests point these
+# names at the master's own package.
+
+_CORE_PACKAGE = "storage.permissions"
+_FACTS_MODULE = "storage.permissions.discord_facts"
+_MANIFEST_MODULE = "storage.settings.permissions"
+
+#: Title of a feature page's warnings block.
+FEATURE_WARNINGS_TITLE = "Permission warnings"
+#: Title of a feature page's runtime incident block.
+FEATURE_INCIDENT_TITLE = "Missing permissions"
+#: Title of the slash-command gate's notice (TheHost's game gate's words).
+PERMISSION_GATE_TITLE = "Missing Bot Permissions"
+
+
+def _optional_module(name: str):
+    """The module ``name``, or None when it (or a package above it) does not
+    exist. Any other import failure is a real defect in the module: logged
+    with its traceback, and None, so a broken manifest never takes the panel
+    down with it."""
+    try:
+        return importlib.import_module(name)
+    except ModuleNotFoundError as exc:
+        absent = exc.name or ""
+        if absent and (name == absent or name.startswith(absent + ".")):
+            return None
+        logger.exception("Could not import %s", name)
+        return None
+    except Exception:
+        logger.exception("Could not import %s", name)
+        return None
+
+
+def _seam_binding(name: str):
+    """An optional value from the bot's ``admin/settings/bindings.py``, or None.
+    Read lazily, like ``permission_grant_links_enabled``. Never raises."""
+    try:
+        from .settings import bindings  # lazy: optional seam values
+    except Exception:
+        return None
+    return getattr(bindings, name, None)
+
+
+def permission_core():
+    """The storage engine's permission core (``storage.permissions``), or None."""
+    return _optional_module(_CORE_PACKAGE)
+
+
+def permission_manifest():
+    """The bot's permission manifest (``storage.settings.permissions.MANIFEST``),
+    or None when the bot has none."""
+    module = _optional_module(_MANIFEST_MODULE)
+    return getattr(module, "MANIFEST", None) if module is not None else None
+
+
+def guild_facts(guild: discord.Guild):
+    """``GuildFacts(guild)`` from the core's discord.py adapter, or None."""
+    module = _optional_module(_FACTS_MODULE)
+    if module is None:
+        return None
+    return module.GuildFacts(guild)
+
+
+def cog_client_id(cog) -> Any:
+    """The bot's application id for grant links, or None (``cog`` may be None)."""
+    return getattr(getattr(cog, "bot", None), "application_id", None)
+
+
+def node_feature(node: PanelNode, parent: Optional[PanelNode] = None) -> Optional[str]:
+    """The manifest feature key that governs ``node``'s permission checks, or None
+    when the node keeps the older hand-wired checks.
+
+    The node's own ``permission_feature``, else ``parent``'s (a picker inherits
+    its menu's). None unless the bot has a manifest naming that feature, a
+    ``PERMISSION_VALUES`` binding and the core. A node without the field returns
+    None before anything is imported. A key the manifest lacks is a defect in the
+    bot's panel tree: logged, and the older checks keep running."""
+    key = getattr(node, "permission_feature", None)
+    if not key and parent is not None:
+        key = getattr(parent, "permission_feature", None)
+    if not key:
+        return None
+    manifest = permission_manifest()
+    if manifest is None or _seam_binding("PERMISSION_VALUES") is None or permission_core() is None:
+        return None
+    if key not in manifest.features:
+        logger.error(
+            "Panel node %s names permission feature %r, which the manifest does not declare",
+            getattr(node, "key", "?"), key,
+        )
+        return None
+    return key
+
+
+def save_feature(node: PanelNode, parent: Optional[PanelNode] = None) -> Optional[str]:
+    """``node_feature`` for a picker save: only a picker that names the setting it
+    saves (``permission_setting``) is checked through the manifest."""
+    if not getattr(node, "permission_setting", None):
+        return None
+    return node_feature(node, parent)
+
+
+@dataclass
+class _FeatureState:
+    """One read of what a feature check needs: the core, the manifest, Discord's
+    facts and the stored values of every setting in the feature's chain."""
+
+    core: Any
+    manifest: Any
+    key: str
+    facts: Any
+    values: dict
+
+
+async def _feature_state(key: str, guild: discord.Guild, *,
+                         setting: Optional[str] = None) -> Optional[_FeatureState]:
+    """Read everything a check of ``key`` needs, or None when anything is missing
+    or a read fails (logged). Never raises.
+
+    With ``setting``, also the settings of every feature that reads it (for
+    ``evaluate_setting``, which asks whether those features are on)."""
+    core = permission_core()
+    manifest = permission_manifest()
+    reader = _seam_binding("PERMISSION_VALUES")
+    if core is None or manifest is None or reader is None:
+        return None
+    try:
+        facts = guild_facts(guild)
+        if facts is None:
+            return None
+        chain = list(manifest.ensure_valid().chain(key))
+        if setting is not None:
+            for other in manifest.features:
+                other_chain = manifest.chain(other)
+                if any(setting in item.settings() for item in other_chain):
+                    chain.extend(other_chain)
+        paths = list(dict.fromkeys(path for feature in chain for path in feature.settings()))
+        values = await reader(guild.id, paths)
+    except Exception:
+        logger.exception("Could not read the permission settings of %s in guild %s", key, guild.id)
+        return None
+    return _FeatureState(core, manifest, key, facts, dict(values or {}))
+
+
+def _self_role_perms(facts) -> Optional[int]:
+    try:
+        return facts.self_role_perms() if facts is not None else None
+    except Exception:
+        logger.warning("Could not read the bot's role permissions", exc_info=True)
+        return None
+
+
+def _verdict_link(verdict, guild: discord.Guild, client_id, facts, *, include_warnings: bool = False) -> Optional[str]:
+    """``verdict.grant_url`` for this server, or None. Never raises."""
+    if not client_id:
+        return None
+    try:
+        return verdict.grant_url(
+            client_id, guild.id, _self_role_perms(facts), include_warnings=include_warnings,
+        )
+    except Exception:
+        logger.warning("Could not build a grant link", exc_info=True)
+        return None
+
+
+def verdict_body(verdict, *, lead: Optional[str] = None) -> str:
+    """The notice body for a verdict: its problems, or its warnings when nothing is
+    refused, after ``lead`` (a sentence ending in a colon) when given."""
+    body = verdict.text() if not verdict.ok else verdict.warning_text()
+    return f"{lead} {body}" if lead else body
+
+
+def verdict_notice(
+    title: str, verdict, guild: discord.Guild, client_id, *,
+    facts=None, lead: Optional[str] = None,
+) -> discord.ui.LayoutView:
+    """``build_notice_layout`` for a verdict: its text (``verdict_body``), plus the
+    grant sentence and a Grant permissions link button when anything in it is
+    missing server-wide. A refusal's button grants what the refusal lacks; a
+    warnings-only verdict's button grants what the warnings lack."""
+    body = verdict_body(verdict, lead=lead)
+    if facts is None:
+        try:
+            facts = guild_facts(guild)
+        except Exception:
+            facts = None
+    url = _verdict_link(verdict, guild, client_id, facts, include_warnings=verdict.ok)
+    if url is None:
+        return build_notice_layout(title, body)
+    return build_notice_layout(title, with_grant_sentence(body), link_url=url)
+
+
+async def feature_verdict(
+    feature_key: str, guild: discord.Guild, *, overrides: Optional[Mapping] = None,
+):
+    """The core's ``evaluate`` of one feature in one server: its stored values (with
+    ``overrides``, dotted path -> about-to-be-saved value, laid over them) against
+    Discord's facts. None when the bot has no manifest or a read failed (logged)."""
+    state = await _feature_state(feature_key, guild)
+    if state is None:
+        return None
+    values = dict(state.values)
+    values.update(dict(overrides or {}))
+    try:
+        return state.core.evaluate(state.manifest, feature_key, values, state.facts)
+    except Exception:
+        logger.exception("Permission check of %s failed in guild %s", feature_key, guild.id)
+        return None
+
+
+# -- Enable ------------------------------------------------------------------
+
+def _toggle_switch(feature, node: PanelNode):
+    """The manifest switch a menu's toggle sets: the one at the node's
+    ``permission_setting``, else the feature's last switch (a sub-feature's own
+    switch comes after its parent's, as in the manifest reference). None for a
+    feature with no switch, which is always on and so never switched on."""
+    if not feature.when:
+        return None
+    setting = getattr(node, "permission_setting", None)
+    if setting:
+        for switch in feature.when:
+            if switch.path == setting:
+                return switch
+        logger.error(
+            "Panel node %s names permission_setting %r, which is not a switch of feature %r",
+            node.key, setting, feature.key,
+        )
+    return feature.when[-1]
+
+
+async def feature_switch_on_refusal(
+    cog, node: PanelNode, feature_key: str, guild: discord.Guild,
+) -> Optional[discord.ui.LayoutView]:
+    """The "Cannot Enable" notice for switching ``feature_key`` on from ``node``'s
+    toggle, or None to let it through.
+
+    ``evaluate_switch_on`` semantics: only off to on is checked, against what is
+    stored, so an unrelated problem never blocks switching off. A read or check
+    that fails refuses with the engine's failure notice, as the older check
+    does, since the switch could not be checked."""
+    failure = build_failure_notice_layout("Failed to update", f"Could not update **{node.label}**.")
+    state = await _feature_state(feature_key, guild)
+    if state is None:
+        return failure
+    try:
+        switch = _toggle_switch(state.manifest.feature(feature_key), node)
+        if switch is None:
+            return None
+        verdict = state.core.evaluate_switch_on(
+            state.manifest, feature_key, state.values, {switch.path: switch.on[0]}, state.facts,
+        )
+    except Exception:
+        logger.exception("Permission check of %s failed in guild %s", feature_key, guild.id)
+        return failure
+    if verdict.ok:
+        return None
+    return verdict_notice("Cannot Enable", verdict, guild, cog_client_id(cog), facts=state.facts)
+
+
+# -- The page ----------------------------------------------------------------
+
+def _incident_store():
+    """The bot's ``PermissionIncidents`` (``PERMISSION_INCIDENTS()``), or None."""
+    factory = _seam_binding("PERMISSION_INCIDENTS")
+    if not callable(factory):
+        return None
+    try:
+        return factory()
+    except Exception:
+        logger.warning("PERMISSION_INCIDENTS failed", exc_info=True)
+        return None
+
+
+async def _open_incidents(guild: discord.Guild) -> list:
+    """The server's open incidents (empty without a store or on any failure)."""
+    store = _incident_store()
+    if store is None:
+        return []
+    try:
+        docs = await store.open_for(guild.id)
+    except Exception:
+        logger.warning("Could not read permission incidents for guild %s", guild.id, exc_info=True)
+        return []
+    return [doc for doc in docs or () if isinstance(doc, Mapping) and doc.get("feature")]
+
+
+async def clear_feature_incident(guild: discord.Guild, feature_key: str) -> None:
+    """Close ``feature_key``'s open incident in this server. Never raises."""
+    store = _incident_store()
+    if store is None:
+        return
+    try:
+        await store.clear(guild.id, feature_key)
+    except Exception:
+        logger.warning("Could not clear the %s incident in guild %s", feature_key, guild.id, exc_info=True)
+
+
+async def clear_node_incident(node: PanelNode, guild: discord.Guild, parent: Optional[PanelNode] = None) -> None:
+    """Switching ``node``'s feature off through the panel closes its incident. A
+    no-op for a node without ``permission_feature``."""
+    key = node_feature(node, parent)
+    if key is not None:
+        await clear_feature_incident(guild, key)
+
+
+def _lacking_now(core, facts, names) -> Optional[list]:
+    """The permission names the bot lacks server-wide NOW, in order, or None when
+    its server permissions cannot be read."""
+    try:
+        server = facts.server_perms()
+    except Exception:
+        return None
+    if server is None:
+        return None
+    return [n for n in dict.fromkeys(names) if core.is_known(n) and not core.has(server, n)]
+
+
+async def _incident_block(state: _FeatureState, feature, incident: Mapping, verdict,
+                          guild: discord.Guild, client_id) -> Optional[tuple[str, Optional[str]]]:
+    """The notice block for an open incident, or None when it is closed now.
+
+    The recheck rule: when the feature's needs are all met (``verdict.ok``) AND the
+    bot now holds every permission the incident names, it is closed here. An
+    incident that names nothing (a role above the bot: no permission fixes it)
+    is never closed by a recheck, only by the runtime succeeding again. An
+    incident whose text the page note already shows is not repeated."""
+    names = [n for n in incident.get("missing") or () if isinstance(n, str)]
+    lacking = _lacking_now(state.core, state.facts, names)
+    if verdict.ok and names and lacking == []:
+        await clear_feature_incident(guild, state.key)
+        return None
+    text = str(incident.get("text") or "").strip()
+    if text and text in {p.text for p in verdict.problems}:
+        return None
+    label = getattr(feature, "label", "") or state.key
+    body = f"**{label}** stopped working the last time it ran."
+    if text:
+        body = f"{body}\n\n{text}"
+    url = None
+    if client_id and lacking:
+        try:
+            url = state.core.grant_url(client_id, guild.id, _self_role_perms(state.facts), lacking)
+        except Exception:
+            logger.warning("Could not build a grant link", exc_info=True)
+    if url:
+        body = with_grant_sentence(body)
+    return f"**{FEATURE_INCIDENT_TITLE}**\n\n{body}", url
+
+
+async def feature_page_note(
+    cog, node: PanelNode, feature_key: str, guild: discord.Guild, toggle_state: Optional[bool],
+) -> dict:
+    """The ``build_menu_view`` keywords for a feature menu's page.
+
+    While the feature is on: ``permission_warning`` (the core's problem text) with
+    the grant sentence and ``permission_grant_url`` when something is missing
+    server-wide, and ``permission_notices``: the warnings block, then the open
+    incident's block (``_incident_block``). Off (its toggle, or its manifest
+    switches): nothing, and an open incident is closed, since an off feature does
+    not run. A read that fails draws nothing, so a page is never lost to it:
+    ``{"permission_warning": None}``, exactly what the older note returns."""
+    note: dict = {"permission_warning": None}
+    state = await _feature_state(feature_key, guild)
+    if state is None:
+        return note
+    client_id = cog_client_id(cog)
+    try:
+        feature = state.manifest.feature(feature_key)
+        incident = next(
+            (doc for doc in await _open_incidents(guild) if doc.get("feature") == feature_key), None,
+        )
+        if toggle_state is False or not feature.is_on(state.values):
+            if incident is not None:
+                await clear_feature_incident(guild, feature_key)
+            return note
+        verdict = state.core.evaluate(state.manifest, feature_key, state.values, state.facts)
+        notices: list[tuple[str, Optional[str]]] = []
+        if not verdict.ok:
+            text = verdict.text()
+            url = _verdict_link(verdict, guild, client_id, state.facts)
+            if url is None:
+                note = {"permission_warning": text}
+            else:
+                note = {"permission_warning": with_grant_sentence(text), "permission_grant_url": url}
+        if verdict.warnings:
+            warnings_only = state.core.Verdict(problems=verdict.warnings)
+            body = warnings_only.text()
+            url = _verdict_link(warnings_only, guild, client_id, state.facts)
+            if url:
+                body = with_grant_sentence(body)
+            notices.append((f"**{FEATURE_WARNINGS_TITLE}**\n\n{body}", url))
+        if incident is not None:
+            block = await _incident_block(state, feature, incident, verdict, guild, client_id)
+            if block is not None:
+                notices.append(block)
+    except Exception:
+        logger.exception("Permission note of %s failed in guild %s", feature_key, guild.id)
+        return {"permission_warning": None}
+    if notices:
+        note["permission_notices"] = notices
+    return note
+
+
+async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
+    """The panel home's "Needs attention" line: every feature of this server with
+    an open runtime incident, by its manifest label (its key when the manifest no
+    longer has it). None without incidents, a manifest or an incident store, and
+    on any failure. A feature's page closes an incident that is resolved."""
+    if _seam_binding("PERMISSION_INCIDENTS") is None:
+        return None
+    manifest = permission_manifest()
+    if manifest is None:
+        return None
+    labels: list[str] = []
+    try:
+        for doc in await _open_incidents(guild):
+            key = str(doc.get("feature"))
+            feature = manifest.features.get(key)
+            labels.append(getattr(feature, "label", "") or key)
+    except Exception:
+        logger.warning("Could not list the features needing attention", exc_info=True)
+        return None
+    labels = list(dict.fromkeys(label for label in labels if label))
+    if not labels:
+        return None
+    names = ", ".join(f"**{label}**" for label in labels)
+    where = "Open it below" if len(labels) == 1 else "Open each one below"
+    return (
+        f"**Needs attention:** {names} stopped working for a missing permission. "
+        f"{where} to see what the bot needs."
+    )
+
+
+# -- Saves -------------------------------------------------------------------
+
+def _picked_value(manifest, feature_key: str, setting: str, values: list):
+    """The picked values as the manifest reads the stored value at ``setting``: a
+    list of ids (``value`` / ``keys``), or a dict of them (``values``).
+
+    The shape comes from the first need declaring ``setting``, searched in
+    ``feature_key``'s chain first, then in every other feature, because a setting
+    may be read only by another feature (``evaluate_setting`` checks those too)."""
+    chain = manifest.chain(feature_key)
+    others = [f for k, f in manifest.features.items() if all(f is not c for c in chain)]
+    mode = "value"
+    found = False
+    for feature in (*chain, *others):
+        for need in (*feature.channels, *feature.roles):
+            if need.setting == setting:
+                mode = need.ids
+                found = True
+                break
+        if found:
+            break
+    picked = [str(v) for v in values]
+    if mode == "values":
+        return {str(i): v for i, v in enumerate(picked)}
+    return picked
+
+
+async def feature_save_refusal(
+    cog, node: PanelNode, feature_key: str, guild: discord.Guild, values: list, *,
+    title: Optional[str] = None, lead: Optional[str] = None,
+) -> Optional[discord.ui.LayoutView]:
+    """The refusal for saving ``values`` to ``node`` (a picker naming its
+    ``permission_setting``), or None to let the save through.
+
+    - A save to one of the feature's own switches is the switch-on check
+      (``evaluate_switch_on``: only off to on, the whole feature): "Cannot Enable".
+    - Any other save is the core's ``evaluate_setting`` with the picked values
+      laid over the stored ones, keeping only the problems of THIS setting, so an
+      unrelated save is never refused for an old problem elsewhere: "Permission
+      Issue". The node's own feature is checked as if switched on, so an
+      unusable pick is refused at once whatever its switch says (as a picker's
+      own declared permissions are); another feature reading the same setting
+      adds its needs only while that feature is on (a conditional need, such as
+      Manage Threads while Auto-Delete Threads is on). Warnings never refuse.
+
+    An empty pick (a clear) is never refused. ``title`` replaces the title and
+    ``lead`` goes before the text (the Create button's "Created but not saved").
+    A read or check that fails refuses with the engine's failure notice."""
+    if not values:
+        return None
+    setting = node.permission_setting
+    if lead:
+        failure = build_failure_notice_layout(
+            title or "Failed to save", f"{lead} the bot's permissions could not be checked.",
+        )
+    else:
+        failure = build_failure_notice_layout(title or "Failed to save", f"Could not save **{node.label}**.")
+    state = await _feature_state(feature_key, guild, setting=setting)
+    if state is None:
+        return failure
+    try:
+        feature = state.manifest.feature(feature_key)
+        picked = _picked_value(state.manifest, feature_key, setting, list(values))
+        if setting in {switch.path for switch in feature.when}:
+            verdict = state.core.evaluate_switch_on(
+                state.manifest, feature_key, state.values, {setting: picked}, state.facts,
+            )
+            default_title = "Cannot Enable"
+        else:
+            merged = dict(state.values)
+            merged[setting] = picked
+            found = state.core.evaluate_setting(
+                state.manifest, setting, merged, state.facts, feature_key=feature_key,
+            )
+            verdict = state.core.Verdict(problems=found.problems)
+            default_title = "Permission Issue"
+    except Exception:
+        logger.exception("Permission check of %s failed in guild %s", feature_key, guild.id)
+        return failure
+    if verdict.ok:
+        return None
+    return verdict_notice(
+        title or default_title, verdict, guild, cog_client_id(cog), facts=state.facts, lead=lead,
+    )
+
+
+async def feature_after_save(
+    node: PanelNode, guild: discord.Guild, values: list, parent: Optional[PanelNode] = None,
+) -> None:
+    """After a picker save: a save that switched the feature OFF (an on/off option
+    naming one of its switches) closes its incident. A no-op otherwise."""
+    key = save_feature(node, parent)
+    if key is None:
+        return
+    try:
+        feature = permission_manifest().feature(key)
+        switch = next((s for s in feature.when if s.path == node.permission_setting), None)
+        if switch is None or switch.is_on(list(values or [])):
+            return
+    except Exception:
+        logger.warning("Could not read the switch of %s", key, exc_info=True)
+        return
+    await clear_feature_incident(guild, key)
+
+
+# -- Slash-command gate ------------------------------------------------------
+
+@dataclass(frozen=True)
+class PermissionNotice:
+    """A ready refusal for a slash command (``permission_gate``).
+
+    ``body`` already carries the grant sentence when ``grant_url`` is set. Send it
+    with ``send(interaction)``: ephemeral (fleet rule), as the response or, once
+    the interaction is answered, as a followup. ``layout()`` is the Components
+    v2 notice the engine uses everywhere; ``embed()`` is the classic form
+    (TheHost's game gate today: an orange embed plus a link-button View)."""
+
+    title: str
+    body: str
+    grant_url: Optional[str]
+    verdict: Any
+
+    def layout(self) -> discord.ui.LayoutView:
+        return build_notice_layout(self.title, self.body, link_url=self.grant_url)
+
+    def embed(self) -> tuple[discord.Embed, Optional[discord.ui.View]]:
+        embed = discord.Embed(title=self.title, description=self.body, color=discord.Color.orange())
+        if not self.grant_url:
+            return embed, None
+        view = discord.ui.View()
+        view.add_item(discord.ui.Button(
+            label=GRANT_PERMISSIONS_LABEL, style=discord.ButtonStyle.link, url=self.grant_url,
+        ))
+        return embed, view
+
+    async def send(self, interaction: discord.Interaction, *, as_embed: bool = False) -> None:
+        if as_embed:
+            embed, view = self.embed()
+            kwargs: dict = {"embed": embed, "ephemeral": True}
+            if view is not None:
+                kwargs["view"] = view
+        else:
+            kwargs = {"view": self.layout(), "ephemeral": True}
+        try:
+            if interaction.response.is_done():
+                await interaction.followup.send(**kwargs)
+            else:
+                await interaction.response.send_message(**kwargs)
+        except discord.HTTPException as exc:
+            logger.warning("Could not deliver a permission notice: %s", exc)
+
+
+async def permission_gate(
+    interaction: discord.Interaction, feature_key: str, *,
+    channel=None, role=None, role_use: str = "assign", channel_setting: Optional[str] = None,
+) -> Optional[PermissionNotice]:
+    """Check one feature before a slash command acts: ``evaluate_action`` for the
+    interaction's server (its server needs, ``channel`` against the feature's
+    channel need, the one at ``channel_setting`` or else the first, and ``role``
+    used as ``role_use``). ``channel`` / ``role`` may be objects or ids.
+
+    Returns a ``PermissionNotice`` (title ``PERMISSION_GATE_TITLE``, the core's
+    text, the Grant permissions link for what is missing server-wide), or None
+    when nothing is refused (warnings do not refuse a command). None too outside
+    a server, without a manifest, or when the check itself fails (logged): a
+    command is never blocked by the check breaking.
+
+    Usage::
+
+        notice = await permission_gate(interaction, "uno", channel=interaction.channel)
+        if notice is not None:
+            await notice.send(interaction)
+            return
+    """
+    guild = getattr(interaction, "guild", None)
+    if guild is None:
+        return None
+    core = permission_core()
+    manifest = permission_manifest()
+    if core is None or manifest is None:
+        logger.warning("permission_gate(%s) called without a permission manifest", feature_key)
+        return None
+    try:
+        facts = guild_facts(guild)
+        verdict = core.evaluate_action(
+            manifest, feature_key, facts,
+            channel_id=getattr(channel, "id", channel),
+            channel_setting=channel_setting,
+            role_id=getattr(role, "id", role),
+            role_use=role_use,
+        )
+    except Exception:
+        logger.exception("permission_gate(%s) failed in guild %s", feature_key, guild.id)
+        return None
+    if verdict.ok:
+        return None
+    client = getattr(interaction, "client", None)
+    client_id = getattr(client, "application_id", None) or getattr(interaction, "application_id", None)
+    body = verdict.text()
+    url = _verdict_link(verdict, guild, client_id, facts)
+    if url:
+        body = with_grant_sentence(body)
+    return PermissionNotice(title=PERMISSION_GATE_TITLE, body=body, grant_url=url, verdict=verdict)

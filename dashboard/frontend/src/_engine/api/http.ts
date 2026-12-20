@@ -39,11 +39,18 @@ export class TimeoutError extends Error {
 export class ApiError extends Error {
   status: number;
   detail: string;
-  constructor(status: number, detail: string) {
+  /**
+   * The parsed JSON body of the failed response (`{}` when it was not JSON), kept so a
+   * structured `detail` survives: `permissionDetail(error)` (api/permissions.ts) reads the
+   * engine's permission 422 shape from it. Added 2026-12-20; `detail` is unchanged.
+   */
+  body: unknown;
+  constructor(status: number, detail: string, body?: unknown) {
     super(detail || `HTTP ${status}`);
     this.name = "ApiError";
     this.status = status;
     this.detail = detail;
+    this.body = body;
   }
 }
 
@@ -155,7 +162,7 @@ export async function apiFetch<T>(path: string, init?: ApiOptions): Promise<T> {
   if (res.status === 204) return undefined as T;
   if (!res.ok) {
     const body = (await res.json().catch(() => ({}))) as { detail?: unknown };
-    throw new ApiError(res.status, formatDetail(body.detail));
+    throw new ApiError(res.status, formatDetail(body.detail), body);
   }
   return (await res.json()) as T;
 }
@@ -165,9 +172,16 @@ export async function apiFetch<T>(path: string, init?: ApiOptions): Promise<T> {
  * Hand-written raises carry a string, but FastAPI's own 422 validation errors
  * carry a LIST of error objects - and stringifying that array produced
  * unreadable text in every error banner (found 2026-08-24). Each entry becomes
- * "field: message", joined with "; ". */
+ * "field: message", joined with "; ".
+ *
+ * An object carrying a string `message` (the engine's permission 422 detail, 2026-12-20)
+ * reads as that message; before, it read as "[object Object]". */
 function formatDetail(detail: unknown): string {
   if (typeof detail === "string") return detail;
+  if (detail && typeof detail === "object" && !Array.isArray(detail)) {
+    const message = (detail as { message?: unknown }).message;
+    if (typeof message === "string") return message;
+  }
   if (Array.isArray(detail)) {
     return detail
       .map((d) => {

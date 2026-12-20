@@ -191,7 +191,7 @@ _ROLE_LIST_UNREADABLE = (
 
 
 def _labels(names: list[str]) -> str:
-    return ", ".join(permission_label(n) for n in names)
+    return ", ".join(permission_label(n, "channel") for n in names)
 
 
 async def _refuse_foreign_channel(guild_id: str, channel_id: int, what: str) -> None:

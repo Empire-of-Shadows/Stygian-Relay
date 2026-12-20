@@ -16,6 +16,7 @@ Discord-free, so a dashboard can import it::
     from storage.permissions import (
         Manifest, Feature, Switch, ChannelNeed, RoleNeed,     # the declaration
         evaluate, evaluate_switch_on, evaluate_action,       # the checks
+        evaluate_setting,                                    # one picker's save
         Verdict, Problem, RoleFacts, StaticFacts, grant_url, # the answers and facts
         PermissionIncidents,                                 # runtime failures
         PERMISSION_BITS, BASELINE, bits_of, names_of, display, has,
@@ -31,6 +32,7 @@ from .bits import (
     ALL_BITS,
     BASELINE,
     CANONICAL,
+    CHANNEL_DISPLAY_NAMES,
     DISPLAY_NAMES,
     PERMISSION_BITS,
     bits_of,
@@ -53,6 +55,7 @@ from .evaluate import (
     escape_markdown,
     evaluate,
     evaluate_action,
+    evaluate_setting,
     evaluate_switch_on,
     grant_url,
     join_permission_problems,
@@ -76,6 +79,7 @@ __all__ = [
     "ALL_BITS",
     "BASELINE",
     "CANONICAL",
+    "CHANNEL_DISPLAY_NAMES",
     "DISPLAY_NAMES",
     "PERMISSION_BITS",
     "bits_of",
@@ -96,6 +100,7 @@ __all__ = [
     "escape_markdown",
     "evaluate",
     "evaluate_action",
+    "evaluate_setting",
     "evaluate_switch_on",
     "grant_url",
     "join_permission_problems",

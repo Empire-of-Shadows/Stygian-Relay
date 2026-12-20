@@ -17,14 +17,14 @@ to ``getattr(perms, name)``. The engine test suite pins every entry against
   canonical name.
 - ``CANONICAL``: the canonical name of every bit, in bit order. ``names_of`` answers in
   these names only.
-- ``DISPLAY_NAMES``: the label an admin reads in a refusal, exactly what
-  ``admin_engine/permission_checks._display`` produces (a test pins every name), so a
-  refusal built here reads exactly like one built there. Where the title-cased attribute
-  name differs from the label Discord shows in Server Settings > Roles, Discord's label is
-  used ("Manage Server", "Timeout Members", "Video"; 2026-12-20, each checked against a
-  Discord source). Four older labels are kept as they were for the fleet's existing text
-  ("View Channel", "Send Messages", "Use External Emojis", "Mention Everyone"). A label
-  change is a wording change for every bot: make it in BOTH tables.
+- ``DISPLAY_NAMES``: Discord's own label for every permission as Server Settings > Roles
+  shows it ("Manage Server", "Timeout Members", "View Channels"; owner ruling 2026-12-20:
+  permissions use Discord's wording, no exceptions). ``CHANNEL_DISPLAY_NAMES``: the few
+  labels a CHANNEL's permission settings show differently ("View Channel", "Manage
+  Channel", "Manage Permissions"). ``display(name, where=)`` picks one. Exactly what
+  ``admin_engine/permission_checks._display`` produces (a test pins every name in both
+  forms), so a refusal built here reads exactly like one built there. A label change is a
+  wording change for every bot: make it in BOTH engines.
 - ``BASELINE``: the permissions top.gg's install grants (its @everyone set). A bot installs
   with these and asks for anything else when a feature needs it.
 """
@@ -113,10 +113,8 @@ for _name in CANONICAL:
     ALL_BITS |= PERMISSION_BITS[_name]
 del _name
 
-#: The label each canonical permission is shown with. Equal, name for name, to what
-#: ``admin_engine/permission_checks._display`` returns (pinned by a test). Not changed for
-#: want of a Discord source on 2026-12-20: view_guild_insights, request_to_speak,
-#: view_creator_monetization_analytics, use_external_stickers, send_voice_messages.
+#: Discord's label for each canonical permission in Server Settings > Roles. Equal, name for
+#: name, to what ``admin_engine/permission_checks._display`` returns (pinned by a test).
 DISPLAY_NAMES: dict[str, str] = {
     "create_instant_invite": "Create Invite",
     "kick_members": "Kick, Approve, and Reject Members",
@@ -128,16 +126,16 @@ DISPLAY_NAMES: dict[str, str] = {
     "view_audit_log": "View Audit Log",
     "priority_speaker": "Priority Speaker",
     "stream": "Video",
-    "view_channel": "View Channel",
+    "view_channel": "View Channels",
     "send_messages": "Send Messages",
     "send_tts_messages": "Send Text-to-Speech Messages",
     "manage_messages": "Manage Messages",
     "embed_links": "Embed Links",
     "attach_files": "Attach Files",
     "read_message_history": "Read Message History",
-    "mention_everyone": "Mention Everyone",
-    "use_external_emojis": "Use External Emojis",
-    "view_guild_insights": "View Guild Insights",
+    "mention_everyone": "Mention @everyone, @here, and All Roles",
+    "use_external_emojis": "Use External Emoji",
+    "view_guild_insights": "View Server Insights",
     "connect": "Connect",
     "speak": "Speak",
     "mute_members": "Mute Members",
@@ -150,7 +148,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "manage_webhooks": "Manage Webhooks",
     "manage_expressions": "Manage Expressions",
     "use_application_commands": "Use Application Commands",
-    "request_to_speak": "Request To Speak",
+    "request_to_speak": "Request to Speak",
     "manage_events": "Manage Events",
     "manage_threads": "Manage Threads",
     "create_public_threads": "Create Public Threads",
@@ -159,7 +157,7 @@ DISPLAY_NAMES: dict[str, str] = {
     "send_messages_in_threads": "Send Messages in Threads",
     "use_embedded_activities": "Use Activities",
     "moderate_members": "Timeout Members",
-    "view_creator_monetization_analytics": "View Creator Monetization Analytics",
+    "view_creator_monetization_analytics": "View Server Subscription Insights",
     "use_soundboard": "Use Soundboard",
     "create_expressions": "Create Expressions",
     "create_events": "Create Events",
@@ -171,6 +169,17 @@ DISPLAY_NAMES: dict[str, str] = {
     "pin_messages": "Pin Messages",
     "bypass_slowmode": "Bypass Slowmode",
 }
+
+#: Where a channel's own permission settings name a permission differently from Server
+#: Settings > Roles. Every other permission reads the same in both places.
+CHANNEL_DISPLAY_NAMES: dict[str, str] = {
+    "view_channel": "View Channel",
+    "manage_channels": "Manage Channel",
+    "manage_roles": "Manage Permissions",
+}
+
+#: The places a permission is named in: Server Settings > Roles, or a channel's settings.
+DISPLAY_PLACES: frozenset[str] = frozenset({"server", "channel"})
 
 #: What top.gg's install grants (its @everyone set). Anything else is elevated and must be
 #: asked for by the feature that needs it.
@@ -229,9 +238,21 @@ def names_of(value: Optional[int]) -> list[str]:
     return [name for name in CANONICAL if value & PERMISSION_BITS[name]]
 
 
-def display(name: str) -> str:
-    """The label for a permission name, exactly as ``permission_checks._display`` gives it:
-    the table's label, else the name with underscores as spaces, title-cased."""
+def display(name: str, where: str = "server") -> str:
+    """Discord's label for a permission name, exactly as ``permission_checks._display``
+    gives it.
+
+    ``where`` is "server" (Server Settings > Roles, the default: server-wide, role and
+    grant texts) or "channel" (a channel's permission settings: a text about permissions
+    in one channel). A name in no table reads as itself with underscores as spaces,
+    title-cased. An alias reads as the permission it names ("read_messages" as View
+    Channels). Raises ``ValueError`` for any other ``where``.
+    """
+    if where not in DISPLAY_PLACES:
+        raise ValueError(f"unknown display place {where!r}")
+    name = ALIASES.get(name, name)
+    if where == "channel" and name in CHANNEL_DISPLAY_NAMES:
+        return CHANNEL_DISPLAY_NAMES[name]
     return DISPLAY_NAMES.get(name, name.replace("_", " ").title())
 
 

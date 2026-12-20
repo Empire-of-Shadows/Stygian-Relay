@@ -26,10 +26,14 @@ def menu_group(
     lock_reason: str = "",
     premium_label: Optional[str] = None,
     enforce_permissions: bool = False,
+    permission_feature: Optional[str] = None,
 ) -> PanelNode:
     """A menu node holding child nodes. ``toggle_path`` wires a feature on/off toggle
     backed by that config bool. ``enforce_permissions`` opts the menu into the
-    whole-feature permission check (see ``PanelNode.enforce_permissions``)."""
+    whole-feature permission check (see ``PanelNode.enforce_permissions``).
+    ``permission_feature`` names the bot's permission-manifest feature instead (see
+    ``PanelNode.permission_feature``); the toggle's ``toggle_path`` is then the
+    manifest switch it sets (``permission_setting``)."""
     toggle_get = toggle_set = None
     if toggle_path is not None:
         toggle_get, toggle_set = bool_toggle(toggle_path)
@@ -40,4 +44,6 @@ def menu_group(
         locked_children=locked_children, lock_reason=lock_reason,
         premium_label=premium_label,
         enforce_permissions=enforce_permissions,
+        permission_feature=permission_feature,
+        permission_setting=toggle_path if permission_feature else None,
     )

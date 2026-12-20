@@ -376,6 +376,34 @@ class PanelNode:
     # docstring). Last in the class so no positional argument moves.
     section_layout: bool = False
 
+    # Manifest-backed permissions (2026-12-20, opt-in; see permission_checks
+    # "Manifest-backed features"). Both default None, which keeps every check, screen
+    # and notice exactly as it was. They act only when the bot also has a permission
+    # manifest (storage/settings/permissions.py MANIFEST) naming the feature and a
+    # PERMISSION_VALUES reader in admin/settings/bindings.py.
+    #
+    # permission_feature: the manifest feature key this node belongs to. On a menu:
+    #   the Enable refusal ("Cannot Enable"), the page's "Missing permissions" note
+    #   while the feature is on, its warnings (optional permissions, a ping that would
+    #   be dropped) and its open runtime incident all come from the core evaluator,
+    #   with its text and a Grant permissions link for what the bot lacks server-wide;
+    #   switching the feature off through the panel clears its incident. Where the
+    #   node also declares the older hand-wired checks (enforce_permissions,
+    #   required_guild_perms, permission_requires, required_channel_perms,
+    #   requires_role_manage), the feature wins and those are not read for it; the
+    #   bot-owned toggle_guard and value_validator still run. A picker without its own
+    #   permission_feature uses its parent menu's.
+    # permission_setting: (role_select / channel_select / option_select) the dotted
+    #   path in the guild config this picker saves to, the path the manifest names. A
+    #   save is checked against the feature's needs on THAT setting only (the picked
+    #   values laid over the stored ones), so an unrelated save is never refused for
+    #   an old problem; a save to one of the feature's own switches is checked as
+    #   switching the whole feature on (only off to on). On a menu with a toggle and a
+    #   feature of several switches, it names the switch the toggle sets. Without it a
+    #   picker keeps the older checks.
+    permission_feature: Optional[str] = None
+    permission_setting: Optional[str] = None
+
 
 @dataclass
 class ActionContext:
@@ -641,6 +669,7 @@ def build_menu_view(
     active_items: list[discord.ui.Item] | None = None,
     permission_warning: str | None = None,
     permission_grant_url: str | None = None,
+    permission_notices: list[tuple[str, str | None]] | None = None,
 ) -> discord.ui.LayoutView:
     """Build an overview menu view for a PanelNode with kind="menu".
 
@@ -675,6 +704,13 @@ def build_menu_view(
                          link button inside the warning's notice block, only when
                          ``permission_warning`` is drawn. None (the default) draws
                          the notice exactly as before.
+        permission_notices: Further notice blocks for a manifest-backed feature
+                         (``PanelNode.permission_feature``, resolved by the cog):
+                         its permission warnings and its open runtime incident.
+                         Each is ``(text, link_url)``, drawn in order under the
+                         "Missing permissions" note as a notice block of its own,
+                         with a Grant permissions link button when ``link_url`` is
+                         set. None or empty (the default) draws nothing.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
@@ -719,6 +755,15 @@ def build_menu_view(
         builder.add_item(notice_container(discord.ui.TextDisplay(
             f"**Missing permissions**\n\n{permission_warning}"
         )))
+
+    # Notice blocks of a manifest-backed feature: its warnings, its open incident.
+    for notice_text, notice_url in permission_notices or ():
+        if notice_url:
+            builder.add_item(notice_container(
+                discord.ui.TextDisplay(notice_text), link_button_row(notice_url),
+            ))
+        else:
+            builder.add_item(notice_container(discord.ui.TextDisplay(notice_text)))
 
     def _button_row() -> discord.ui.ActionRow:
         """Optional toggle button + Done button + any extra buttons."""
@@ -1452,6 +1497,7 @@ def build_overview_view(
     title_override: str | None = None,
     footer_text: str | None = None,
     is_premium: bool = False,
+    attention_text: str | None = None,
 ) -> discord.ui.LayoutView:
     """Build the persistent overview view (Message 1) showing all settings.
 
@@ -1466,6 +1512,11 @@ def build_overview_view(
         compact:            If True, show one-line summaries per category (default).
         title_override:     If set, replaces root_node.label as the header text.
         footer_text:        If non-empty, rendered at the bottom of the view.
+        attention_text:     The "Needs attention" line (features with an open
+                            runtime permission incident, resolved by the cog for a
+                            bot with a permission manifest), drawn as a notice
+                            block under the header and setup guide. None or empty
+                            (the default) draws nothing.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
@@ -1476,6 +1527,10 @@ def build_overview_view(
     # Read-only setup guide (preamble_items) \u2014 only shown when toggled on
     if preamble_items:
         builder.add_item(readonly_container(*preamble_items))
+
+    # Notice block: features whose last run failed for a missing permission.
+    if attention_text:
+        builder.add_item(notice_container(discord.ui.TextDisplay(attention_text)))
 
     # Read-only config details \u2014 current state summary
     detail_items: list[discord.ui.Item] = []

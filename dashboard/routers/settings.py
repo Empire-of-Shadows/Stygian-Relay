@@ -250,7 +250,7 @@ async def update_config(
             raise HTTPException(
                 status_code=422,
                 detail=f"The bot is missing permissions in that log channel: "
-                       f"{', '.join(permission_label(m) for m in missing)}. Grant them in the "
+                       f"{', '.join(permission_label(m, "channel") for m in missing)}. Grant them in the "
                        f"channel's settings, then save again.",
             )
 

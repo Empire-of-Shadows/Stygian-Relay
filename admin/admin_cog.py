@@ -53,12 +53,20 @@ from .permission_checks import (
     check_bot_guild_permission,
     check_channel_permissions,
     check_role_permissions,
+    clear_node_incident,
+    feature_after_save,
     feature_missing_permissions,
+    feature_page_note,
     feature_permission_problems,
+    feature_save_refusal,
+    feature_switch_on_refusal,
     grant_permissions_url,
     join_permission_problems,
+    needs_attention_text,
+    node_feature,
     permission_grant_links_enabled,
     role_missing_permissions,
+    save_feature,
     with_grant_sentence,
 )
 from .actions.discord_objects.create import (
@@ -637,6 +645,9 @@ class AdminCog(commands.Cog):
                 compact=not details_state["expanded"],
                 footer_text=OVERVIEW_FOOTER or None,
                 is_premium=await self._is_premium(guild.id),
+                # Features stopped by a missing permission (bots with a
+                # permission manifest and incidents only; None otherwise).
+                attention_text=await needs_attention_text(guild),
             )
             session.register_view(layout)
             return layout
@@ -807,6 +818,9 @@ class AdminCog(commands.Cog):
             success = await category_node.toggle_set(guild.id, not current)
             if success:
                 self._invalidate_guild_caches(guild.id)
+                if current:
+                    # Switched off: a feature's runtime incident closes with it.
+                    await clear_node_incident(category_node, guild)
                 callback_failed = await self._run_toggle_callback(category_node, guild, not current)
                 action = "disabled" if current else "enabled"
                 logger.info(f"Admin {toggle_interaction.user} {action} {category_node.key} in guild {guild.id}")
@@ -1194,6 +1208,9 @@ class AdminCog(commands.Cog):
             success = await node.toggle_set(guild.id, not current)
             if success:
                 self._invalidate_guild_caches(guild.id)
+                if current:
+                    # Switched off: a feature's runtime incident closes with it.
+                    await clear_node_incident(node, guild)
                 callback_failed = await self._run_toggle_callback(node, guild, not current)
                 action = "disabled" if current else "enabled"
                 logger.info(f"Admin {toggle_interaction.user} {action} {node.key} in guild {guild.id}")
@@ -1400,8 +1417,18 @@ class AdminCog(commands.Cog):
                     await _refuse(notice)
                     return
 
+            # A picker that names its manifest setting is checked through the bot's
+            # permission manifest, only for that setting; the node's own declared
+            # perms below are then not read.
+            _feature_save = save_feature(node, parent_node)
+            if _feature_save is not None:
+                refusal = await feature_save_refusal(self, node, _feature_save, guild, values)
+                if refusal is not None:
+                    await _refuse(refusal)
+                    return
+
             # Permission pre-check (perms declared on the node itself)
-            if node.kind == "channel_select" and values:
+            if node.kind == "channel_select" and values and _feature_save is None:
                 for cid in values:
                     ok, err = check_channel_permissions(node, guild, int(cid))
                     if not ok:
@@ -1410,7 +1437,7 @@ class AdminCog(commands.Cog):
                             lambda: channel_missing_permissions(node, guild, int(cid)),
                         ))
                         return
-            elif node.kind == "role_select" and values:
+            elif node.kind == "role_select" and values and _feature_save is None:
                 for rid in values:
                     ok, err = check_role_permissions(node, guild, int(rid))
                     if not ok:
@@ -1442,6 +1469,9 @@ class AdminCog(commands.Cog):
                 return
             if success:
                 self._invalidate_guild_caches(guild.id)
+                if _feature_save is not None:
+                    # A switch saved off closes the feature's runtime incident.
+                    await feature_after_save(node, guild, values, parent_node)
                 logger.info(f"Admin {save_interaction.user} updated {node.key} in guild {guild.id}")
                 await self._audit(
                     save_interaction, guild.id, node,
@@ -1683,7 +1713,23 @@ class AdminCog(commands.Cog):
                         new_vals = [entity.id]
                     else:
                         new_vals = [int(v) for v in old_vals if int(v) != entity.id] + [entity.id]
-                    if _is_role:
+                    _feature_save = save_feature(node, parent_node)
+                    if _feature_save is not None:
+                        # Checked through the bot's permission manifest, as a pick is.
+                        refusal = await feature_save_refusal(
+                            self, node, _feature_save, guild, new_vals,
+                            title="Created but not saved",
+                            lead=(
+                                f"{_entity_display(entity)} was created, but it cannot be "
+                                f"saved to **{node.label}**:"
+                            ),
+                        )
+                        if refusal is not None:
+                            await mi.followup.send(view=refusal, ephemeral=True)
+                            return
+                        perm_ok, err = True, None
+                        missing = lambda: ()  # noqa: E731
+                    elif _is_role:
                         perm_ok, err = check_role_permissions(node, guild, entity.id)
                         missing = lambda: role_missing_permissions(node, guild, entity.id)  # noqa: E731
                     else:
@@ -3491,7 +3537,12 @@ class AdminCog(commands.Cog):
         is refused while the bot is missing a permission its stored settings
         need (``feature_permission_problems``). Switching off is never refused
         for permissions. A check that fails refuses the same way a failing guard
-        does."""
+        does.
+
+        A menu whose ``permission_feature`` the bot's permission manifest declares
+        is checked through the manifest instead (``feature_switch_on_refusal``:
+        the core's text and the Grant permissions link); its
+        ``enforce_permissions`` is then not read."""
         if node.toggle_guard is not None:
             try:
                 reason = await node.toggle_guard(guild.id, new_state)
@@ -3502,6 +3553,11 @@ class AdminCog(commands.Cog):
                 )
             if reason:
                 return build_notice_layout("Cannot Enable" if new_state else "Cannot Disable", reason)
+        feature = node_feature(node)
+        if feature is not None:
+            if not new_state:
+                return None
+            return await feature_switch_on_refusal(self, node, feature, guild)
         if new_state and node.enforce_permissions:
             try:
                 problems = await feature_permission_problems(node, guild)
@@ -3543,7 +3599,14 @@ class AdminCog(commands.Cog):
         note: ``permission_warning`` (``_permission_warning``), plus the grant
         sentence and ``permission_grant_url`` when the bot opted in to grant links
         and a missing permission can be granted server-wide. Without a warning or a
-        link this is exactly ``{"permission_warning": _permission_warning(...)}``."""
+        link this is exactly ``{"permission_warning": _permission_warning(...)}``.
+
+        A menu whose ``permission_feature`` the bot's permission manifest declares
+        gets its note from the manifest instead (``feature_page_note``), which may
+        add ``permission_notices``: its warnings and its open runtime incident."""
+        feature = node_feature(node)
+        if feature is not None:
+            return await feature_page_note(self, node, feature, guild, toggle_state)
         warning = await self._permission_warning(node, guild, toggle_state)
         if warning is None:
             return {"permission_warning": None}

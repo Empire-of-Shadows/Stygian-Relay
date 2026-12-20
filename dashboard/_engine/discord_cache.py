@@ -137,11 +137,19 @@ PERMISSION_BITS: Dict[str, int] = {
 _ALL_PERMISSIONS = (1 << 53) - 1
 
 
-def permission_label(name: str) -> str:
-    """'read_message_history' -> 'Read Message History'."""
-    if name == "manage_guild":
-        return "Manage Server"  # Discord's own name for it
-    return " ".join(part.capitalize() for part in name.split("_"))
+def permission_label(name: str, where: str = "server") -> str:
+    """Discord's own label for a permission, as the place the admin changes it shows it
+    (owner ruling 2026-12-20, "Discord's wording"): ``where="server"`` is Server Settings >
+    Roles ("Manage Channels", "View Channels", "Kick, Approve, and Reject Members"),
+    ``where="channel"`` a channel's or category's own settings ("Manage Channel",
+    "View Channel", "Manage Permissions"). One table for the fleet, the permission core's
+    (``storage.permissions.bits.display``), so the dashboard and the admin panel cannot
+    word a permission differently. Imported here, not at module level: the engine's own
+    tests load this module without a ``storage`` package, and every dashboard image
+    carries the bot's ``storage``."""
+    from storage.permissions.bits import display
+
+    return display(name, where)
 
 
 # Permissions a role the bot hands out must not carry (owner ruling 2026-11-20).

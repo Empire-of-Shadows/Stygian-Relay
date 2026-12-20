@@ -111,8 +111,17 @@ class GuildFacts:
         return top.position if top is not None else None
 
     def self_role_perms(self) -> Optional[int]:
+        """The bot's managed role's bits; 0 when it holds none, None when not known.
+
+        discord.py's ``Guild.self_role`` searches the server's full role cache (every role
+        arrives with the server), so None there on an available server means the bot was
+        installed without a managed role (permissions 0, the top.gg install): a grant link
+        then creates that role with only what it requests, which takes nothing away. On an
+        unavailable server the cache cannot be trusted, so it is unknown (no link)."""
         role = getattr(self._guild, "self_role", None)
-        return int(role.permissions.value) if role is not None else None
+        if role is not None:
+            return int(role.permissions.value)
+        return 0 if self.role_list_known() else None
 
 
 @dataclass(frozen=True)
