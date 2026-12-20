@@ -24,6 +24,7 @@ import inspect
 import logging
 import os
 import re
+import weakref
 from pathlib import Path
 from typing import Callable, Optional, Union
 
@@ -35,6 +36,7 @@ from .base import (
     send_unhandled_failure_notice,
     support_invite_url,
 )
+from ..setup_notice import PANEL_CLOSED_NO_ACCESS_TEXT
 
 logger = logging.getLogger("AdminViews")
 
@@ -383,6 +385,46 @@ def _build_expired_layout() -> discord.ui.LayoutView:
     return expired
 
 
+def _build_closed_no_access_layout() -> discord.ui.LayoutView:
+    """The notice an open panel's messages show once it was closed because its admin
+    no longer has panel access (same orange notice as the expired one)."""
+    closed = discord.ui.LayoutView()
+    closed.add_item(notice_container(discord.ui.TextDisplay(PANEL_CLOSED_NO_ACCESS_TEXT)))
+    return closed
+
+
+# Every panel session that is open, so a press or form submit that finds its member no
+# longer has panel access can close that member's panels (``close_panel_sessions``). A
+# form submit does not pass through a view's interaction_check, so it has no session of
+# its own to hand over. Weak: a session nothing else holds is simply gone.
+_OPEN_SESSIONS: "weakref.WeakSet[PanelSession]" = weakref.WeakSet()
+
+
+def open_panel_sessions(guild_id, user_id) -> list:
+    """The open panel sessions of member ``user_id`` in server ``guild_id``."""
+    if guild_id is None or user_id is None:
+        return []
+    return [
+        session for session in list(_OPEN_SESSIONS)
+        if session.guild_id == guild_id and session.admin_id == user_id
+    ]
+
+
+async def close_panel_sessions(guild_id, user_id, *, also=None) -> int:
+    """Close every open panel of ``user_id`` in ``guild_id`` (and ``also``, a session
+    the caller already holds) because that member no longer has panel access. Returns
+    how many were closed. Never raises: the member has already been answered."""
+    sessions = open_panel_sessions(guild_id, user_id)
+    if also is not None and hasattr(also, "close_for_lost_access") and also not in sessions:
+        sessions.append(also)
+    for session in sessions:
+        try:
+            await session.close_for_lost_access()
+        except Exception:
+            logger.exception("Could not close an admin panel after its access was removed")
+    return len(sessions)
+
+
 class PanelSession:
     """Shared timeout session for the admin panel's two-message pattern.
 
@@ -394,6 +436,9 @@ class PanelSession:
     def __init__(self, original_interaction: discord.Interaction, timeout: float = 300.0):
         self.original_interaction = original_interaction
         self.admin_id: int = original_interaction.user.id
+        # The server the panel was opened in, so a lost-access refusal can find this
+        # member's open panels there (``close_panel_sessions``).
+        self.guild_id = getattr(original_interaction, "guild_id", None)
         self.msg2_message: discord.Message | None = None
         self.msg2_view: discord.ui.LayoutView | None = None
         # Most recent view passed through register_view; lets callers that
@@ -408,12 +453,18 @@ class PanelSession:
         self.msg2_picture = ScreenPicture(self._refused_pictures)
         self._timeout = timeout
         self._timer_task: asyncio.Task | None = None
+        _OPEN_SESSIONS.add(self)
 
     def register_view(self, view: discord.ui.LayoutView) -> discord.ui.LayoutView:
         """Register a view with the session.
 
         Disables the view's built-in timeout and hooks interaction_check
         so any component interaction resets the shared timer.
+
+        The hooked check also re-checks, on every press, that the member pressing
+        still has panel access (``auth.ensure_panel_access``): a press from a member
+        who lost it is answered privately, nothing behind it runs, and the panel is
+        closed.
 
         Returns the same view for chaining.
         """
@@ -436,6 +487,11 @@ class PanelSession:
                     )
                 except discord.HTTPException:
                     pass
+                return False
+            # Access is checked again on every press, reads included: a member who
+            # lost it keeps no live admin panel (lazy import: auth imports this module).
+            from ..auth import ensure_panel_access
+            if not await ensure_panel_access(interaction, session=session, where="panel press"):
                 return False
             session.touch()
             if original_check and callable(original_check):
@@ -481,6 +537,8 @@ class PanelSession:
         if self._timer_task and not self._timer_task.done():
             self._timer_task.cancel()
         self._timer_task = asyncio.create_task(self._run_timeout())
+        # In use again (a surviving message 1 press after an expiry re-opens it).
+        _OPEN_SESSIONS.add(self)
 
     async def _run_timeout(self) -> None:
         """Wait for the timeout duration, then expire both messages."""
@@ -490,9 +548,24 @@ class PanelSession:
             return
         await self._expire()
 
-    async def _expire(self) -> None:
-        """Edit both messages to show the expired notice and stop views."""
-        expired_msg1 = _build_expired_layout()
+    async def close_for_lost_access(self) -> None:
+        """Close the panel now because its admin no longer has panel access.
+
+        The same expire path an idle timeout takes, with the timer stopped first and
+        the closed-for-access notice on both messages instead of the timed-out one."""
+        task = self._timer_task
+        if task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+        self._timer_task = None
+        await self._expire(build_layout=_build_closed_no_access_layout)
+
+    async def _expire(self, build_layout: Callable[[], discord.ui.LayoutView] = _build_expired_layout) -> None:
+        """Edit both messages to show the expired notice and stop views.
+
+        ``build_layout`` builds the notice each message is left showing (the idle
+        timeout's by default)."""
+        _OPEN_SESSIONS.discard(self)
+        expired_msg1 = build_layout()
         try:
             # The expired notice has no picture, so a picture on the message is removed.
             await self.msg1_picture.draw(self.original_interaction.edit_original_response, expired_msg1)
@@ -501,7 +574,7 @@ class PanelSession:
 
         if self.msg2_message is not None:
             try:
-                await self.msg2_picture.draw(self.msg2_message.edit, _build_expired_layout())
+                await self.msg2_picture.draw(self.msg2_message.edit, build_layout())
             except Exception:
                 pass  # Message may have been deleted
 

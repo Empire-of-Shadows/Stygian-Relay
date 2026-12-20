@@ -123,6 +123,10 @@ async def _acquire_rate_slot() -> None:
         await asyncio.sleep(wait)
 
 
+#: ``MemberRoles.reason`` for a resolved lookup of a user who is not in the server.
+NOT_A_MEMBER = "not_a_member"
+
+
 @dataclass(frozen=True)
 class MemberRoles:
     """The OUTCOME of a member-role lookup, not just its result.
@@ -143,6 +147,17 @@ class MemberRoles:
     resolved: bool
     reason: str = ""
 
+    @property
+    def is_member(self) -> bool:
+        """True only when Discord answered AND the user is in the server.
+
+        A user who left, was removed, or was never there resolves with no roles
+        and ``reason == NOT_A_MEMBER``. That is not the same as a member who
+        holds no roles: a permission the server gives @everyone belongs to its
+        members, never to an outsider.
+        """
+        return self.resolved and self.reason != NOT_A_MEMBER
+
     def __bool__(self) -> bool:  # pragma: no cover - guard, not a decision point
         raise TypeError(
             "MemberRoles has no truth value on purpose - an unresolved lookup and a "
@@ -151,17 +166,22 @@ class MemberRoles:
         )
 
 
-async def member_roles_lookup(guild_id: str, user_id: str) -> MemberRoles:
+async def member_roles_lookup(guild_id: str, user_id: str, *, fresh: bool = False) -> MemberRoles:
     """Live (cached) fetch of a member's role ids, carrying whether it resolved.
 
     Prefer this over ``member_role_ids`` anywhere an empty answer would change
     what a member is shown or allowed. Access checks that fail closed can keep
     using the plain fetch - denying on an unresolved lookup is the safe
     direction and is what they already do.
+
+    ``fresh=True`` skips the cached answer and asks Discord now (the answer is
+    still stored, so later cached reads see it). For the check in front of a
+    WRITE: a member whose access was just taken away must not save on the
+    strength of an answer up to a minute old.
     """
     key = (str(guild_id), str(user_id))
     now = time.monotonic()
-    cached = _member_cache.get(key)
+    cached = None if fresh else _member_cache.get(key)
     if cached is not None and now - cached[1] < _MEMBER_CACHE_TTL:
         resolved, reason = _member_outcome.get(key, (True, ""))
         return MemberRoles(cached[0], resolved, reason)
@@ -185,9 +205,12 @@ async def member_roles_lookup(guild_id: str, user_id: str) -> MemberRoles:
         logger.warning("Discord member fetch failed for %s/%s: %s", guild_id, user_id, e)
         return MemberRoles(frozenset(), False, "request_failed")
 
+    outcome_reason = ""
     if resp.status_code == 404:
-        # User not a member - a real answer, cached for the full TTL.
+        # User not a member - a real answer, cached for the full TTL, and kept
+        # apart from "a member with no roles" (see MemberRoles.is_member).
         roles: frozenset[str] = frozenset()
+        outcome_reason = NOT_A_MEMBER
     elif resp.status_code == 200:
         roles = frozenset(str(r) for r in resp.json().get("roles", []))
     else:
@@ -204,26 +227,31 @@ async def member_roles_lookup(guild_id: str, user_id: str) -> MemberRoles:
 
     async with _cache_lock:
         _member_cache[key] = (roles, now)
-        _member_outcome[key] = (True, "")
+        _member_outcome[key] = (True, outcome_reason)
         _prune_expired(_member_cache, _MEMBER_CACHE_TTL, now, _member_outcome)
-    return MemberRoles(roles, True, "")
+    return MemberRoles(roles, True, outcome_reason)
 
 
-async def member_role_ids(guild_id: str, user_id: str) -> frozenset[str]:
+async def member_role_ids(guild_id: str, user_id: str, *, fresh: bool = False) -> frozenset[str]:
     """Live (cached) fetch of a member's role ids via the bot token.
 
     Returns an empty set when the lookup could not be resolved, which is why
     every caller of this function fails closed. Use ``member_roles_lookup`` when
     "we could not check" has to read differently from "holds no roles".
+    ``fresh`` is passed on to ``member_roles_lookup``.
     """
-    return (await member_roles_lookup(guild_id, user_id)).roles
+    return (await member_roles_lookup(guild_id, user_id, fresh=fresh)).roles
 
 
-async def _guild_perm_context(guild_id: str) -> tuple[str, dict[str, int]] | None:
-    """Live (cached) (owner_id, {role_id: permissions}) for a guild via the bot token."""
+async def _guild_perm_context(
+    guild_id: str, *, fresh: bool = False,
+) -> tuple[str, dict[str, int]] | None:
+    """Live (cached) (owner_id, {role_id: permissions}) for a guild via the bot token.
+
+    ``fresh=True`` skips the cached answer (see ``member_roles_lookup``)."""
     key = str(guild_id)
     now = time.monotonic()
-    cached = _guild_perm_cache.get(key)
+    cached = None if fresh else _guild_perm_cache.get(key)
     if cached is not None and now - cached[1] < _GUILD_PERM_TTL:
         return cached[0]
 
@@ -272,17 +300,24 @@ async def _guild_perm_context(guild_id: str) -> tuple[str, dict[str, int]] | Non
     return ctx
 
 
-async def _member_has_manage_guild(guild_id: str, user_id: str) -> bool:
-    ctx = await _guild_perm_context(guild_id)
+async def _member_has_manage_guild(guild_id: str, user_id: str, *, fresh: bool = False) -> bool:
+    ctx = await _guild_perm_context(guild_id, fresh=fresh)
     if ctx is None:
         return False
     owner_id, role_perms = ctx
     if owner_id and str(user_id) == owner_id:
         return True
 
-    member_roles = await member_role_ids(guild_id, user_id)
+    # Only a member of the server holds what the server gives @everyone. A user
+    # who is not in it (left, removed, never joined), or whose lookup Discord did
+    # not answer, used to be counted as "a member with no roles" and so passed
+    # whenever @everyone carried Manage Server or Administrator (found 2026-12-19).
+    lookup = await member_roles_lookup(guild_id, user_id, fresh=fresh)
+    if not lookup.is_member:
+        return False
+
     perms = role_perms.get(str(guild_id), 0)  # @everyone role id == guild id
-    for rid in member_roles:
+    for rid in lookup.roles:
         perms |= role_perms.get(rid, 0)
 
     if perms & ADMINISTRATOR_PERMISSION:
@@ -290,16 +325,17 @@ async def _member_has_manage_guild(guild_id: str, user_id: str) -> bool:
     return (perms & MANAGE_GUILD_PERMISSION) == MANAGE_GUILD_PERMISSION
 
 
-async def has_manage_guild(session: dict, guild_id: str) -> bool:
+async def has_manage_guild(session: dict, guild_id: str, *, fresh: bool = False) -> bool:
     """LIVE MANAGE_GUILD check for the session user in ``guild_id``.
 
     Uses the bot token to compute the user's effective permissions from their roles
     (ADMINISTRATOR or MANAGE_GUILD). Falls back to the session snapshot only when no bot
-    token is configured.
+    token is configured. ``fresh=True`` asks Discord now instead of reading an answer
+    up to a minute old: use it for the check in front of a write.
     """
     if not BOT_TOKEN:
         return session_has_manage_guild(session, guild_id)
     user_id = session.get("user_id") or session.get("user_data", {}).get("id")
     if not user_id:
         return False
-    return await _member_has_manage_guild(str(guild_id), str(user_id))
+    return await _member_has_manage_guild(str(guild_id), str(user_id), fresh=fresh)

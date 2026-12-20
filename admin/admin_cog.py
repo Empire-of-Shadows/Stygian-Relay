@@ -95,6 +95,7 @@ from .views.base import (
 )
 from .views.panel_views import PANEL_SESSION_ATTR, PanelSession, ScreenPicture
 from .setup_notice import panel_access_role_phrase
+from .auth import ensure_panel_access
 
 logger = logging.getLogger("AdminCog")
 
@@ -1308,6 +1309,14 @@ class AdminCog(commands.Cog):
                 except discord.HTTPException as http_exc:
                     logger.warning("Could not redraw select view after refusal: %s", http_exc)
 
+            # The node's own gate (Panel Access Roles: Manage Server) holds at save
+            # time too, not only when the node was opened.
+            if node.pre_check:
+                denied_view = await node.pre_check(save_interaction, guild.id)
+                if denied_view is not None:
+                    await _refuse(denied_view)
+                    return
+
             # Premium value check
             if node.premium_values and not await self._is_premium(guild.id):
                 blocked = [v for v in values if str(v) in node.premium_values]
@@ -1426,6 +1435,12 @@ class AdminCog(commands.Cog):
                     return
 
                 await clear_interaction.response.defer(ephemeral=True)
+                # The node's own gate holds for a clear as for a save (see on_save).
+                if node.pre_check:
+                    denied_view = await node.pre_check(clear_interaction, guild.id)
+                    if denied_view is not None:
+                        await clear_interaction.followup.send(view=denied_view, ephemeral=True)
+                        return
                 old_vals = list(await node.get_values(guild.id)) if node.get_values else []
                 success = await node.clear_values(guild.id)
                 if success:
@@ -1494,6 +1509,10 @@ class AdminCog(commands.Cog):
                 )
 
                 async def _retry(ri: discord.Interaction):
+                    # With a session the press already passed the session's check
+                    # (author lock and panel access, see the registration below).
+                    if session is None and not await ensure_panel_access(ri, where="create try again"):
+                        return
                     await _send_create_modal(
                         ri, default=previous, category_default=previous_category,
                     )
@@ -1505,11 +1524,19 @@ class AdminCog(commands.Cog):
                 layout.add_item(notice_container(
                     discord.ui.TextDisplay(f"## {_create_label}\n{body}"), retry_row,
                 ))
-                return layout
+                # A message of its own, so it gets the panel's author lock and access
+                # check like every panel screen.
+                return self._rebind_session_view(session, layout)
 
             async def _handle_create_submit(
                 mi: discord.Interaction, raw: str, category_id: Optional[int] = None,
             ):
+                # The node's own gate holds for a create as for a pick (see on_save).
+                if node.pre_check:
+                    denied_view = await node.pre_check(mi, guild.id)
+                    if denied_view is not None:
+                        await mi.response.send_message(view=denied_view, ephemeral=True)
+                        return
                 if not self._check_cooldown(mi.user.id, node.key, guild.id):
                     await mi.response.send_message(
                         view=_create_retry_layout(

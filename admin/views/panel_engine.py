@@ -30,6 +30,7 @@ from .base import (
     SupportAwareModal,
 )
 from .panel_views import PictureSource, set_screen_picture
+from ..auth import ensure_panel_access
 
 
 @dataclass
@@ -1193,6 +1194,10 @@ class PanelInputModal(SupportAwareModal):
             ))
 
     async def on_submit(self, interaction: discord.Interaction):
+        # A form submit does not pass through the panel's press check, so access is
+        # checked here, on the submit's own member, before anything is saved.
+        if not await ensure_panel_access(interaction, where=f"form {self.title!r}"):
+            return
         value = self.value_input.value.strip()
         if self.category_select is None:
             await self._callback(interaction, value)
@@ -1341,6 +1346,9 @@ class _PanelDualInputModal(SupportAwareModal):
         self.add_item(self.value_input_2)
 
     async def on_submit(self, interaction: discord.Interaction):
+        # Checked on the submit's own member (see PanelInputModal.on_submit).
+        if not await ensure_panel_access(interaction, where=f"form {self.title!r}"):
+            return
         await self._callback(
             interaction,
             self.value_input.value.strip(),
@@ -2022,6 +2030,9 @@ class PanelFileUploadModal(SupportAwareModal):
         self._callback = on_submit_callback
 
     async def on_submit(self, interaction: discord.Interaction):
+        # Checked on the submit's own member (see PanelInputModal.on_submit).
+        if not await ensure_panel_access(interaction, where=f"form {self.title!r}"):
+            return
         await self._callback(interaction, self.upload_label.component.values[0])
 
 

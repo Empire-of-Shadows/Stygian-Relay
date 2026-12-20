@@ -37,6 +37,10 @@ Per-bot customization, all optional, read from ``settings/bindings.py``:
 - ``PANEL_COMMAND`` - the panel command, if a bot ever renames it.
 - ``PANEL_ACCESS_ROLE_PHRASE`` - how the /admin panel refusal names the delegated access
   role (Stygian-Relay: ``"the Manager Role"``).
+
+Also home to the words a member reads when their panel access was removed while their
+panel was open (``PANEL_ACCESS_LOST_TITLE``, ``panel_access_lost_body``,
+``PANEL_CLOSED_NO_ACCESS_TEXT``), used by ``auth.ensure_panel_access``.
 """
 
 from __future__ import annotations
@@ -278,4 +282,28 @@ async def permission_notice_embed(
         title="Permission Denied",
         description="\n\n".join(parts),
         color=discord.Color.red(),
+    )
+
+
+# -- Panel access lost while a panel is open ------------------------------------------
+# Every press and every form submit in an open admin panel checks again that the member
+# still has panel access (``auth.ensure_panel_access``). When they no longer do, nothing
+# is saved, they get the notice below privately, and their open panel is closed with
+# PANEL_CLOSED_NO_ACCESS_TEXT on its messages.
+
+PANEL_ACCESS_LOST_TITLE = "Access Removed"
+
+PANEL_CLOSED_NO_ACCESS_TEXT = (
+    "## Admin Panel - Closed\n"
+    "This panel was closed because you no longer have panel access."
+)
+
+
+def panel_access_lost_body() -> str:
+    """The body of the notice for a member whose panel access was removed while their
+    panel was open."""
+    return (
+        "You no longer have access to the admin panel, so that did not go through "
+        "and your panel was closed.\n\n"
+        f"Panel access needs **Manage Server** or {panel_access_role_phrase()}."
     )

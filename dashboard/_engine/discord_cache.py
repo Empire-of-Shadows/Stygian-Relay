@@ -26,6 +26,14 @@ Usage (in a bot's ``routers/dashboard.py``)::
     roles = await discord_cache.guild_roles(guild_id)
     bot_id = await discord_cache.bot_id()
 
+A fresher bot guild list (added 2026-12-19, additive; the call above is unchanged)::
+
+    # A cached list older than max_age is fetched again. max_age is raised to
+    # _GUILDS_MIN_REFRESH (15 s), and the floor counts ATTEMPTS, so a Discord
+    # outage cannot turn every request into a new Discord call. It never
+    # lengthens the 300 s TTL.
+    bot_guild_ids = await discord_cache.bot_guild_ids(max_age=0)
+
 Settings validation (added 2026-09-13, additive - the picker payloads above are
 unchanged)::
 
@@ -58,6 +66,10 @@ _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
 
 # TTLs match the values every dashboard already used.
 _GUILDS_TTL = 300.0  # bot guild list + bot id
+# Floor on bot_guild_ids(max_age=...): no caller can make the dashboard ask Discord for
+# the bot's guild list more than once per this many seconds (counted from the last
+# ATTEMPT, so a failing Discord is not asked again on every request).
+_GUILDS_MIN_REFRESH = 15.0
 _RESOURCE_TTL = 60.0  # per-guild channels/roles/members
 _MAX_MEMBER_ENTRIES = 2000  # guild:user pairs; one page of names is a few dozen at most
 _MAX_GUILD_ENTRIES = 512  # bound on the per-guild caches (oldest evicted)
@@ -228,6 +240,9 @@ class DiscordApiCache:
     def __init__(self):
         self._bot_guilds: Set[str] = set()
         self._bot_guilds_ts = 0.0
+        # When the last ask for the guild list ENDED, success or not. Only the
+        # max_age floor reads it; _bot_guilds_ts still moves on success alone.
+        self._bot_guilds_attempt_ts: Optional[float] = None
         self._bot_guilds_lock = asyncio.Lock()
 
         self._bot_id: Optional[str] = None
@@ -249,39 +264,67 @@ class DiscordApiCache:
 
     # -- bot guild list ---------------------------------------------------------
 
-    async def bot_guild_ids(self) -> Set[str]:
-        """The set of guild ids the bot is in (paginated; stale-on-error)."""
+    def _bot_guilds_answer_cached(self, now: float, max_age: Optional[float]) -> bool:
+        """True when this call is answered from the cache without asking Discord.
+
+        ``max_age=None`` is the plain 300 s TTL. With ``max_age`` the list must be
+        younger than ``max_age`` (raised to ``_GUILDS_MIN_REFRESH``, never past
+        the TTL), unless Discord was already asked less than ``_GUILDS_MIN_REFRESH``
+        ago: then the cache answers whatever it holds, the last good list after a
+        failure (stale-on-error)."""
+        if max_age is None:
+            return bool(self._bot_guilds) and now - self._bot_guilds_ts < _GUILDS_TTL
+        if (
+            self._bot_guilds_attempt_ts is not None
+            and now - self._bot_guilds_attempt_ts < _GUILDS_MIN_REFRESH
+        ):
+            return True
+        limit = min(max(_GUILDS_MIN_REFRESH, float(max_age)), _GUILDS_TTL)
+        return bool(self._bot_guilds) and now - self._bot_guilds_ts < limit
+
+    async def bot_guild_ids(self, max_age: Optional[float] = None) -> Set[str]:
+        """The set of guild ids the bot is in (paginated; stale-on-error).
+
+        ``max_age`` (seconds, optional): refetch when the cached list is older than
+        this. Floored at ``_GUILDS_MIN_REFRESH`` per attempt; see
+        ``_bot_guilds_answer_cached``. Omitted, the call is the plain 300 s cache."""
         if not _token():
             return set()
         now = time.monotonic()
-        if self._bot_guilds and now - self._bot_guilds_ts < _GUILDS_TTL:
+        if self._bot_guilds_answer_cached(now, max_age):
             return self._bot_guilds
 
         async with self._bot_guilds_lock:
             now = time.monotonic()
-            if self._bot_guilds and now - self._bot_guilds_ts < _GUILDS_TTL:
+            if self._bot_guilds_answer_cached(now, max_age):
                 return self._bot_guilds
 
-            guild_ids: Set[str] = set()
-            after = "0"
-            async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
-                while True:
-                    url = f"{_api_base()}/users/@me/guilds?limit=200&after={after}"
-                    resp = await _get_with_retry(client, url)
-                    if resp is None:
-                        return self._bot_guilds or guild_ids
-                    guilds = resp.json()
-                    if not guilds:
-                        break
-                    for g in guilds:
-                        guild_ids.add(g["id"])
-                    if len(guilds) < 200:
-                        break
-                    after = guilds[-1]["id"]
+            # The attempt is stamped when it ENDS (success, failure or raise): a
+            # max_age caller that arrives while it is in flight then waits on the
+            # lock for its answer instead of being handed the old list.
+            try:
+                guild_ids: Set[str] = set()
+                after = "0"
+                async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+                    while True:
+                        url = f"{_api_base()}/users/@me/guilds?limit=200&after={after}"
+                        resp = await _get_with_retry(client, url)
+                        if resp is None:
+                            return self._bot_guilds or guild_ids
+                        guilds = resp.json()
+                        if not guilds:
+                            break
+                        for g in guilds:
+                            guild_ids.add(g["id"])
+                        if len(guilds) < 200:
+                            break
+                        after = guilds[-1]["id"]
 
-            self._bot_guilds = guild_ids
-            self._bot_guilds_ts = now
-            return guild_ids
+                self._bot_guilds = guild_ids
+                self._bot_guilds_ts = now
+                return guild_ids
+            finally:
+                self._bot_guilds_attempt_ts = time.monotonic()
 
     # -- bot id (invite URL) ----------------------------------------------------
 

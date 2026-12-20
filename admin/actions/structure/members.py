@@ -18,6 +18,7 @@ from typing import Callable, Optional, Union
 
 import discord
 
+from ...auth import ensure_panel_access
 from ...views.panel_engine import PanelNode, ActionContext, build_confirm_view
 from ...views.base import (
     AdminLayoutBuilder, readonly_container, editable_container, build_notice_layout, cid,
@@ -50,6 +51,10 @@ def member_action(
         )
 
         async def _run_for(ci: discord.Interaction, member):
+            # With a session the press already passed the session's check (author lock
+            # and panel access); without one, access is checked here before the run.
+            if ctx.session is None and not await ensure_panel_access(ci, where=f"member action {key}"):
+                return
             if not cog._check_cooldown(ci.user.id, key, guild.id):
                 await ci.response.send_message(
                     view=build_notice_layout("Slow Down", "Please wait a moment before trying again."),
@@ -95,7 +100,9 @@ def member_action(
                 layout = build_confirm_view(
                     f"{label}?", ctext, _confirm, _cancel, confirm_label=label, key=key,
                 )
-                await si.response.edit_message(view=layout)
+                # Bound to the panel session: the author lock, the access check on
+                # every press, and the session's idle timer.
+                await si.response.edit_message(view=cog._rebind_session_view(ctx.session, layout))
             else:
                 await _run_for(si, member)
 
@@ -123,7 +130,9 @@ def member_action(
         back_row.add_item(back_btn)
         builder.add_item(back_row)
 
-        await cog._send_or_edit(interaction, builder.build(), ctx.edit)
+        await cog._send_or_edit(
+            interaction, cog._rebind_session_view(ctx.session, builder.build()), ctx.edit,
+        )
 
     return PanelNode(
         key=key, label=label, kind="action", description=description,

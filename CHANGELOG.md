@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased] - 2026-12-20 (admin access checks)
+
+### Fixed
+- **Losing admin access now takes effect at once in an open admin panel.** Before, the panel
+  checked who you were only when it opened, so someone whose admin role was taken away could
+  keep changing settings from a panel that was still open. Now every button and every form
+  checks again: if you no longer have access, nothing is changed, you are told why, and your
+  open panels close.
+- **The dashboard no longer lets in someone who is not in the server.** In a server where
+  everyone holds Manage Server, a person who had left (or never joined) could still open that
+  server's settings on the dashboard. They are now refused.
+
 ## [Unreleased] - 2026-12-17 (the /privacy panel)
 
 ### Fixed

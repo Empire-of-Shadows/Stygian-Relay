@@ -10,6 +10,7 @@ from __future__ import annotations
 
 from typing import Optional, Callable
 
+from ...auth import ensure_panel_access
 from ...views.panel_engine import PanelNode, ActionContext, build_confirm_view
 from ...views.base import build_failure_notice_layout, build_notice_layout, create_empty_layout
 from ..collections.documents import purge_collection
@@ -36,6 +37,10 @@ def confirm_action(
                 await ci.response.edit_message(view=create_empty_layout("Cancelled."))
 
         async def _confirm(ci):
+            # With a session the press already passed the session's check (author lock
+            # and panel access); without one, access is checked here before the run.
+            if ctx.session is None and not await ensure_panel_access(ci, where=f"confirm {key}"):
+                return
             if not cog._check_cooldown(ci.user.id, key, guild.id):
                 await ci.response.send_message(
                     view=build_notice_layout("Slow Down", "Please wait a moment before trying again."),
@@ -65,7 +70,9 @@ def confirm_action(
             f"{label}?", confirm_text, _confirm, _back,
             confirm_label=confirm_label or label, key=key,
         )
-        await cog._send_or_edit(interaction, layout, ctx.edit)
+        # Bound to the panel session: the author lock, the access check on every
+        # press, and the session's idle timer (as member_action's screens are).
+        await cog._send_or_edit(interaction, cog._rebind_session_view(ctx.session, layout), ctx.edit)
 
     return PanelNode(
         key=key, label=label, kind="action", description=description,
