@@ -155,9 +155,12 @@ class RelayHelpView(SupportAwareViewMixin, ui.LayoutView):
 
     async def _on_select(self, interaction: discord.Interaction) -> None:
         selected = (interaction.data or {}).get("values", [DEFAULT_CATEGORY])[0]
+        # Asked again on every pick, never taken from when /help opened: a member who lost
+        # panel access since then gets only the pages everyone gets (2026-12-20).
+        is_admin = await HelpCommands._is_admin(interaction)
         refreshed = RelayHelpView(
             self.bot,
-            self.is_admin,
+            is_admin,
             current_key=selected,
             can_attach=can_attach_files(interaction),
             timeout=self.timeout or 300.0,
@@ -186,19 +189,21 @@ class HelpCommands(commands.Cog):
     async def _is_admin(interaction: discord.Interaction) -> bool:
         """Does this member get the admin help page?
 
-        Uses the same answer as the /admin panel, so a holder of the configured
-        Manager Role - who can open and use the whole panel - is not told the
-        admin commands do not exist. Manage Server alone still qualifies, and
-        stays the fallback if the settings lookup cannot be reached.
+        Uses the same answer as the /admin panel (``bindings.resolve_panel_role``), so a
+        holder of the configured Manager Role - who can open and use the whole panel - is
+        not told the admin commands do not exist, and Manage Server qualifies too. Asked
+        when /help opens AND on every category pick (2026-12-20). Fails closed: no server,
+        or a lookup that fails, is no admin page (the member still gets every member page).
         """
+        if getattr(interaction, "guild_id", None) is None:
+            return False
         try:
             from admin.settings.bindings import resolve_panel_role
 
             return await resolve_panel_role(interaction.user, interaction.guild_id) == "admin"
         except Exception as e:                       # noqa: BLE001 - help must still render
-            logger.warning("Panel-role lookup failed, falling back to Manage Server: %s", e)
-            perms = getattr(interaction.user, "guild_permissions", None)
-            return bool(perms and perms.manage_guild)
+            logger.warning("Panel-role lookup failed for /help, showing member pages only: %s", e)
+            return False
 
     @app_commands.command(name="help", description="\N{BOOKS} View bot commands and documentation")
     @app_commands.guild_only()

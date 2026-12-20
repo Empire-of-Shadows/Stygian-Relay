@@ -11,6 +11,7 @@ import { GuildNav } from "../components/GuildNav";
 import MemberRelayView from "../components/overview/MemberRelayView";
 import RelayOverview from "../components/overview/RelayOverview";
 import { guildSignals } from "../components/overview/signals";
+import { useRefetchOnReturn } from "../_engine/hooks/useRefetchOnReturn";
 
 /**
  * One server, in full.
@@ -74,6 +75,11 @@ export function OverviewPage() {
       .catch(() => {});
     return () => { alive = false; };
   }, []);
+  // Coming back to the tab (say, after inviting the bot in another one) reloads the
+  // server list. Every pane effect below depends on primitives (canShowOverview,
+  // relayPresent, guildId), never on the guild object, so an unchanged answer reloads
+  // no pane.
+  useRefetchOnReturn<Guild[] | null>(api.guilds, setGuilds);
 
   const guild = useMemo(
     () => (guilds ?? []).find((g) => g.id === guildId) ?? null,

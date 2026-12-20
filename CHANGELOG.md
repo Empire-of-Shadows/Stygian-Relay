@@ -11,6 +11,29 @@
 - **The dashboard no longer lets in someone who is not in the server.** In a server where
   everyone holds Manage Server, a person who had left (or never joined) could still open that
   server's settings on the dashboard. They are now refused.
+- **The dashboard checks your access again every time you save.** Saving settings, or adding,
+  editing, pausing or deleting a forwarding rule, now asks Discord whether you are still an
+  admin right then, instead of trusting an answer from up to a minute earlier. Changing the
+  Manager Role also asks again whether you still hold Manage Server.
+- **The Add Rule steps in the admin panel follow the same check.** Every pick and button in
+  the step-by-step rule wizard now checks your access, like the rest of the panel.
+- **`/help` shows the admin page only to current admins.** It used to decide once, when you
+  opened it, so someone who lost admin access kept the admin page until they closed it. It
+  now asks again on every page you pick, counts the Manager Role the same way the admin panel
+  does, and shows only the member pages when it cannot tell.
+- **A new role on the dashboard must be checked before it is saved.** Picking a new Manager
+  Role, or adding a role to a rule's author filters, is now refused with "Could not check that
+  role against this server's role list. Try again in a moment." when Discord does not answer,
+  instead of being saved unchecked. Roles you already had and did not change are never
+  checked again.
+- **A server you just added the bot to shows up sooner.** The dashboard's server list could
+  say the bot was missing for up to five minutes after you invited it. It now looks again
+  when you manage a server the bot seems to be missing from, and the server pages reload the
+  list when you come back to the tab.
+
+### Changed
+- **The README now lists Manage Roles,** which only the premium supporter role would need.
+  That role is not switched on today.
 
 ## [Unreleased] - 2026-12-17 (the /privacy panel)
 

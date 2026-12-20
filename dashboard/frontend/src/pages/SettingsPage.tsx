@@ -7,6 +7,7 @@ import { GuildWebScene } from "../_engine/components/GuildWebScene";
 import { KeyValue } from "../_engine/components/overview/Tile";
 import { formatCount, formatRelative } from "../_engine/format";
 import { activeRulesText } from "../components/overview/format";
+import { useRefetchOnReturn } from "../_engine/hooks/useRefetchOnReturn";
 
 /**
  * The server picker, as the shared web-of-servers scene.
@@ -43,6 +44,9 @@ export function SettingsPage() {
     api.guilds().then(setGuilds).catch((e) => setError(formatError(e, "Failed to load servers.")));
     api.botInviteUrl().then((r) => setInviteUrl(r.url)).catch(() => {});
   }, []);
+  // Coming back to the tab (say, after inviting the bot in another one) reloads the
+  // server list; an unchanged answer keeps the same array, so nothing redraws.
+  useRefetchOnReturn<Guild[] | null>(api.guilds, setGuilds);
 
   const webGuilds = useMemo(
     () => (guilds ?? []).filter((g) => g.panel_role !== "none"),
@@ -53,21 +57,24 @@ export function SettingsPage() {
     ready: webGuilds.filter((g) => g.bot_in_guild && !g.setup_required).length,
   }), [webGuilds]);
   const selected = webGuilds.find((g) => g.id === selectedId) ?? null;
+  // Primitives, so a reloaded server list (a new array, new guild objects) does not
+  // re-run the overview fetch below or cancel one in flight.
+  const selectedReady = selected !== null && selected.bot_in_guild && !selected.setup_required;
 
   // Lazy: one request the first time a server's node is picked, never on page load.
   useEffect(() => {
-    if (!selected || !selected.bot_in_guild || selected.setup_required) return;
-    if (overviews.has(selected.id) || overviewFailed.has(selected.id)) return;
+    if (!selectedId || !selectedReady) return;
+    if (overviews.has(selectedId) || overviewFailed.has(selectedId)) return;
     let cancelled = false;
-    api.overview(selected.id)
+    api.overview(selectedId)
       .then((o) => {
-        if (!cancelled) setOverviews((prev) => new Map(prev).set(selected.id, o));
+        if (!cancelled) setOverviews((prev) => new Map(prev).set(selectedId, o));
       })
       .catch(() => {
-        if (!cancelled) setOverviewFailed((prev) => new Set(prev).add(selected.id));
+        if (!cancelled) setOverviewFailed((prev) => new Set(prev).add(selectedId));
       });
     return () => { cancelled = true; };
-  }, [selected, overviews, overviewFailed]);
+  }, [selectedId, selectedReady, overviews, overviewFailed]);
 
   const message = error ? (
     <div className="alert danger">{error}</div>

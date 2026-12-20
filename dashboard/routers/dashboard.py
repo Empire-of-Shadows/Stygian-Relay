@@ -8,6 +8,7 @@ import httpx
 from fastapi import APIRouter, Depends, HTTPException
 
 from dashboard import db
+from dashboard._engine.discord_cache import discord_cache
 from dashboard.auth.dependencies import (
     get_current_user,
     require_panel_access,
@@ -21,7 +22,6 @@ router = APIRouter(tags=["dashboard"])
 _CACHE_TTL = 300
 _RESOURCE_CACHE_TTL = 60
 
-_bot_guilds_cache: dict[str, object] = {"ids": set(), "ts": 0.0}
 _bot_id_cache: dict[str, object] = {"id": None, "ts": 0.0}
 _channels_cache: dict[str, dict] = {}
 _roles_cache: dict[str, dict] = {}
@@ -61,38 +61,23 @@ async def me(session: dict = Depends(get_current_user)):
     }
 
 
-async def _fetch_bot_guild_ids() -> set[str]:
-    if not BOT_TOKEN:
-        return set()
-    now = time.monotonic()
-    if _bot_guilds_cache["ids"] and now - _bot_guilds_cache["ts"] < _CACHE_TTL:
-        return _bot_guilds_cache["ids"]
+async def _fetch_bot_guild_ids(max_age: float | None = None) -> set[str]:
+    """The set of guild IDs the bot is currently in, from the dashboard engine's shared
+    cache (``discord_cache.bot_guild_ids``, 2026-12-20).
 
-    guild_ids: set[str] = set()
-    headers = {"Authorization": f"Bot {BOT_TOKEN}"}
-    after = "0"
-    async with httpx.AsyncClient() as client:
-        while True:
-            url = f"{DISCORD_API_BASE}/users/@me/guilds?limit=200&after={after}"
-            resp = await client.get(url, headers=headers)
-            if resp.status_code == 429:
-                await asyncio.sleep(float(resp.headers.get("Retry-After", "2")))
-                resp = await client.get(url, headers=headers)
-            if resp.status_code != 200:
-                logger.warning("Failed to fetch bot guilds: %s", resp.status_code)
-                return _bot_guilds_cache["ids"] or guild_ids
-            guilds = resp.json()
-            if not guilds:
-                break
-            for g in guilds:
-                guild_ids.add(g["id"])
-            if len(guilds) < 200:
-                break
-            after = guilds[-1]["id"]
+    This route file used to keep its own 300 s copy. The engine does everything that copy
+    did: an empty set without a bot token, a 300 s TTL that only reuses a non-empty list,
+    paging 200 at a time, one retry after a 429 (``Retry-After``), and on a failed page the
+    last good list (or what was read so far). It adds a request timeout and single-flight,
+    so concurrent page loads share one Discord call. Every reader (``/me``, ``/guilds``,
+    the rules router's cross-server check, the member data view) comes through here.
 
-    _bot_guilds_cache["ids"] = guild_ids
-    _bot_guilds_cache["ts"] = now
-    return guild_ids
+    ``max_age`` asks for a list no older than that many seconds; the engine raises it to
+    its floor (15 s, counted per attempt). Omitted, the call is the plain 300 s cache.
+    """
+    if max_age is None:
+        return await discord_cache.bot_guild_ids()
+    return await discord_cache.bot_guild_ids(max_age=max_age)
 
 
 async def _guild_ids_with_config(guild_ids: list[str]) -> set[str]:
@@ -117,6 +102,17 @@ async def guilds(session: dict = Depends(get_current_user)):
         _fetch_bot_guild_ids(),
         _guild_ids_with_config(candidate_ids),
     )
+
+    # A server the user manages but the bot is not in may be one they have just invited
+    # it to: the cached list can be up to 300 s old, so ask again, as fresh as the engine
+    # allows (max_age 0 is raised to its 15 s floor), and use that answer for the whole
+    # response (2026-12-20, as TheCodex's).
+    if any(
+        (int(g.get("permissions", 0)) & MANAGE_GUILD_PERMISSION) == MANAGE_GUILD_PERMISSION
+        and g["id"] not in bot_guild_ids
+        for g in session_guilds
+    ):
+        bot_guild_ids = await _fetch_bot_guild_ids(max_age=0.0)
 
     probe_targets = [gid for gid in candidate_ids if gid in bot_guild_ids]
     role_results = await asyncio.gather(

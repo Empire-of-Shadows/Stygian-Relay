@@ -185,6 +185,10 @@ _DEST_CHANNEL_LIST_UNREADABLE = (
     "Could not check that channel against that server's channel list. Try again in a moment."
 )
 
+_ROLE_LIST_UNREADABLE = (
+    "Could not check that role against this server's role list. Try again in a moment."
+)
+
 
 def _labels(names: list[str]) -> str:
     return ", ".join(permission_label(n) for n in names)
@@ -217,14 +221,16 @@ async def _refuse_foreign_channel(guild_id: str, channel_id: int, what: str) -> 
 
 async def _refuse_foreign_roles(guild_id: str, new_ids: list[str], old_ids: list[str]) -> None:
     """Refuse an author-filter role that is not in this server. Only roles this save adds
-    are checked, and the lookup fails OPEN (owner decision): when Discord cannot list the
-    roles, the save goes through."""
+    are checked; a role already stored on the rule is never judged again. The lookup
+    fails CLOSED (owner ruling 2026-12-20, replacing the 2026-09-14 fail-open for roles):
+    when Discord cannot list the server's roles, a save that adds a role is refused with
+    a "try again", the same way an unreadable channel list refuses a changed channel."""
     added = [str(r) for r in new_ids if str(r) not in {str(o) for o in old_ids}]
     if not added:
         return
     roles = await discord_cache.guild_roles_raw(str(guild_id))
     if not roles:
-        return
+        raise HTTPException(status_code=503, detail=_ROLE_LIST_UNREADABLE)
     ids = {str(r.get("id")) for r in roles}
     if any(r not in ids for r in added):
         raise HTTPException(
@@ -380,7 +386,8 @@ async def create_rule(
     body: CreateRuleRequest,
     session: dict = Depends(get_current_user),
 ):
-    await require_panel_access(session, guild_id)
+    # A write asks Discord now, not the cached answer (2026-12-20).
+    await require_panel_access(session, guild_id, fresh=True)
     _validate_lengths(body)
 
     dest_guild = int(body.destination_guild_id) if body.destination_guild_id else None
@@ -464,7 +471,8 @@ async def update_rule(
     body: UpdateRuleRequest,
     session: dict = Depends(get_current_user),
 ):
-    await require_panel_access(session, guild_id)
+    # A write asks Discord now, not the cached answer (2026-12-20).
+    await require_panel_access(session, guild_id, fresh=True)
     _validate_lengths(body)
 
     if (
@@ -553,7 +561,8 @@ async def delete_rule(
     rule_id: str,
     session: dict = Depends(get_current_user),
 ):
-    await require_panel_access(session, guild_id)
+    # A write asks Discord now, not the cached answer (2026-12-20).
+    await require_panel_access(session, guild_id, fresh=True)
     # Read before the delete so the history can name the rule that went. Afterwards there
     # is nothing left to look the name up in, and "deleted rule 7f3a-..." tells nobody
     # anything.
@@ -583,7 +592,8 @@ async def toggle_rule(
     rule_id: str,
     session: dict = Depends(get_current_user),
 ):
-    await require_panel_access(session, guild_id)
+    # A write asks Discord now, not the cached answer (2026-12-20).
+    await require_panel_access(session, guild_id, fresh=True)
     existing = await rule_service.get_rule(guild_id, rule_id)
     verdict, new_state = await rule_service.toggle_rule(guild_id, rule_id)
     if verdict == "limit_reached":

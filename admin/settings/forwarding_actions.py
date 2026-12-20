@@ -230,12 +230,19 @@ class AddRuleFlow:
     # -- rendering plumbing ---------------------------------------------------
 
     async def _render(self, interaction: discord.Interaction, view: discord.ui.LayoutView) -> None:
-        """Edit message 2 in place, keeping the view bound to the panel session."""
+        """Edit message 2 in place, keeping the view bound to the panel session.
+
+        Every wizard screen is drawn through here, and bound with the engine cog's own
+        ``_rebind_session_view`` (2026-12-20, as TheHost's premium screens): the session's
+        author lock and its per-press panel access re-check (``PanelSession.register_view``
+        -> ``auth.ensure_panel_access``) cover every pick and button, and the press resets
+        the session's idle timer. The one write, the name form, is the engine's
+        ``PanelInputModal``, which re-checks access in its own ``on_submit``."""
         if self.ctx.session is not None:
             try:
-                self.ctx.session.register_view(view)
+                self.cog._rebind_session_view(self.ctx.session, view)
             except Exception:
-                logger.debug("register_view failed for add-rule step", exc_info=True)
+                logger.debug("binding the add-rule step to the session failed", exc_info=True)
         try:
             if interaction.response.is_done():
                 await interaction.edit_original_response(view=view)

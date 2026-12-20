@@ -135,17 +135,45 @@ the fleet is vendored; relay matches it.
   CHANGED rule source, same-server rule destination or log channel must be in this server's
   channel list (`discord_cache.guild_channels_raw`), failing CLOSED when the list cannot be read;
   it must also be a kind the panel offers (rules: text + announcement, `_TEXTLIKE_TYPES`; log
-  channel: text + announcement too since 2026-12-04, because only the bot posts there). Changed roles (manager role, author-filter roles) must be in this server, but
-  that lookup fails OPEN. A cross-server destination is by design and is authorized by the
+  channel: text + announcement too since 2026-12-04, because only the bot posts there). A
+  NEWLY set or changed role (the manager role, an added author-filter role) must be in this
+  server's role list (`discord_cache.guild_roles_raw`), and that lookup FAILS CLOSED too (owner
+  ruling 2026-12-20, replacing the 2026-09-14 fail-open for roles): an unreadable list is a 503
+  "Could not check that role against this server's role list. Try again in a moment." A role
+  already stored and left unchanged is never judged again. The bot-permission lookups (log
+  channel, rule ends) still fail open. A cross-server destination is by design and is authorized by the
   destination server's `inbound_allowed_guilds` (dashboard at save time, `forward.py` on every
   message against the channel's real server); the bot's global `bot.get_channel` for rule
   destinations is deliberate for that reason. Whether the destination channel is in that
   server ALSO fails closed (owner ruling 2026-11-21): an unreadable listing of that server is a
   503 "try again". The Manager Role refuses @everyone (always, no lookup needed) and
-  integration-managed roles (fails open), on the dashboard and in the panel; the panel side is
-  the engine's `value_validator` hook on the node, calling the vendored
-  `check_delegation_role`. The inbound allowlist is capped at the panel text
+  integration-managed roles, on the dashboard (from the role list, so it fails closed with
+  the lookup) and in the panel; the panel side is the engine's `value_validator` hook on the
+  node, calling the vendored `check_delegation_role` (it reads the bot's own role cache).
+  Changing the Manager Role on the dashboard needs Manage Server itself, asked fresh, and
+  only when the stored role really changes (a re-save of the same role passes). The inbound
+  allowlist is capped at the panel text
   box (`INBOUND_TEXT_MAX`, 2000 characters joined) so the panel screen always opens.
+- **Access is checked again before every change, not only at open** (2026-12-20, fleet
+  change). A press on a panel session view is checked by the session
+  (`PanelSession.register_view` -> `auth.ensure_panel_access`); an engine form checks in its
+  own `on_submit`. The only bot-owned screens are the Add Rule wizard's
+  (`admin/settings/forwarding_actions.py`), all drawn through `AddRuleFlow._render`, which
+  binds them with `cog._rebind_session_view(ctx.session, view)`; its name box is the engine's
+  `PanelInputModal`. No bot-owned admin file has a form. `/help` asks
+  `bindings.resolve_panel_role` on open AND on every category pick
+  (`HelpCommands._is_admin`), failing closed. The dashboard twin: every write route (rules
+  POST/PUT/DELETE/PATCH toggle, config PUT) calls `require_panel_access(session, guild_id,
+  fresh=True)` inline (never via `Depends`, or `fresh` would become a query parameter);
+  reads keep the 60 s cache. `GET /api/guilds` reads the bot's server list from the engine
+  (`discord_cache.bot_guild_ids`, via `routers/dashboard.py::_fetch_bot_guild_ids`; the route
+  file's own 300 s copy is gone) and asks `max_age=0.0` (floored at 15 s) only when the user
+  holds Manage Server on a server the list lacks; the Dashboard, Overview and Settings pages
+  reload the list on returning to the tab (`useRefetchOnReturn`), and `App.tsx` renders
+  `<RefreshGuildsOnReturn />` once inside the `GuildProvider` (nothing reads the provider's
+  `loading`). Pinned by `test_panel_access_recheck.py`, whose tree pins fail on a new
+  bot-owned admin file, an unbound bot-owned screen, a panel form without the check, or a
+  write route not asking fresh.
 - **The Core page shows a "Missing permissions" note** (2026-12-17, the fleet's whole-feature
   permission check). No menu here has an Enable button, and a rule's destination is checked
   per rule (a failing rule is paused and reported), so the only stored channel with declared

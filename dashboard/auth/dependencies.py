@@ -43,12 +43,19 @@ async def require_guild_access(session: dict, guild_id: str):
         raise HTTPException(status_code=403, detail="No MANAGE_GUILD permission for this guild")
 
 
-async def require_panel_access(session: dict, guild_id: str) -> PanelRole:
+async def require_panel_access(session: dict, guild_id: str, *, fresh: bool = False) -> PanelRole:
     """Resolve and require Admin tier panel access for this guild.
 
     The dashboard is admin-only - returns "admin" or raises 403.
+
+    The write gate is this with ``fresh=True`` (2026-12-20): every route that CHANGES
+    something calls ``require_panel_access(session, guild_id, fresh=True)`` inline, which
+    asks Discord now instead of the engine's answer of up to a minute ago, so access
+    taken away is gone for the very next save. Read routes keep the cached default.
+    Never used as a ``Depends`` dependency: FastAPI would turn ``fresh`` into a query
+    parameter the browser could set.
     """
-    role = await resolve_panel_role(session, guild_id)
+    role = await resolve_panel_role(session, guild_id, fresh=fresh)
     if role == "none":
         raise HTTPException(status_code=403, detail="No panel access for this guild")
     return role

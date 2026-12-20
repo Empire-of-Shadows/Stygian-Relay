@@ -32,6 +32,12 @@ LOG_CHANNEL_TYPES = (0, 5)
 #: would stop that panel screen from opening. test_dashboard_list_caps pins this to the node.
 INBOUND_TEXT_MAX = 2000
 
+#: The refusal when a NEW manager role cannot be checked because Discord did not list
+#: this server's roles (fails closed, owner ruling 2026-12-20).
+ROLE_LIST_UNREADABLE = (
+    "Could not check that role against this server's role list. Try again in a moment."
+)
+
 
 def _inbound_text(ids) -> str:
     """The allowlist exactly as the panel's text box shows it."""
@@ -91,7 +97,9 @@ async def update_config(
     body: UpdateConfigRequest,
     session: dict = Depends(get_current_user),
 ):
-    await require_panel_access(session, guild_id)
+    # A write asks Discord now, not the cached answer: access taken away is gone for the
+    # very next save (2026-12-20).
+    await require_panel_access(session, guild_id, fresh=True)
     gid = str(guild_id)
 
     before = await db.guild_settings().find_one(
@@ -153,11 +161,13 @@ async def update_config(
 
     # Who can manage is Manage Server's call, as in the Discord panel and on every other
     # bot: a member who holds only the Manager Role must not hand it to another role or
-    # take it away.
+    # take it away. Asked only when the role actually changes (the page sends the stored
+    # role back with every save), and asked fresh: Discord now, not the cached answer
+    # (2026-12-20).
     if "manager_role_id" in set_fields and set_fields["manager_role_id"] != (
         str(before["manager_role_id"]) if before.get("manager_role_id") else None
     ):
-        if not await has_manage_guild(session, gid):
+        if not await has_manage_guild(session, gid, fresh=True):
             raise HTTPException(
                 status_code=403,
                 detail="Only members with Manage Server can change who can manage the relay.",
@@ -174,22 +184,24 @@ async def update_config(
                            "full access. Pick a specific role.",
                 )
             # A role from another server, or one an integration hands out, is refused.
-            # This lookup fails OPEN (owner decision): when Discord cannot list the roles
-            # the save goes through.
+            # This lookup fails CLOSED (owner ruling 2026-12-20, replacing the 2026-09-14
+            # fail-open for roles): the Manager Role grants the whole panel, so when
+            # Discord cannot list the roles the save is refused with a "try again".
             roles = await discord_cache.guild_roles_raw(gid)
-            if roles:
-                role = next((r for r in roles if str(r.get("id")) == new_role), None)
-                if role is None:
-                    raise HTTPException(
-                        status_code=422,
-                        detail="That role is not in this server. Pick one of this server's roles.",
-                    )
-                if role.get("managed"):
-                    raise HTTPException(
-                        status_code=422,
-                        detail=f"@{role.get('name')} is managed by an integration, so anyone that "
-                               f"integration hands it to would get full access. Pick a normal role.",
-                    )
+            if not roles:
+                raise HTTPException(status_code=503, detail=ROLE_LIST_UNREADABLE)
+            role = next((r for r in roles if str(r.get("id")) == new_role), None)
+            if role is None:
+                raise HTTPException(
+                    status_code=422,
+                    detail="That role is not in this server. Pick one of this server's roles.",
+                )
+            if role.get("managed"):
+                raise HTTPException(
+                    status_code=422,
+                    detail=f"@{role.get('name')} is managed by an integration, so anyone that "
+                           f"integration hands it to would get full access. Pick a normal role.",
+                )
 
     if "inbound_allowed_guilds" in set_fields:
         new_text = _inbound_text(set_fields["inbound_allowed_guilds"])

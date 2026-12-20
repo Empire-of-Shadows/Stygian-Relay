@@ -4,6 +4,7 @@ import { Header } from "./components/Header";
 import { Footer } from "./components/Footer";
 import { PerGuild } from "./components/PerGuild";
 import { GuildProvider } from "./_engine/components/overview/GuildContext";
+import { RefreshGuildsOnReturn } from "./_engine/components/overview/RefreshGuildsOnReturn";
 import { api, UnauthorizedError } from "./api/client";
 import type { Me } from "./api/types";
 import { LoginPage } from "./pages/LoginPage";
@@ -58,6 +59,10 @@ export default function App() {
       fetchGuilds={fetchRelayGuilds}
       enabled={Boolean(auth.me)}
     >
+      {/* Reloads the picker's server list when the member comes back to the tab.
+          Nothing here reads the provider's loading flag (checked 2026-12-20: every page and
+          the picker read only the list), so the reload never blanks a page. */}
+      <RefreshGuildsOnReturn />
       <AppChrome me={auth.me} />
       <main>
         <PageShell>

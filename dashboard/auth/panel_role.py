@@ -39,7 +39,7 @@ async def _guild_admin_roles(guild_id: str) -> list[int]:
 
 
 async def resolve_panel_role(
-    session: dict, guild_id: str, *, verify_manage_live: bool = True
+    session: dict, guild_id: str, *, verify_manage_live: bool = True, fresh: bool = False
 ) -> PanelRole:
     """Resolve the user's panel access tier for `guild_id`.
 
@@ -50,9 +50,15 @@ async def resolve_panel_role(
 
     ``verify_manage_live=False`` uses the cheap session snapshot for the MANAGE_GUILD step
     (for guild-list probing); the default verifies it live via the bot token.
+
+    ``fresh=True`` asks Discord now instead of reading the engine's answer of up to a
+    minute ago (both the Manage Server check and the member's roles). Every route that
+    WRITES uses it (2026-12-20, as TheCodex's and EcomRebuild's), so access taken away is
+    gone for the very next save; pages that only read keep the cache. Only ever passed
+    inline by ``require_panel_access``, never through ``Depends``, so a browser cannot set it.
     """
     if verify_manage_live:
-        if await has_manage_guild(session, guild_id):
+        if await has_manage_guild(session, guild_id, fresh=fresh):
             return "admin"
     elif session_has_manage_guild(session, guild_id):
         return "admin"
@@ -65,7 +71,7 @@ async def resolve_panel_role(
     if not user_id:
         return "none"
 
-    member_roles = await member_role_ids(str(guild_id), str(user_id))
+    member_roles = await member_role_ids(str(guild_id), str(user_id), fresh=fresh)
     if not member_roles:
         return "none"
 

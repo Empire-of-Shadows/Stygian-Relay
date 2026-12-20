@@ -9,6 +9,7 @@ import MemberRelayView from "../components/overview/MemberRelayView";
 import ServerPicker, { pickerMeta } from "../_engine/components/overview/ServerPicker";
 import SignalStrip from "../_engine/components/overview/SignalStrip";
 import { memberSignals } from "../components/overview/signals";
+import { useRefetchOnReturn } from "../_engine/hooks/useRefetchOnReturn";
 
 /**
  * The relay dashboard home.
@@ -61,6 +62,9 @@ export function DashboardPage({ me }: { me: Me | null }) {
       .finally(() => { if (alive) setMemberViewLoading(false); });
     return () => { alive = false; };
   }, []);
+  // Coming back to the tab (say, after inviting the bot in another one) reloads the
+  // server list, so a server the bot just joined stops reading "not added".
+  useRefetchOnReturn<Guild[] | null>(api.guilds, setGuilds);
 
   // Picking a server is navigation now, not selection: this page has no per-server state
   // left to set. "All servers" is what this page already is, so choosing it stays put
