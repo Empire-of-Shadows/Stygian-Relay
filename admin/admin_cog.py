@@ -18,6 +18,7 @@ Message pattern:
   Message 3 (Notices):   Ephemeral followup for errors, locks, permission failures.
 """
 
+import inspect
 import json
 import time
 import uuid
@@ -45,12 +46,20 @@ from .settings.bindings import (
     resolve_panel_role,
 )
 from .permission_checks import (
+    assignable_role_missing_permissions,
+    bot_guild_missing_permissions,
+    channel_missing_permissions,
     check_assignable_role,
     check_bot_guild_permission,
     check_channel_permissions,
     check_role_permissions,
+    feature_missing_permissions,
     feature_permission_problems,
+    grant_permissions_url,
     join_permission_problems,
+    permission_grant_links_enabled,
+    role_missing_permissions,
+    with_grant_sentence,
 )
 from .actions.discord_objects.create import (
     channel_kind_for_types,
@@ -134,6 +143,56 @@ def _created_entity_display(entity, *, is_role: bool, chan_kind: str) -> str:
     if not is_role and chan_kind == "category":
         return _bold_name(entity)
     return getattr(entity, "mention", _bold_name(entity))
+
+
+# -- Grant links (permission_checks.grant_permissions_url) ------------------------
+# A refusal for a permission the bot lacks server-wide offers a link button to
+# Discord's authorize page, for a bot that opted in (PERMISSION_GRANT_LINKS in its
+# bindings). With the flag off nothing below reads anything and every notice is
+# built exactly as before.
+
+async def _grant_link(cog, guild: discord.Guild, missing) -> Optional[str]:
+    """The grant link for a refusal, or None.
+
+    ``missing`` is a zero-argument callable returning the permission names behind
+    the refusal (a list or set, or an awaitable of one). It is called only when the
+    bot opted in and its application id is known, so a bot without the flag never
+    pays for it. A failure to list the names drops the link and never the refusal.
+    ``cog`` may be None (the cog's static-style helpers are called that way in
+    tests); there is then no application id and no link.
+    """
+    if not permission_grant_links_enabled():
+        return None
+    client_id = getattr(getattr(cog, "bot", None), "application_id", None)
+    if not client_id:
+        return None
+    try:
+        names = missing()
+        if inspect.isawaitable(names):
+            names = await names
+    except Exception:
+        logger.warning("Could not list missing permissions for a grant link", exc_info=True)
+        return None
+    return grant_permissions_url(guild, names, client_id)
+
+
+async def _grant_notice(cog, guild: discord.Guild, title: str, body: str, missing) -> discord.ui.LayoutView:
+    """``build_notice_layout(title, body)``, plus the grant sentence and link button
+    when ``_grant_link`` finds one."""
+    url = await _grant_link(cog, guild, missing)
+    if url is None:
+        return build_notice_layout(title, body)
+    return build_notice_layout(title, with_grant_sentence(body), link_url=url)
+
+
+def _validator_missing(validator, guild: discord.Guild, values: list):
+    """The ``missing`` callable for a ``value_validator`` refusal: the validator's
+    own ``missing_permissions`` (set by ``switch_on_validator`` and
+    ``feature_enable_validator``), or nothing for a validator without one."""
+    names_of = getattr(validator, "missing_permissions", None)
+    if names_of is None:
+        return lambda: ()
+    return lambda: names_of(guild, values)
 
 
 class _InlinePickerPage:
@@ -632,7 +691,7 @@ class AdminCog(commands.Cog):
                 guild=guild,
                 is_premium=await self._is_premium(guild.id),
                 description_override=await self._resolve_async_description(category_node, guild),
-                permission_warning=await self._permission_warning(category_node, guild, new_toggle),
+                **await self._permission_note(category_node, guild, new_toggle),
                 active_key=active_key,
                 active_items=active_items,
             )
@@ -794,7 +853,7 @@ class AdminCog(commands.Cog):
             guild=guild,
             is_premium=await self._is_premium(guild.id),
             description_override=await self._resolve_async_description(category_node, guild),
-            permission_warning=await self._permission_warning(category_node, guild, toggle_state),
+            **await self._permission_note(category_node, guild, toggle_state),
         )
         # Send as new followup (message 2)
         session.register_view(layout)
@@ -1010,7 +1069,7 @@ class AdminCog(commands.Cog):
                 is_premium=await self._is_premium(guild.id),
                 breadcrumb=breadcrumb,
                 description_override=await _resolve_menu_description(),
-                permission_warning=await self._permission_warning(node, guild, new_toggle),
+                **await self._permission_note(node, guild, new_toggle),
                 active_key=active_key,
                 active_items=active_items,
             )
@@ -1175,7 +1234,7 @@ class AdminCog(commands.Cog):
             is_premium=await self._is_premium(guild.id),
             breadcrumb=breadcrumb,
             description_override=await _resolve_menu_description(),
-            permission_warning=await self._permission_warning(node, guild, toggle_state),
+            **await self._permission_note(node, guild, toggle_state),
         )
         if session:
             session.register_view(layout)
@@ -1346,20 +1405,29 @@ class AdminCog(commands.Cog):
                 for cid in values:
                     ok, err = check_channel_permissions(node, guild, int(cid))
                     if not ok:
-                        await _refuse(build_notice_layout("Permission Issue", err))
+                        await _refuse(await _grant_notice(
+                            self, guild, "Permission Issue", err,
+                            lambda: channel_missing_permissions(node, guild, int(cid)),
+                        ))
                         return
             elif node.kind == "role_select" and values:
                 for rid in values:
                     ok, err = check_role_permissions(node, guild, int(rid))
                     if not ok:
-                        await _refuse(build_notice_layout("Permission Issue", err))
+                        await _refuse(await _grant_notice(
+                            self, guild, "Permission Issue", err,
+                            lambda: role_missing_permissions(node, guild, int(rid)),
+                        ))
                         return
 
             # Value-level validation against live guild state (e.g. channel-in-category).
             if node.value_validator and values:
                 err = await node.value_validator(guild, values)
                 if err:
-                    await _refuse(build_notice_layout("Invalid Selection", err))
+                    await _refuse(await _grant_notice(
+                        self, guild, "Invalid Selection", err,
+                        _validator_missing(node.value_validator, guild, values),
+                    ))
                     return
 
             old_vals = list(await node.get_values(guild.id)) if node.get_values else []
@@ -1617,19 +1685,23 @@ class AdminCog(commands.Cog):
                         new_vals = [int(v) for v in old_vals if int(v) != entity.id] + [entity.id]
                     if _is_role:
                         perm_ok, err = check_role_permissions(node, guild, entity.id)
+                        missing = lambda: role_missing_permissions(node, guild, entity.id)  # noqa: E731
                     else:
                         perm_ok, err = check_channel_permissions(node, guild, entity.id)
+                        missing = lambda: channel_missing_permissions(node, guild, entity.id)  # noqa: E731
                     if perm_ok and node.value_validator:
                         err = await node.value_validator(guild, new_vals)
+                        missing = _validator_missing(node.value_validator, guild, new_vals)
                     elif perm_ok:
                         err = None
                     if err:
                         # Retyping the name will not help here - plain notice, no retry.
                         await mi.followup.send(
-                            view=build_notice_layout(
-                                "Created but not saved",
+                            view=await _grant_notice(
+                                self, guild, "Created but not saved",
                                 f"{_entity_display(entity)} was created, but it cannot be "
                                 f"saved to **{node.label}**: {err}",
+                                missing,
                             ),
                             ephemeral=True,
                         )
@@ -1727,7 +1799,10 @@ class AdminCog(commands.Cog):
                 perm_ok, perm_err = check_bot_guild_permission(guild, _create_perm)
                 if not perm_ok:
                     await create_interaction.response.send_message(
-                        view=build_notice_layout("Missing Permission", perm_err or ""),
+                        view=await _grant_notice(
+                            self, guild, "Missing Permission", perm_err or "",
+                            lambda: bot_guild_missing_permissions(guild, _create_perm),
+                        ),
                         ephemeral=True,
                     )
                     return
@@ -2261,7 +2336,12 @@ class AdminCog(commands.Cog):
                 if not perm_ok:
                     await _refuse_entry(
                         resp_interaction, ui_interaction,
-                        build_notice_layout("Permission Issue", perm_err),
+                        await _grant_notice(
+                            self, guild, "Permission Issue", perm_err,
+                            # An unreadable key is not a permission problem: no link.
+                            lambda: channel_missing_permissions(node, guild, int(key))
+                            if str(key).isdigit() else (),
+                        ),
                     )
                     return
 
@@ -2282,7 +2362,10 @@ class AdminCog(commands.Cog):
                 if not perm_ok:
                     await _refuse_entry(
                         resp_interaction, ui_interaction,
-                        build_notice_layout("Permission Issue", perm_err),
+                        await _grant_notice(
+                            self, guild, "Permission Issue", perm_err,
+                            lambda: assignable_role_missing_permissions(guild, role_id),
+                        ),
                     )
                     return
                 # Business-rule gate on the picked role (a native RoleSelect
@@ -3428,7 +3511,11 @@ class AdminCog(commands.Cog):
                     "Failed to update", f"Could not update **{node.label}**.",
                 )
             if problems:
-                return build_notice_layout("Cannot Enable", join_permission_problems(problems))
+                # The grant link (opted-in bots only) for what is missing server-wide.
+                return await _grant_notice(
+                    self, guild, "Cannot Enable", join_permission_problems(problems),
+                    lambda: feature_missing_permissions(node, guild),
+                )
         return None
 
     @staticmethod
@@ -3448,6 +3535,25 @@ class AdminCog(commands.Cog):
             logger.exception("permission warning failed for %s", node.key)
             return None
         return join_permission_problems(problems) or None
+
+    async def _permission_note(
+        self, node: PanelNode, guild: discord.Guild, toggle_state: bool | None,
+    ) -> dict:
+        """The ``build_menu_view`` keywords for a menu page's "Missing permissions"
+        note: ``permission_warning`` (``_permission_warning``), plus the grant
+        sentence and ``permission_grant_url`` when the bot opted in to grant links
+        and a missing permission can be granted server-wide. Without a warning or a
+        link this is exactly ``{"permission_warning": _permission_warning(...)}``."""
+        warning = await self._permission_warning(node, guild, toggle_state)
+        if warning is None:
+            return {"permission_warning": None}
+        url = await _grant_link(self, guild, lambda: feature_missing_permissions(node, guild))
+        if url is None:
+            return {"permission_warning": warning}
+        return {
+            "permission_warning": with_grant_sentence(warning),
+            "permission_grant_url": url,
+        }
 
     @staticmethod
     async def _run_toggle_callback(node: PanelNode, guild: discord.Guild, enabled: bool) -> bool:

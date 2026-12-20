@@ -34,6 +34,7 @@ _PERM_DISPLAY_NAMES: dict[str, str] = {
     "attach_files": "Attach Files",
     "use_external_emojis": "Use External Emojis",
     "mention_everyone": "Mention Everyone",
+    "pin_messages": "Pin Messages",
 }
 
 
@@ -42,7 +43,45 @@ def _display(perm: str) -> str:
     return _PERM_DISPLAY_NAMES.get(perm, perm.replace("_", " ").title())
 
 
+def _as_result(error: str | None) -> tuple[bool, str | None]:
+    """An internal check's outcome in the public ``(ok, error_message)`` shape."""
+    return (True, None) if error is None else (False, error)
+
+
 # -- Validation Hooks -------------------------------------------------------
+#
+# Each check is computed once by a private ``_*_check`` that returns
+# ``(error_message or None, missing permission attribute names)``. The public
+# ``check_*`` functions return the text, the ``*_missing_permissions`` functions
+# return the names, so the wording and the names cannot drift apart. A refusal
+# that no permission fixes (a deleted channel, a role above the bot) names
+# nothing.
+
+def _channel_check(
+    node: PanelNode, guild: discord.Guild, channel_id: int,
+) -> tuple[str | None, list[str]]:
+    """``check_channel_permissions`` as (error or None, missing names)."""
+    required = node.required_channel_perms
+    if not required:
+        return None, []
+
+    channel = guild.get_channel(channel_id)
+    if channel is None:
+        return "Could not find that channel. It may have been deleted.", []
+
+    perms = channel.permissions_for(guild.me)
+    missing = [name for name in required if not getattr(perms, name, False)]
+
+    if not missing:
+        return None, []
+
+    missing_display = ", ".join(f"**{_display(p)}**" for p in missing)
+    return (
+        f"The bot is missing permissions in <#{channel_id}>:\n"
+        f"{missing_display}\n\n"
+        f"Grant these permissions to the bot in that channel's settings, then try again."
+    ), missing
+
 
 def check_channel_permissions(
     node: PanelNode,
@@ -60,26 +99,26 @@ def check_channel_permissions(
 
     Returns (True, None) if OK, (False, error_message) if any perm is missing.
     """
-    required = node.required_channel_perms
-    if not required:
-        return True, None
+    return _as_result(_channel_check(node, guild, channel_id)[0])
 
-    channel = guild.get_channel(channel_id)
-    if channel is None:
-        return False, "Could not find that channel. It may have been deleted."
 
-    perms = channel.permissions_for(guild.me)
-    missing = [name for name in required if not getattr(perms, name, False)]
+def channel_missing_permissions(
+    node: PanelNode, guild: discord.Guild, channel_id: int,
+) -> list[str]:
+    """The permission attribute names ``check_channel_permissions`` finds missing
+    in the channel (in ``required_channel_perms`` order; empty when nothing is
+    missing or the channel is gone)."""
+    return _channel_check(node, guild, channel_id)[1]
 
-    if not missing:
-        return True, None
 
-    missing_display = ", ".join(f"**{_display(p)}**" for p in missing)
-    return False, (
-        f"The bot is missing permissions in <#{channel_id}>:\n"
-        f"{missing_display}\n\n"
-        f"Grant these permissions to the bot in that channel's settings, then try again."
-    )
+def _bot_guild_check(guild: discord.Guild, permission: str) -> tuple[str | None, list[str]]:
+    """``check_bot_guild_permission`` as (error or None, missing names)."""
+    if getattr(guild.me.guild_permissions, permission, False):
+        return None, []
+    return (
+        f"The bot is missing the **{_display(permission)}** server permission.\n\n"
+        f"Grant it to the bot's role in Server Settings > Roles, then try again."
+    ), [permission]
 
 
 def check_bot_guild_permission(
@@ -95,12 +134,12 @@ def check_bot_guild_permission(
 
     Returns (True, None) if OK, (False, error_message) otherwise.
     """
-    if getattr(guild.me.guild_permissions, permission, False):
-        return True, None
-    return False, (
-        f"The bot is missing the **{_display(permission)}** server permission.\n\n"
-        f"Grant it to the bot's role in Server Settings > Roles, then try again."
-    )
+    return _as_result(_bot_guild_check(guild, permission)[0])
+
+
+def bot_guild_missing_permissions(guild: discord.Guild, permission: str) -> list[str]:
+    """``[permission]`` when ``check_bot_guild_permission`` refuses, else empty."""
+    return _bot_guild_check(guild, permission)[1]
 
 
 # -- Dangerous role permissions (owner ruling 2026-11-20) -------------------
@@ -158,6 +197,50 @@ def dangerous_role_message(role: discord.Role) -> str | None:
     )
 
 
+def _assignable_role_check(guild: discord.Guild, role_id: int) -> tuple[str | None, list[str]]:
+    """``check_assignable_role`` as (error or None, missing names). Only the Manage
+    Roles refusal names a permission: the other refusals are about the role."""
+    if not guild.me.guild_permissions.manage_roles:
+        return (
+            "The bot is missing the **Manage Roles** server permission.\n\n"
+            "Grant it in Server Settings > Roles, then try again."
+        ), ["manage_roles"]
+
+    role = guild.get_role(role_id)
+    if role is None:
+        return "Could not find that role. It may have been deleted.", []
+
+    if role.is_default():
+        return (
+            "**@everyone** cannot be used here - every member already has it, and "
+            "Discord does not allow it to be assigned or removed.\n\n"
+            "Pick a normal role instead."
+        ), []
+
+    if role.managed:
+        return (
+            f"**@{_md_name(role)}** is managed by an integration (a bot role, the "
+            f"Server Booster role, or a subscription role), so Discord does not "
+            f"allow anyone to assign it.\n\n"
+            f"Pick a normal role instead."
+        ), []
+
+    if role >= guild.me.top_role:
+        bot_role = guild.me.top_role
+        return (
+            f"The bot's highest role must be **above** **@{_md_name(role)}** in the role hierarchy.\n\n"
+            f"**@{_md_name(role)}** is at position {role.position}, but the bot's top role "
+            f"(**@{_md_name(bot_role)}**) is at position {bot_role.position}.\n"
+            f"Move the bot's role higher in Server Settings > Roles."
+        ), []
+
+    dangerous = dangerous_role_message(role)
+    if dangerous:
+        return dangerous, []
+
+    return None, []
+
+
 def check_assignable_role(
     guild: discord.Guild,
     role_id: int,
@@ -176,45 +259,13 @@ def check_assignable_role(
 
     Returns (True, None) if OK, (False, error_message) otherwise.
     """
-    if not guild.me.guild_permissions.manage_roles:
-        return False, (
-            "The bot is missing the **Manage Roles** server permission.\n\n"
-            "Grant it in Server Settings > Roles, then try again."
-        )
+    return _as_result(_assignable_role_check(guild, role_id)[0])
 
-    role = guild.get_role(role_id)
-    if role is None:
-        return False, "Could not find that role. It may have been deleted."
 
-    if role.is_default():
-        return False, (
-            "**@everyone** cannot be used here - every member already has it, and "
-            "Discord does not allow it to be assigned or removed.\n\n"
-            "Pick a normal role instead."
-        )
-
-    if role.managed:
-        return False, (
-            f"**@{_md_name(role)}** is managed by an integration (a bot role, the "
-            f"Server Booster role, or a subscription role), so Discord does not "
-            f"allow anyone to assign it.\n\n"
-            f"Pick a normal role instead."
-        )
-
-    if role >= guild.me.top_role:
-        bot_role = guild.me.top_role
-        return False, (
-            f"The bot's highest role must be **above** **@{_md_name(role)}** in the role hierarchy.\n\n"
-            f"**@{_md_name(role)}** is at position {role.position}, but the bot's top role "
-            f"(**@{_md_name(bot_role)}**) is at position {bot_role.position}.\n"
-            f"Move the bot's role higher in Server Settings > Roles."
-        )
-
-    dangerous = dangerous_role_message(role)
-    if dangerous:
-        return False, dangerous
-
-    return True, None
+def assignable_role_missing_permissions(guild: discord.Guild, role_id: int) -> list[str]:
+    """``["manage_roles"]`` when ``check_assignable_role`` refuses for want of the
+    Manage Roles server permission, else empty."""
+    return _assignable_role_check(guild, role_id)[1]
 
 
 def check_delegation_role(
@@ -276,10 +327,20 @@ def check_role_permissions(
     Manage Roles server perm, the role is unassignable by anyone (@everyone or
     integration-managed), or the role outranks the bot's top role.
     """
-    if not node.requires_role_manage:
-        return True, None
+    return _as_result(_role_check(node, guild, role_id)[0])
 
-    return check_assignable_role(guild, role_id)
+
+def _role_check(node: PanelNode, guild: discord.Guild, role_id: int) -> tuple[str | None, list[str]]:
+    """``check_role_permissions`` as (error or None, missing names)."""
+    if not node.requires_role_manage:
+        return None, []
+    return _assignable_role_check(guild, role_id)
+
+
+def role_missing_permissions(node: PanelNode, guild: discord.Guild, role_id: int) -> list[str]:
+    """The permission names ``check_role_permissions`` finds missing (the Manage
+    Roles server permission, or nothing)."""
+    return _role_check(node, guild, role_id)[1]
 
 
 # -- Whole-feature checks (2026-12-17) --------------------------------------
@@ -303,19 +364,29 @@ def check_guild_permissions(
     For features that need a permission no picked channel carries, such as
     Kick Members. Returns (True, None) if OK, (False, error_message) otherwise.
     """
+    return _as_result(_guild_check(node, guild)[0])
+
+
+def _guild_check(node: PanelNode, guild: discord.Guild) -> tuple[str | None, list[str]]:
+    """``check_guild_permissions`` as (error or None, missing names)."""
     required = node.required_guild_perms
     if not required:
-        return True, None
+        return None, []
     perms = guild.me.guild_permissions
     missing = [name for name in required if not getattr(perms, name, False)]
     if not missing:
-        return True, None
+        return None, []
     missing_display = ", ".join(f"**{_display(p)}**" for p in missing)
-    return False, (
+    return (
         f"The bot is missing server permissions:\n"
         f"{missing_display}\n\n"
         f"Grant them to the bot's role in Server Settings > Roles, then try again."
-    )
+    ), missing
+
+
+def guild_missing_permissions(node: PanelNode, guild: discord.Guild) -> list[str]:
+    """The ``required_guild_perms`` names ``check_guild_permissions`` finds missing."""
+    return _guild_check(node, guild)[1]
 
 
 def _as_id(raw) -> int | None:
@@ -326,31 +397,36 @@ def _as_id(raw) -> int | None:
         return None
 
 
-async def _node_permission_problems(node: PanelNode, guild: discord.Guild) -> list[str]:
-    """Problems for one node's own declarations against its stored values."""
-    problems: list[str] = []
+# One problem found by the whole-feature check: its text and the permission
+# attribute names it is about (empty when no permission fixes it, or when it came
+# from a bot-owned check that only returns text).
+_Problem = tuple[str, tuple[str, ...]]
 
-    ok, err = check_guild_permissions(node, guild)
-    if not ok:
-        problems.append(err)
+
+async def _node_permission_report(node: PanelNode, guild: discord.Guild) -> list[_Problem]:
+    """Problems for one node's own declarations against its stored values."""
+    problems: list[_Problem] = []
+
+    def _add(found: tuple[str | None, list[str]]) -> None:
+        err, missing = found
+        if err is not None:
+            problems.append((err, tuple(missing)))
+
+    _add(_guild_check(node, guild))
 
     if node.kind == "channel_select" and node.required_channel_perms and node.get_values:
         for raw in await node.get_values(guild.id) or []:
             channel_id = _as_id(raw)
             if channel_id is None or guild.get_channel(channel_id) is None:
                 continue
-            ok, err = check_channel_permissions(node, guild, channel_id)
-            if not ok:
-                problems.append(err)
+            _add(_channel_check(node, guild, channel_id))
 
     elif node.kind == "role_select" and node.requires_role_manage and node.get_values:
         for raw in await node.get_values(guild.id) or []:
             role_id = _as_id(raw)
             if role_id is None or guild.get_role(role_id) is None:
                 continue
-            ok, err = check_role_permissions(node, guild, role_id)
-            if not ok:
-                problems.append(err)
+            _add(_role_check(node, guild, role_id))
 
     elif node.kind == "dict_editor" and node.dict_get_values:
         channel_keys = node.dict_key_kind == "channel" and bool(node.required_channel_perms)
@@ -361,16 +437,29 @@ async def _node_permission_problems(node: PanelNode, guild: discord.Guild) -> li
                 if channel_keys:
                     channel_id = _as_id(key)
                     if channel_id is not None and guild.get_channel(channel_id) is not None:
-                        ok, err = check_channel_permissions(node, guild, channel_id)
-                        if not ok:
-                            problems.append(err)
+                        _add(_channel_check(node, guild, channel_id))
                 if role_values:
                     role_id = _as_id(value)
                     if role_id is not None and guild.get_role(role_id) is not None:
-                        ok, err = check_assignable_role(guild, role_id)
-                        if not ok:
-                            problems.append(err)
+                        _add(_assignable_role_check(guild, role_id))
 
+    return problems
+
+
+async def _feature_permission_report(node: PanelNode, guild: discord.Guild) -> list[_Problem]:
+    """Every problem ``feature_permission_problems`` reports, with the permission
+    names each one is about, in child order (duplicates not yet removed)."""
+    problems = await _node_permission_report(node, guild)
+    if node.kind == "menu":
+        for child in node.children.values():
+            if child.kind == "menu":
+                continue
+            problems.extend(await _node_permission_report(child, guild))
+    for extra in node.permission_requires or ():
+        if isinstance(extra, PanelNode):
+            problems.extend(await _feature_permission_report(extra, guild))
+        else:
+            problems.extend((text, ()) for text in await extra(guild) or [])
     return problems
 
 
@@ -393,18 +482,19 @@ async def feature_permission_problems(node: PanelNode, guild: discord.Guild) -> 
     duplicates; an empty list means nothing is missing. A getter that raises is
     not caught here: the caller decides what an unreadable setting means.
     """
-    problems = await _node_permission_problems(node, guild)
-    if node.kind == "menu":
-        for child in node.children.values():
-            if child.kind == "menu":
-                continue
-            problems.extend(await _node_permission_problems(child, guild))
-    for extra in node.permission_requires or ():
-        if isinstance(extra, PanelNode):
-            problems.extend(await feature_permission_problems(extra, guild))
-        else:
-            problems.extend(await extra(guild) or [])
-    return list(dict.fromkeys(problems))
+    report = await _feature_permission_report(node, guild)
+    return list(dict.fromkeys(text for text, _names in report))
+
+
+async def feature_missing_permissions(node: PanelNode, guild: discord.Guild) -> set[str]:
+    """The permission attribute names behind ``feature_permission_problems``.
+
+    Same reads and the same rules, so a feature with no problems names nothing.
+    A problem from a bot-owned ``permission_requires`` callable is text only and
+    names nothing. Raises when a getter raises, like the text check.
+    """
+    report = await _feature_permission_report(node, guild)
+    return {name for _text, names in report for name in names}
 
 
 def join_permission_problems(problems: list[str]) -> str:
@@ -450,11 +540,19 @@ def switch_on_validator(get_current, *checks, on_value: str = "true"):
     The returned validator refuses the save only when the switch goes from off
     to ``on_value`` and a check finds a missing permission. Already on, or
     switching off, is never refused.
+
+    The validator carries ``missing_permissions``: async (guild, values) -> the
+    permission names behind its refusal (``feature_missing_permissions`` of
+    each PanelNode check; a callable check is text only and names nothing),
+    which the cog reads for the grant link.
     """
-    async def _validate(guild: discord.Guild, values: list) -> str | None:
+    async def _switching_on(guild: discord.Guild, values: list) -> bool:
         if not values or str(values[0]) != on_value:
-            return None
-        if on_value in {str(v) for v in await get_current(guild.id) or []}:
+            return False
+        return on_value not in {str(v) for v in await get_current(guild.id) or []}
+
+    async def _validate(guild: discord.Guild, values: list) -> str | None:
+        if not await _switching_on(guild, values):
             return None
         problems: list[str] = []
         for check in checks:
@@ -464,6 +562,16 @@ def switch_on_validator(get_current, *checks, on_value: str = "true"):
                 problems.extend(await check(guild) or [])
         return join_permission_problems(list(dict.fromkeys(problems))) or None
 
+    async def _missing(guild: discord.Guild, values: list) -> set[str]:
+        if not await _switching_on(guild, values):
+            return set()
+        names: set[str] = set()
+        for check in checks:
+            if isinstance(check, PanelNode):
+                names |= await feature_missing_permissions(check, guild)
+        return names
+
+    _validate.missing_permissions = _missing
     return _validate
 
 
@@ -480,18 +588,109 @@ def feature_enable_validator(features: dict[str, PanelNode], get_enabled):
     the same wording the feature's own Enable button gives. Features already on
     are left alone, so an unrelated change on the same screen is never blocked
     by an old problem.
+
+    The validator carries ``missing_permissions``: async (guild, values) -> the
+    permission names behind its refusal (``feature_missing_permissions`` of
+    each feature being switched on), which the cog reads for the grant link.
     """
-    async def _validate(guild: discord.Guild, values: list) -> str | None:
+    async def _switched_on(guild: discord.Guild, values: list) -> list[PanelNode]:
         already = {str(v) for v in await get_enabled(guild.id) or []}
-        problems: list[str] = []
+        switched: list[PanelNode] = []
         for value in values:
             feature = features.get(str(value))
             if feature is None or str(value) in already:
                 continue
+            switched.append(feature)
+        return switched
+
+    async def _validate(guild: discord.Guild, values: list) -> str | None:
+        problems: list[str] = []
+        for feature in await _switched_on(guild, values):
             found = await feature_permission_problems(feature, guild)
             if found:
                 problems.append(f"**{feature.label}** cannot be enabled yet.")
                 problems.extend(found)
         return join_permission_problems(list(dict.fromkeys(problems))) or None
 
+    async def _missing(guild: discord.Guild, values: list) -> set[str]:
+        names: set[str] = set()
+        for feature in await _switched_on(guild, values):
+            names |= await feature_missing_permissions(feature, guild)
+        return names
+
+    _validate.missing_permissions = _missing
     return _validate
+
+
+# -- Grant links (2026-12-20) -----------------------------------------------
+#
+# Listing sites (top.gg) want a bot installed with few permissions and asking
+# for more when a feature needs them. A refusal that names a permission the bot
+# lacks SERVER-WIDE can offer a link to Discord's authorize page for that
+# server, which re-authorizes the bot with its current role permissions plus the
+# missing ones. Opt-in per bot: ``PERMISSION_GRANT_LINKS = True`` in
+# ``admin/settings/bindings.py``. Unset or False leaves every notice and page
+# exactly as it was.
+
+GRANT_LINK_SENTENCE = "Someone with Manage Server can grant the missing server permissions with the button below."
+
+_AUTHORIZE_URL = (
+    "https://discord.com/oauth2/authorize?client_id={client_id}"
+    "&scope=bot+applications.commands&permissions={permissions}"
+    "&guild_id={guild_id}&disable_guild_select=true"
+)
+
+
+def permission_grant_links_enabled() -> bool:
+    """True when the bot opted in with ``PERMISSION_GRANT_LINKS = True`` in its
+    bindings seam. Read lazily, like ``views.base.support_invite_url``, so a bot
+    whose bindings predate the name keeps working. Never raises."""
+    try:
+        from .settings import bindings  # lazy: optional seam value
+        return getattr(bindings, "PERMISSION_GRANT_LINKS", False) is True
+    except Exception:
+        return False
+
+
+def grant_permissions_url(guild: discord.Guild, missing, client_id) -> str | None:
+    """Discord's authorize link that grants the bot what ``missing`` names, or None.
+
+    Inputs:
+        guild:     The server the link is for (``guild_id`` with the server
+                   picker locked).
+        missing:   Permission attribute names (``discord.Permissions``) a check
+                   found missing. Only those the bot lacks SERVER-WIDE
+                   (``guild.me.guild_permissions``) can be granted by a link; a
+                   name Discord does not know is ignored.
+        client_id: The bot's application id. Falsy -> None.
+
+    Returns None when nothing in ``missing`` is lacking server-wide: the problem
+    is then a channel or category overwrite, which the refusal text already
+    tells the admin to fix. Otherwise the requested permissions are the bot's
+    managed role permissions (``guild.self_role``, 0 without one) plus the
+    missing ones, because re-authorizing sets that role to exactly what is
+    requested and must not take away what it already has.
+    """
+    if not client_id:
+        return None
+    server_wide = guild.me.guild_permissions
+    wanted = 0
+    for name in dict.fromkeys(missing or ()):
+        if getattr(server_wide, name, False):
+            continue
+        try:
+            wanted |= discord.Permissions(**{name: True}).value
+        except TypeError:
+            continue
+    if not wanted:
+        return None
+    role = getattr(guild, "self_role", None)
+    current = role.permissions.value if role is not None else 0
+    return _AUTHORIZE_URL.format(
+        client_id=client_id, permissions=current | wanted, guild_id=guild.id,
+    )
+
+
+def with_grant_sentence(body: str) -> str:
+    """``body`` followed by ``GRANT_LINK_SENTENCE``, for a notice that shows the link."""
+    return f"{body}\n\n{GRANT_LINK_SENTENCE}" if body else GRANT_LINK_SENTENCE

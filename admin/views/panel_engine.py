@@ -27,6 +27,7 @@ from .base import (
     readonly_container,
     editable_container,
     notice_container,
+    link_button_row,
     SupportAwareModal,
 )
 from .panel_views import PictureSource, set_screen_picture
@@ -639,6 +640,7 @@ def build_menu_view(
     active_key: str | None = None,
     active_items: list[discord.ui.Item] | None = None,
     permission_warning: str | None = None,
+    permission_grant_url: str | None = None,
 ) -> discord.ui.LayoutView:
     """Build an overview menu view for a PanelNode with kind="menu".
 
@@ -667,6 +669,12 @@ def build_menu_view(
                          feature's stored settings (an ``enforce_permissions``
                          menu, resolved by the cog). Drawn as a notice block
                          under the description. None (the default) draws nothing.
+        permission_grant_url: Discord authorize link that grants the missing
+                         server permissions (``permission_checks.grant_permissions_url``,
+                         resolved by the cog for a bot that opted in). Drawn as a
+                         link button inside the warning's notice block, only when
+                         ``permission_warning`` is drawn. None (the default) draws
+                         the notice exactly as before.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
@@ -702,7 +710,12 @@ def build_menu_view(
         builder.add_item(readonly_container(discord.ui.TextDisplay(desc_text)))
 
     # Notice block: the feature is on but the bot is missing a permission it needs.
-    if permission_warning:
+    if permission_warning and permission_grant_url:
+        builder.add_item(notice_container(
+            discord.ui.TextDisplay(f"**Missing permissions**\n\n{permission_warning}"),
+            link_button_row(permission_grant_url),
+        ))
+    elif permission_warning:
         builder.add_item(notice_container(discord.ui.TextDisplay(
             f"**Missing permissions**\n\n{permission_warning}"
         )))

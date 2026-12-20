@@ -73,10 +73,38 @@ def premium_container(*items: discord.ui.Item) -> discord.ui.Container:
     return _container(PREMIUM_COLOR, items)
 
 
-def build_notice_layout(title: str, body: str = "") -> discord.ui.LayoutView:
-    """Standard Message-3 notice layout: a LayoutView wrapping one notice Container."""
+# Label of the link button that opens Discord's authorize page for the server
+# (permission_checks.grant_permissions_url), on a refusal notice or a page note.
+GRANT_PERMISSIONS_LABEL = "Grant permissions"
+
+
+def link_button_row(url: str, label: str = GRANT_PERMISSIONS_LABEL) -> discord.ui.ActionRow:
+    """An ActionRow holding one link button (ButtonStyle.link) that opens ``url``."""
+    row = discord.ui.ActionRow()
+    row.add_item(discord.ui.Button(label=label, style=discord.ButtonStyle.link, url=url))
+    return row
+
+
+def build_notice_layout(
+    title: str,
+    body: str = "",
+    *,
+    link_url: Optional[str] = None,
+    link_label: str = GRANT_PERMISSIONS_LABEL,
+) -> discord.ui.LayoutView:
+    """Standard Message-3 notice layout: a LayoutView wrapping one notice Container.
+
+    ``link_url`` (optional) adds a link button under the text, inside the same
+    notice, labelled ``link_label``. None (the default) draws the notice exactly
+    as before: one TextDisplay.
+    """
     layout = discord.ui.LayoutView()
     text = f"## {title}" + (f"\n{body}" if body else "")
+    if link_url:
+        layout.add_item(notice_container(
+            discord.ui.TextDisplay(text), link_button_row(link_url, link_label),
+        ))
+        return layout
     layout.add_item(notice_container(discord.ui.TextDisplay(text)))
     return layout
 
