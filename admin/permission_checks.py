@@ -459,8 +459,20 @@ async def _feature_permission_report(node: PanelNode, guild: discord.Guild) -> l
         if isinstance(extra, PanelNode):
             problems.extend(await _feature_permission_report(extra, guild))
         else:
-            problems.extend((text, ()) for text in await extra(guild) or [])
+            texts = await extra(guild) or []
+            names = tuple(await _callable_missing(extra, guild)) if texts else ()
+            problems.extend((text, names) for text in texts)
     return problems
+
+
+async def _callable_missing(check, guild: discord.Guild) -> set[str]:
+    """The permission names a bot-owned check callable declares through its
+    optional ``missing_permissions`` attribute (async (guild) -> names), or an
+    empty set for a callable without one (text only, as before 2026-12-20)."""
+    names_of = getattr(check, "missing_permissions", None)
+    if names_of is None:
+        return set()
+    return set(await names_of(guild) or ())
 
 
 async def feature_permission_problems(node: PanelNode, guild: discord.Guild) -> list[str]:
@@ -490,8 +502,10 @@ async def feature_missing_permissions(node: PanelNode, guild: discord.Guild) -> 
     """The permission attribute names behind ``feature_permission_problems``.
 
     Same reads and the same rules, so a feature with no problems names nothing.
-    A problem from a bot-owned ``permission_requires`` callable is text only and
-    names nothing. Raises when a getter raises, like the text check.
+    A problem from a bot-owned ``permission_requires`` callable names what the
+    callable's optional ``missing_permissions`` attribute (async (guild) ->
+    names) returns, and nothing without one. Raises when a getter raises, like
+    the text check.
     """
     report = await _feature_permission_report(node, guild)
     return {name for _text, names in report for name in names}
@@ -543,8 +557,9 @@ def switch_on_validator(get_current, *checks, on_value: str = "true"):
 
     The validator carries ``missing_permissions``: async (guild, values) -> the
     permission names behind its refusal (``feature_missing_permissions`` of
-    each PanelNode check; a callable check is text only and names nothing),
-    which the cog reads for the grant link.
+    each PanelNode check; a callable check names what its own optional
+    ``missing_permissions`` attribute, async (guild) -> names, returns, and
+    nothing without one), which the cog reads for the grant link.
     """
     async def _switching_on(guild: discord.Guild, values: list) -> bool:
         if not values or str(values[0]) != on_value:
@@ -569,6 +584,8 @@ def switch_on_validator(get_current, *checks, on_value: str = "true"):
         for check in checks:
             if isinstance(check, PanelNode):
                 names |= await feature_missing_permissions(check, guild)
+            else:
+                names |= await _callable_missing(check, guild)
         return names
 
     _validate.missing_permissions = _missing
