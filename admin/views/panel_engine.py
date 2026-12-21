@@ -401,8 +401,17 @@ class PanelNode:
     #   switching the whole feature on (only off to on). On a menu with a toggle and a
     #   feature of several switches, it names the switch the toggle sets. Without it a
     #   picker keeps the older checks.
+    # permission_incident_features: (menu with a permission_feature) other manifest
+    #   features whose open runtime incidents this page also shows, each as its own
+    #   block with its label, text and Grant permissions link (re-checked live, as the
+    #   page's own incident is), whether the page's feature is on or off: a feature the
+    #   page's switch also drives (TheHost's Counting Channel Lock, which runs on
+    #   Disable too). Switching the page's feature off never clears them; they close
+    #   when the runtime succeeds again, or when the re-check finds them resolved.
+    #   Empty (the default): the page shows only its own feature's incident.
     permission_feature: Optional[str] = None
     permission_setting: Optional[str] = None
+    permission_incident_features: tuple[str, ...] = ()
 
 
 @dataclass

@@ -25,6 +25,14 @@ Document (one per server and feature):
                                role names no permission but is fixable by an admin, and a
                                runtime role need not be a manifest setting, so the panel
                                shows this text instead of re-deriving it
+    server_scope bool          (2026-12-21) True only when the failure was fixable by a
+                               server-wide grant alone: every name it records was missing
+                               SERVER-WIDE (``discord_facts.incident_server_scope``). The
+                               panel's re-check may close an incident by "the bot now holds
+                               those permissions server-wide" only when it is True; any
+                               other incident (a channel overwrite, a role above the bot, a
+                               refusal nothing explained) closes when the call next works.
+                               A record without the field reads as False
     first_seen  int            Unix seconds, set on insert
     last_seen   int            Unix seconds, on every write
     count       int            how many failures were seen (approximate: occurrences
@@ -92,8 +100,9 @@ class PermissionIncidents:
         self._collection = collection
         self.throttle_seconds = throttle_seconds
         self._clock = clock or time.time
-        # key -> ((missing, text), written at) of this process's last successful record write.
-        self._written: Dict[str, Tuple[Tuple[Tuple[str, ...], str], float]] = {}
+        # key -> ((missing, text, server_scope), written at) of this process's last
+        # successful record write.
+        self._written: Dict[str, Tuple[Tuple[Tuple[str, ...], str, bool], float]] = {}
         # key -> failures seen since that write and not yet counted in the document.
         self._unwritten: Dict[str, int] = {}
         # key -> _OPEN or _CLOSED, as far as this process knows. Absent: not seen yet.
@@ -110,10 +119,11 @@ class PermissionIncidents:
         return gid, name
 
     async def record(self, guild_id: Any, feature: str, missing: Iterable[str] = (),
-                     where: str = "", text: str = "") -> bool:
+                     where: str = "", text: str = "", server_scope: bool = False) -> bool:
         """Record a failure of ``feature`` in one server. ``text`` is what the admin reads
-        (the refusal text). Returns True when it was written (False: throttled, bad input,
-        or the write failed and was logged)."""
+        (the refusal text); ``server_scope`` whether a server-wide grant alone fixes it
+        (the module docstring). Returns True when it was written (False: throttled, bad
+        input, or the write failed and was logged)."""
         parts = self._key_parts(guild_id, feature)
         if parts is None:
             return False
@@ -124,7 +134,8 @@ class PermissionIncidents:
         except Exception:
             names = ()
         body = str(text or "")[:MAX_TEXT_LENGTH]
-        identity = (names, body)
+        scope = server_scope is True
+        identity = (names, body, scope)
         now = self._clock()
         last = self._written.get(key)
         if (last is not None and last[0] == identity and self._state.get(key) == _OPEN
@@ -139,6 +150,7 @@ class PermissionIncidents:
                 "missing": list(names),
                 "where": str(where or "")[:MAX_WHERE_LENGTH],
                 "text": body,
+                "server_scope": scope,
                 "last_seen": stamp,
             },
             "$setOnInsert": {"first_seen": stamp},

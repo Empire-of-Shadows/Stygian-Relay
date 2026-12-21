@@ -139,6 +139,13 @@ def _as_result(error: str | None) -> tuple[bool, str | None]:
 # that no permission fixes (a deleted channel, a role above the bot) names
 # nothing.
 
+#: A picked channel or role that no longer exists. The permission core says the same
+#: (``storage.permissions.evaluate`` ``CHANNEL_GONE_TEXT`` / ``ROLE_GONE_TEXT``, for
+#: ``evaluate_setting(..., refuse_missing=True)``); a test pins the two together.
+CHANNEL_GONE_TEXT = "Could not find that channel. It may have been deleted."
+ROLE_GONE_TEXT = "Could not find that role. It may have been deleted."
+
+
 def _channel_check(
     node: PanelNode, guild: discord.Guild, channel_id: int,
 ) -> tuple[str | None, list[str]]:
@@ -149,7 +156,7 @@ def _channel_check(
 
     channel = guild.get_channel(channel_id)
     if channel is None:
-        return "Could not find that channel. It may have been deleted.", []
+        return CHANNEL_GONE_TEXT, []
 
     perms = channel.permissions_for(guild.me)
     missing = [name for name in required if not getattr(perms, name, False)]
@@ -284,7 +291,7 @@ def _assignable_role_check(guild: discord.Guild, role_id: int) -> tuple[str | No
 
     role = guild.get_role(role_id)
     if role is None:
-        return "Could not find that role. It may have been deleted.", []
+        return ROLE_GONE_TEXT, []
 
     if role.is_default():
         return (
@@ -366,7 +373,7 @@ def check_delegation_role(
     """
     role = guild.get_role(role_id)
     if role is None:
-        return False, "Could not find that role. It may have been deleted."
+        return False, ROLE_GONE_TEXT
 
     if role.is_default():
         return False, (
@@ -1143,21 +1150,28 @@ def _lacking_now(core, facts, names) -> Optional[list]:
 
 
 async def _incident_block(state: _FeatureState, feature, incident: Mapping, verdict,
-                          guild: discord.Guild, client_id) -> Optional[tuple[str, Optional[str]]]:
+                          guild: discord.Guild, client_id, *,
+                          shown=None) -> Optional[tuple[str, Optional[str]]]:
     """The notice block for an open incident, or None when it is closed now.
 
     The recheck rule: when the feature's needs are all met (``verdict.ok``) AND the
-    bot now holds every permission the incident names, it is closed here. An
-    incident that names nothing (a role above the bot: no permission fixes it)
-    is never closed by a recheck, only by the runtime succeeding again. An
-    incident whose text the page note already shows is not repeated."""
+    bot now holds every permission the incident names server-wide AND the incident
+    was a server-wide failure (``server_scope`` True, 2026-12-21, owner ruling), it
+    is closed here. Any other incident is never closed by a recheck, only by the
+    runtime succeeding again: one that names nothing (a role above the bot: no
+    permission fixes it), and one refused in a channel (an overwrite), which the
+    bot's server-wide permissions cannot judge. A record without ``server_scope``
+    reads as not server-wide. An incident whose text the page note already shows
+    (``shown``, the verdict the page note was drawn from; ``verdict`` when not
+    given) is not repeated."""
     names = [n for n in incident.get("missing") or () if isinstance(n, str)]
     lacking = _lacking_now(state.core, state.facts, names)
-    if verdict.ok and names and lacking == []:
+    if verdict.ok and names and lacking == [] and incident.get("server_scope") is True:
         await clear_feature_incident(guild, state.key)
         return None
     text = str(incident.get("text") or "").strip()
-    if text and text in {p.text for p in verdict.problems}:
+    shown_problems = (shown if shown is not None else verdict).problems
+    if text and text in {p.text for p in shown_problems}:
         return None
     label = getattr(feature, "label", "") or state.key
     body = f"**{label}** stopped working the last time it ran."
@@ -1185,7 +1199,11 @@ async def feature_page_note(
     incident's block (``_incident_block``). Off (its toggle, or its manifest
     switches): nothing, and an open incident is closed, since an off feature does
     not run. A read that fails draws nothing, so a page is never lost to it:
-    ``{"permission_warning": None}``, exactly what the older note returns."""
+    ``{"permission_warning": None}``, exactly what the older note returns.
+
+    ``node.permission_incident_features`` adds, on or off, a block for each of
+    those features' open incidents (``_related_incident_blocks``), after the
+    page's own; switching off never closes them."""
     note: dict = {"permission_warning": None}
     state = await _feature_state(feature_key, guild)
     if state is None:
@@ -1193,12 +1211,15 @@ async def feature_page_note(
     client_id = cog_client_id(cog)
     try:
         feature = state.manifest.feature(feature_key)
-        incident = next(
-            (doc for doc in await _open_incidents(guild) if doc.get("feature") == feature_key), None,
-        )
+        open_docs = await _open_incidents(guild)
+        incident = next((doc for doc in open_docs if doc.get("feature") == feature_key), None)
         if toggle_state is False or not feature.is_on(state.values):
             if incident is not None:
                 await clear_feature_incident(guild, feature_key)
+            related = await _related_incident_blocks(node, feature_key, open_docs, guild,
+                                                     client_id, shown=None)
+            if related:
+                note["permission_notices"] = related
             return note
         verdict = state.core.evaluate(state.manifest, feature_key, state.values, state.facts)
         notices: list[tuple[str, Optional[str]]] = []
@@ -1220,12 +1241,61 @@ async def feature_page_note(
             block = await _incident_block(state, feature, incident, verdict, guild, client_id)
             if block is not None:
                 notices.append(block)
+        notices.extend(await _related_incident_blocks(node, feature_key, open_docs, guild,
+                                                      client_id, shown=verdict))
     except Exception:
         logger.exception("Permission note of %s failed in guild %s", feature_key, guild.id)
         return {"permission_warning": None}
     if notices:
         note["permission_notices"] = notices
     return note
+
+
+async def _related_incident_blocks(node: PanelNode, feature_key: str, open_docs: list,
+                                   guild: discord.Guild, client_id, *,
+                                   shown) -> list[tuple[str, Optional[str]]]:
+    """The blocks of the open incidents of ``node.permission_incident_features``
+    (empty by default), in that order, each by ``_incident_block`` under its own
+    feature's label.
+
+    The recheck reads each feature as if its own switches were on (its needs on
+    its stored settings, as a picker save does), because it is shown while the
+    page's feature is off too: an off feature's empty verdict must not close an
+    incident whose channel is still blocked. A text the page note already shows
+    (``shown``) is not repeated. A feature the manifest lacks, or a read that
+    fails, is logged and skipped; the other blocks still come."""
+    blocks: list[tuple[str, Optional[str]]] = []
+    manifest = permission_manifest()
+    for key in dict.fromkeys(getattr(node, "permission_incident_features", ()) or ()):
+        if key == feature_key:
+            continue
+        if manifest is None or key not in manifest.features:
+            logger.error(
+                "Panel node %s names permission incident feature %r, which the manifest does not declare",
+                getattr(node, "key", "?"), key,
+            )
+            continue
+        incident = next((doc for doc in open_docs if doc.get("feature") == key), None)
+        if incident is None:
+            continue
+        try:
+            state = await _feature_state(key, guild)
+            if state is None:
+                continue
+            related = state.manifest.feature(key)
+            forced = dict(state.values)
+            for switch in related.when:
+                if not switch.is_on(forced.get(switch.path)):
+                    forced[switch.path] = switch.on[0]
+            verdict = state.core.evaluate(state.manifest, key, forced, state.facts)
+            block = await _incident_block(state, related, incident, verdict, guild, client_id,
+                                          shown=shown if shown is not None else state.core.Verdict())
+        except Exception:
+            logger.exception("Permission incident of %s failed in guild %s", key, guild.id)
+            continue
+        if block is not None:
+            blocks.append(block)
+    return blocks
 
 
 async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
@@ -1285,6 +1355,20 @@ def _picked_value(manifest, feature_key: str, setting: str, values: list):
     return picked
 
 
+#: Title of a refused save to an access-role setting (a ``grant_access`` need): the
+#: one ``panel_roles_pair``'s validator has always used ("Invalid Selection").
+ACCESS_ROLE_SAVE_TITLE = "Invalid Selection"
+
+
+def _is_access_setting(manifest, setting: str) -> bool:
+    """True when ``setting`` is read as a ``grant_access`` role need anywhere in the
+    manifest (who may open something), not a role the bot hands out."""
+    return any(
+        need.setting == setting and need.use == "grant_access"
+        for feature in manifest.features.values() for need in feature.roles
+    )
+
+
 async def feature_save_refusal(
     cog, node: PanelNode, feature_key: str, guild: discord.Guild, values: list, *,
     title: Optional[str] = None, lead: Optional[str] = None,
@@ -1302,6 +1386,14 @@ async def feature_save_refusal(
       own declared permissions are); another feature reading the same setting
       adds its needs only while that feature is on (a conditional need, such as
       Manage Threads while Auto-Delete Threads is on). Warnings never refuse.
+
+    A picked channel or role that no longer exists is refused with the older
+    checks' words (``CHANNEL_GONE_TEXT`` / ``ROLE_GONE_TEXT``): the panel reads
+    Discord's own cache (``evaluate_setting(..., refuse_missing=True)``). A pick of
+    several items names EVERY item refused, each text once, in pick order.
+    An access-role setting (a ``grant_access`` need, such as Panel Access Roles)
+    is titled "Invalid Selection" (``ACCESS_ROLE_SAVE_TITLE``), the title its
+    older validator used; its text is unchanged.
 
     An empty pick (a clear) is never refused. ``title`` replaces the title and
     ``lead`` goes before the text (the Create button's "Created but not saved").
@@ -1331,9 +1423,13 @@ async def feature_save_refusal(
             merged[setting] = picked
             found = state.core.evaluate_setting(
                 state.manifest, setting, merged, state.facts, feature_key=feature_key,
+                refuse_missing=True,
             )
             verdict = state.core.Verdict(problems=found.problems)
-            default_title = "Permission Issue"
+            default_title = (
+                ACCESS_ROLE_SAVE_TITLE if _is_access_setting(state.manifest, setting)
+                else "Permission Issue"
+            )
     except Exception:
         logger.exception("Permission check of %s failed in guild %s", feature_key, guild.id)
         return failure

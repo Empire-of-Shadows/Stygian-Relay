@@ -6,9 +6,9 @@
 # ---------------------------------------------------------------------------
 """The bot side: ``Facts`` from the discord.py cache, and the runtime guard.
 
-The ONLY module of ``permissions`` that imports discord. ``permissions/__init__.py`` does not
-import it, so a dashboard can import the package without discord.py; a bot imports it
-directly::
+With ``guard.py`` (which builds on it), the only module of ``permissions`` that imports
+discord. ``permissions/__init__.py`` imports neither, so a dashboard can import the package
+without discord.py; a bot imports them directly::
 
     from storage.permissions.discord_facts import GuildFacts, run_guarded
 
@@ -124,6 +124,19 @@ class GuildFacts:
         return 0 if self.role_list_known() else None
 
 
+def incident_server_scope(verdict: Verdict) -> bool:
+    """Whether a refusal ``verdict`` is fixable by a server-wide grant alone (2026-12-21,
+    owner ruling): True only when it has problems and every one of them is about
+    permissions the bot lacks SERVER-WIDE (every name it names is in its ``grant``). A
+    channel overwrite, a role above the bot, a managed or dangerous role, or a problem
+    naming nothing is not. Stored on the incident as ``server_scope``; the panel may close
+    an incident by the server-wide re-check only when it is True."""
+    problems = verdict.problems
+    return bool(problems) and all(
+        p.missing and set(p.missing) <= set(p.grant) for p in problems
+    )
+
+
 @dataclass(frozen=True)
 class GuardResult:
     """What ``run_guarded`` did.
@@ -148,7 +161,8 @@ class GuardResult:
 async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_key: str,
                       action: Callable[[], Awaitable[Any]], *, channel: Any = None,
                       role: Any = None, role_use: str = "assign", where: str = "",
-                      channel_setting: Optional[str] = None) -> GuardResult:
+                      channel_setting: Optional[str] = None,
+                      clear_on_success: bool = True) -> GuardResult:
     """Run one elevated Discord call for ``feature_key`` under the permission guard.
 
     Inputs:
@@ -160,15 +174,23 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                     against the feature's channel need (``channel_setting``, else its
                     first) and as a role used for ``role_use``.
         where:      a short note of the call site, stored on the incident.
+        clear_on_success: True (the default) clears the feature's incident when the call
+                    succeeds. False leaves it alone: for one action made on SEVERAL targets
+                    (every saved channel, say), where one target's success must not clear the
+                    incident another target recorded. The caller then clears it once
+                    (``incidents.clear(guild.id, feature_key)``), only after every target
+                    succeeded. A refusal is recorded either way.
 
     Pre-check problem: the incident is recorded with the verdict's names and text, and
     ``action`` is NOT called. A pre-check whose problems are ALL "unknown" (the roles, the
     server permissions or the hierarchy could not be read) also skips the call but records
     nothing: it is not a missing permission. Discord ``Forbidden``: the incident is
     recorded with the names and text a re-check finds, or, when it finds nothing, the
-    feature's declared server and channel permissions and ``FORBIDDEN_TEXT``. Success: the
-    incident is cleared and the result returned. Any other exception propagates unchanged
-    (no record, no clear).
+    feature's declared server and channel permissions (plus Manage Roles for a call given
+    a ``role``, 2026-12-21) and ``FORBIDDEN_TEXT``. Every record carries ``server_scope``
+    (``incident_server_scope``; False for a refusal the re-check cannot explain). Success: the
+    incident is cleared (unless ``clear_on_success`` is False) and the result returned.
+    Any other exception propagates unchanged (no record, no clear).
     """
     channel_id = getattr(channel, "id", channel)
     role_id = getattr(role, "id", role)
@@ -187,7 +209,8 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
             return GuardResult(ok=False, verdict=verdict)
         missing = tuple(verdict.missing())
         if incidents is not None:
-            await incidents.record(guild.id, feature_key, missing, where, text=verdict.text())
+            await incidents.record(guild.id, feature_key, missing, where, text=verdict.text(),
+                                   server_scope=incident_server_scope(verdict))
         return GuardResult(ok=False, verdict=verdict, missing=missing)
 
     try:
@@ -196,16 +219,22 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
         after = _check()
         missing = tuple(after.missing())
         text = after.text()
-        if not missing:
-            missing = tuple(declared_permissions(manifest, feature_key, channel_setting=channel_setting))
+        if not missing and after.ok:
+            # Only when the re-check finds nothing wrong: an unexplained refusal names what
+            # the feature declares. A problem no permission fixes (a role above the bot, a
+            # managed role) keeps naming nothing, so a re-check never closes it.
+            missing = tuple(declared_permissions(manifest, feature_key, channel_setting=channel_setting,
+                                                 role_call=role_id is not None))
         if after.ok:
             text = FORBIDDEN_TEXT
         logger.info(f"Discord refused a guarded call guild={guild.id} feature={feature_key} "
                     f"where={where or '-'}")
         if incidents is not None:
-            await incidents.record(guild.id, feature_key, missing, where, text=text)
+            # A refusal the re-check cannot explain is not known to be server-wide.
+            await incidents.record(guild.id, feature_key, missing, where, text=text,
+                                   server_scope=(not after.ok) and incident_server_scope(after))
         return GuardResult(ok=False, verdict=after, forbidden=True, missing=missing)
 
-    if incidents is not None:
+    if incidents is not None and clear_on_success:
         await incidents.clear(guild.id, feature_key)
     return GuardResult(ok=True, result=result, verdict=verdict)

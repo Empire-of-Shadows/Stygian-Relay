@@ -36,11 +36,18 @@ What it gives a bot's dashboard:
   to checked as if on, so an unusable channel or role is refused whatever the switch says;
   another feature reading the setting only while it is on).
 
+- ``enforce_settings(manifest, guild_id, settings=[...], switches=[...], own_problems=)``
+  (2026-12-20): every check of one save over one facts read, refused in ONE 422 listing
+  every problem, each text once, with one grant link (``check_settings`` is the same
+  without raising).
+
 Which one a settings PUT uses:
 
 - a changed channel or role setting: ``enforce_setting`` (once per changed setting);
 - a switch going ON: ``enforce_feature`` with ``old_values`` (the switch-on check of the
   whole feature against what is stored);
+- both at once, so a save refused for several things says all of them:
+  ``enforce_settings`` with the same arguments as ``settings`` and ``switches`` entries;
 - never ``enforce_feature`` without ``old_values`` for a plain save, which would refuse an
   unrelated change for an old problem elsewhere in the feature.
 - ``make_permission_router(guild_admin=, incidents_collection=, manifest_getter=)``:
@@ -402,7 +409,129 @@ async def enforce_setting(manifest: Manifest, setting: str,
     return verdict
 
 
+# -- Several checks, one answer -----------------------------------------------------------
+
+#: One changed picker setting for ``check_settings``: (dotted setting, the values to judge
+#: it with, the feature it belongs to or None), the arguments of ``enforce_setting``.
+SettingCheck = Tuple[str, Optional[Mapping[str, Any]], Optional[str]]
+#: One switch for ``check_settings``: (feature key, the values once the save lands, the
+#: values as stored), the arguments of ``enforce_feature`` with ``old_values``.
+SwitchCheck = Tuple[str, Optional[Mapping[str, Any]], Optional[Mapping[str, Any]]]
+
+
+def _checks_need(manifest: Manifest, settings: List[SettingCheck],
+                 switches: List[SwitchCheck]) -> Tuple[bool, bool]:
+    """Whether any feature the checks may evaluate needs the role list, and the channel
+    list (so one facts read covers every check, and reads no more than they need)."""
+    involved: Dict[str, Any] = {}
+    for setting, _values, feature_key in settings:
+        for item in _setting_features(manifest, setting, feature_key):
+            involved.setdefault(item.key, item)
+    for feature_key, _values, _old in switches:
+        for item in manifest.chain(feature_key):
+            involved.setdefault(item.key, item)
+    features = list(involved.values())
+    return any(f.roles for f in features), any(f.channels for f in features)
+
+
+async def check_settings(manifest: Manifest, guild_id: Any, *,
+                         settings: Iterable[SettingCheck] = (),
+                         switches: Iterable[SwitchCheck] = (),
+                         facts: Optional[StaticFacts] = None) -> Verdict:
+    """Every check of one save as ONE verdict (2026-12-20, owner approved): each changed
+    picker setting through the core's ``evaluate_setting`` (as ``enforce_setting``), each
+    switch going on through ``evaluate_switch_on`` (as ``enforce_feature`` with
+    ``old_values``), over ONE facts read sized to what all of them need (``facts`` may be
+    passed instead). The verdicts are merged in the order given, settings first, each
+    problem and warning text once (``Verdict.merge``), so the grant link of the result
+    covers every permission any of them lacks server-wide. No checks: an empty verdict,
+    and nothing is read. A manifest error or an unknown feature key raises."""
+    setting_checks = list(settings)
+    switch_checks = list(switches)
+    manifest.ensure_valid()
+    if not setting_checks and not switch_checks:
+        return Verdict()
+    if facts is None:
+        need_roles, need_channels = _checks_need(manifest, setting_checks, switch_checks)
+        facts = await dashboard_facts(guild_id, need_roles=need_roles,
+                                      need_channels=need_channels)
+    verdicts = [
+        evaluate_setting(manifest, setting, values, facts, feature_key=feature_key)
+        for setting, values, feature_key in setting_checks
+    ]
+    verdicts += [
+        evaluate_switch_on(manifest, feature_key, old_values, values, facts)
+        for feature_key, values, old_values in switch_checks
+    ]
+    return Verdict.merge(*verdicts)
+
+
+def own_problem(text: str, *, setting: Optional[str] = None, feature: str = "") -> Problem:
+    """A refusal the bot's own code found (not a permission, so nothing to grant), in the
+    shape ``enforce_settings`` lists it in the same 422 as the permission problems."""
+    return Problem(text=str(text), missing=(), scope="unknown", fixable_by_grant=False,
+                   feature=str(feature), setting=setting)
+
+
+async def enforce_settings(manifest: Manifest, guild_id: Any, *,
+                           settings: Iterable[SettingCheck] = (),
+                           switches: Iterable[SwitchCheck] = (),
+                           own_problems: Iterable[Problem] = (),
+                           message: Any = None) -> Verdict:
+    """``check_settings``, then ONE 422 listing every problem of the save when anything is
+    refused: ``own_problems`` first (the bot's own refusals of the same save, built with
+    ``own_problem``), then every permission problem, each text once, with one
+    ``grant_url`` covering every permission lacking server-wide. Returns the merged verdict
+    otherwise, so the caller can answer its warnings (``detail_for(verdict, guild_id)``).
+
+    ``message``: the 422 message, a string or a callable taking the merged verdict (so a
+    bot can title a refusal by what it is about); None is ``PROBLEM_MESSAGE``. One facts
+    read covers the checks and the detail. A save that refused several things used to
+    stop at the first ``enforce_setting`` refusal; this lists them all."""
+    setting_checks = list(settings)
+    switch_checks = list(switches)
+    manifest.ensure_valid()
+    facts: Optional[StaticFacts] = None
+    if setting_checks or switch_checks:
+        need_roles, need_channels = _checks_need(manifest, setting_checks, switch_checks)
+        facts = await dashboard_facts(guild_id, need_roles=need_roles,
+                                      need_channels=need_channels)
+    checked = await check_settings(manifest, guild_id, settings=setting_checks,
+                                   switches=switch_checks, facts=facts)
+    verdict = Verdict.merge(Verdict(problems=tuple(own_problems)), checked)
+    if not verdict.ok:
+        text = message(verdict) if callable(message) else message
+        raise HTTPException(
+            status_code=422,
+            detail=await detail_for(verdict, guild_id, facts=facts, message=text),
+        )
+    return verdict
+
+
 # -- Open incidents ---------------------------------------------------------------------
+
+#: The most incident records one read returns from a raw collection.
+INCIDENTS_READ_LIMIT = 100
+
+
+class _IncidentsReader:
+    """What the incidents route reads the collection through: ``find_many`` and nothing
+    else, so the route can never write. The engine ``CollectionManager`` (anything whose
+    class has ``find_many``) is read through its own ``find_many``, as before; a raw async
+    pymongo (or motor) collection through ``find(query).limit(INCIDENTS_READ_LIMIT)``.
+    The class is asked, not the instance: a pymongo collection answers any attribute name
+    with a sub-collection. ``PermissionIncidents.open_for`` catches a failed read."""
+
+    __slots__ = ("_source",)
+
+    def __init__(self, source: Any):
+        self._source = source
+
+    async def find_many(self, query: Mapping[str, Any]) -> List[Dict[str, Any]]:
+        if callable(getattr(type(self._source), "find_many", None)):
+            return list(await self._source.find_many(query) or [])
+        cursor = self._source.find(dict(query)).limit(INCIDENTS_READ_LIMIT)
+        return [doc async for doc in cursor]
 
 
 def _feature_label(manifest: Optional[Manifest], key: str) -> str:
@@ -444,8 +573,11 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
 
     ``guild_admin`` is the bot's dependency that takes the ``guild_id`` path parameter and
     refuses anyone who is not an admin of that server (a read route: the cached gate is
-    right). ``incidents_collection()`` returns the bot's ``PermissionIncidents`` collection
-    (the engine ``CollectionManager``); ``manifest_getter()`` the bot's ``MANIFEST``.
+    right). ``incidents_collection()`` returns the bot's ``PermissionIncidents`` collection:
+    the engine ``CollectionManager``, or (2026-12-20) the raw async pymongo collection a
+    dashboard reaches Mongo through, read at most ``INCIDENTS_READ_LIMIT`` records at a
+    time. Either way the route reads it through ``find_many`` only (``_IncidentsReader``),
+    never writes. ``manifest_getter()`` returns the bot's ``MANIFEST``.
 
     Answers ``{"incidents": [...], "grant_url": str | None}``, newest first. Each incident
     is ``{feature, label, text, missing, last_seen, count, fixable_by_grant}``: ``label``
@@ -466,7 +598,7 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
         except Exception as exc:
             logger.warning("Permission incidents collection unavailable (%s)", type(exc).__name__)
             return {"incidents": [], "grant_url": None}
-        records = await PermissionIncidents(collection).open_for(gid)
+        records = await PermissionIncidents(_IncidentsReader(collection)).open_for(gid)
         try:
             manifest = manifest_getter()
         except Exception as exc:
@@ -506,14 +638,20 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
 
 __all__ = [
     "GRANT_LINK_SENTENCE",
+    "INCIDENTS_READ_LIMIT",
     "PROBLEM_MESSAGE",
+    "SettingCheck",
+    "SwitchCheck",
     "WARNING_MESSAGE",
     "check_feature",
+    "check_settings",
     "dashboard_facts",
     "detail_for",
     "enforce_feature",
     "enforce_setting",
+    "enforce_settings",
     "make_permission_router",
+    "own_problem",
     "permission_problem_detail",
     "raise_for_verdict",
     "stored_values",

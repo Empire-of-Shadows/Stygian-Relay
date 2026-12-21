@@ -25,6 +25,8 @@ Fail open or closed:
 - Anything about a role the bot ASSIGNS or that GRANTS ACCESS fails CLOSED when the role
   list, the bot's server permissions or its place in the hierarchy are not known: a
   "Could not check that role" problem, which no grant fixes.
+- Taking a role away (``evaluate_action(..., role_use="remove")``) is a bot-ability check:
+  it fails OPEN, and never applies the dangerous-role rule.
 - A stored channel or role that no longer exists is skipped: that is "not configured", not
   a permission problem, and the feature's own summary says so.
 """
@@ -148,6 +150,12 @@ ACCESS_UNKNOWN_TEXT = (
     "Try again in a moment."
 )
 
+# A picked channel or role that no longer exists (``permission_checks`` words them the
+# same: ``CHANNEL_GONE_TEXT`` / ``ROLE_GONE_TEXT``). Only ``evaluate_setting(...,
+# refuse_missing=True)`` says them; everywhere else a missing id is skipped.
+CHANNEL_GONE_TEXT = "Could not find that channel. It may have been deleted."
+ROLE_GONE_TEXT = "Could not find that role. It may have been deleted."
+
 
 def assign_managed_text(role_name: str) -> str:
     n = escape_markdown(role_name)
@@ -155,6 +163,18 @@ def assign_managed_text(role_name: str) -> str:
         f"**@{n}** is managed by an integration (a bot role, the "
         f"Server Booster role, or a subscription role), so Discord does not "
         f"allow anyone to assign it.\n\n"
+        f"Pick a normal role instead."
+    )
+
+
+def remove_managed_text(role_name: str) -> str:
+    """The refusal for taking away a role an integration manages (``role_use="remove"``,
+    2026-12-21). No ``permission_checks`` equivalent: the admin engine never removes roles."""
+    n = escape_markdown(role_name)
+    return (
+        f"**@{n}** is managed by an integration (a bot role, the "
+        f"Server Booster role, or a subscription role), so Discord does not "
+        f"allow anyone to remove it.\n\n"
         f"Pick a normal role instead."
     )
 
@@ -344,6 +364,9 @@ class Problem:
     names the bot holds server-wide is an overwrite in that channel: ``scope`` "channel",
     nothing to grant. ``feature`` is the manifest feature that declared the need,
     ``setting`` the stored setting it came from (None for server-wide needs).
+    ``channel``: the channel a "missing permissions in <#channel>" problem (or optional
+    warning) is about, None for every other problem; ``evaluate_setting`` uses it to say
+    one channel once. Not compared and not shown, so a Problem equals what it equalled.
     """
 
     text: str
@@ -353,6 +376,7 @@ class Problem:
     feature: str
     setting: Optional[str] = None
     grant: tuple[str, ...] = ()
+    channel: Any = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.fixable_by_grant and not self.grant:
@@ -452,6 +476,36 @@ def _build(problems: Iterable[Problem], warnings: Iterable[Problem]) -> Verdict:
     return Verdict(problems=_dedupe(problems), warnings=_dedupe(warnings))
 
 
+def _merge_channels(items: Iterable[Problem], text_for) -> list[Problem]:
+    """Each channel's "missing permissions in <#channel>" problems as ONE problem, at the
+    place of the first: its names are the first's, then every later one's extras, in
+    order (the picker's own feature comes first, so its need leads). ``text_for(channel,
+    missing)`` words the merged one, in the same shape as a single one. A channel with one
+    problem keeps it as it was; every problem without a channel is untouched."""
+    merged: list[Problem] = []
+    at: dict[str, int] = {}
+    for item in items:
+        if item.channel is None:
+            merged.append(item)
+            continue
+        key = str(item.channel)
+        index = at.get(key)
+        if index is None:
+            at[key] = len(merged)
+            merged.append(item)
+            continue
+        first = merged[index]
+        missing = tuple(_unique([*first.missing, *item.missing]))
+        if missing == first.missing:
+            continue
+        granted = set(first.grant) | set(item.grant)
+        grant = tuple(n for n in missing if n in granted)
+        scope: Scope = "server" if grant and len(grant) == len(missing) else "channel"
+        merged[index] = Problem(text_for(first.channel, missing), missing, scope, bool(grant),
+                                first.feature, first.setting, grant, channel=first.channel)
+    return merged
+
+
 # -- The rules ------------------------------------------------------------------------
 
 
@@ -475,8 +529,10 @@ def _server_rules(feature: Feature, facts: Facts, problems: list, warnings: list
 
 
 def _channel_rules(feature: Feature, need: ChannelNeed, channel_id: str, facts: Facts,
-                   problems: list, warnings: list) -> None:
+                   problems: list, warnings: list, refuse_missing: bool = False) -> None:
     if facts.channel_known(channel_id) is False:
+        if refuse_missing:
+            problems.append(Problem(CHANNEL_GONE_TEXT, (), "channel", False, feature.key, need.setting))
         return
     perms = facts.channel_perms(channel_id)
     if perms is None:
@@ -486,7 +542,8 @@ def _channel_rules(feature: Feature, need: ChannelNeed, channel_id: str, facts: 
     def _problem(text: str, missing: list[str]) -> Problem:
         grant = tuple(n for n in missing if server is not None and not has(server, n))
         scope: Scope = "server" if grant and len(grant) == len(missing) else "channel"
-        return Problem(text, tuple(missing), scope, bool(grant), feature.key, need.setting, grant)
+        return Problem(text, tuple(missing), scope, bool(grant), feature.key, need.setting, grant,
+                       channel=channel_id)
 
     missing = _lacking(perms, need.perms)
     if missing:
@@ -510,7 +567,7 @@ def _is_at_or_above_bot(role: RoleFacts, top_position: int, top: Optional[RoleFa
 
 
 def _assign_rules(feature: Feature, setting: Optional[str], role_id: str, facts: Facts,
-                  problems: list) -> None:
+                  problems: list, refuse_missing: bool = False) -> None:
     def _add(text: str, missing: tuple = (), scope: Scope = "role", grant: bool = False) -> None:
         problems.append(Problem(text, missing, scope, grant, feature.key, setting))
 
@@ -518,7 +575,7 @@ def _assign_rules(feature: Feature, setting: Optional[str], role_id: str, facts:
         _add(ASSIGN_UNKNOWN_TEXT, scope="unknown")
         return
     role = facts.role(role_id)
-    if role is None:
+    if role is None and not refuse_missing:
         return
     server = facts.server_perms()
     if server is None:
@@ -526,6 +583,10 @@ def _assign_rules(feature: Feature, setting: Optional[str], role_id: str, facts:
         return
     if not has(server, "manage_roles"):
         _add(MANAGE_ROLES_TEXT, ("manage_roles",), "server", True)
+        return
+    # A missing role is named after Manage Roles, the order ``permission_checks`` uses.
+    if role is None:
+        _add(ROLE_GONE_TEXT)
         return
     if role.is_default:
         _add(ASSIGN_EVERYONE_TEXT)
@@ -546,8 +607,51 @@ def _assign_rules(feature: Feature, setting: Optional[str], role_id: str, facts:
         _add(dangerous_role_text(role.name, labels))
 
 
+def _remove_rules(feature: Feature, setting: Optional[str], role_id: str, facts: Facts,
+                  problems: list, refuse_missing: bool = False) -> None:
+    """Can the bot take ``role_id`` away from a member (``role_use="remove"``, 2026-12-21,
+    owner ruling; opt-in: only a caller passing "remove" reaches it).
+
+    The assign rule's Discord checks in the assign rule's order: Manage Roles server-wide,
+    then an integration-managed role, then the role's place against the bot's top role
+    with the same tie-break (``_is_at_or_above_bot``). Never the dangerous-role rule
+    (taking a role away gives nobody a power) and never a refusal of @everyone. A
+    bot-ability check, so it fails OPEN: when the role list, the bot's server permissions
+    or its place cannot be read there is no problem, the call goes ahead and the runtime
+    guard records Discord's own refusal, as before this check existed.
+    """
+    def _add(text: str, missing: tuple = (), scope: Scope = "role", grant: bool = False) -> None:
+        problems.append(Problem(text, missing, scope, grant, feature.key, setting))
+
+    if not facts.role_list_known():
+        return
+    role = facts.role(role_id)
+    if role is None and not refuse_missing:
+        return
+    if role is not None and role.is_default:
+        return
+    server = facts.server_perms()
+    if server is None:
+        return
+    if not has(server, "manage_roles"):
+        _add(MANAGE_ROLES_TEXT, ("manage_roles",), "server", True)
+        return
+    if role is None:
+        _add(ROLE_GONE_TEXT)
+        return
+    if role.managed:
+        _add(remove_managed_text(role.name))
+        return
+    top_position = facts.bot_top_position()
+    if top_position is None:
+        return
+    top = facts.bot_top_role()
+    if _is_at_or_above_bot(role, top_position, top):
+        _add(hierarchy_text(role.name, role.position, top.name if top is not None else None, top_position))
+
+
 def _access_rules(feature: Feature, setting: Optional[str], role_id: str, facts: Facts,
-                  problems: list) -> None:
+                  problems: list, refuse_missing: bool = False) -> None:
     def _add(text: str, scope: Scope = "role") -> None:
         problems.append(Problem(text, (), scope, False, feature.key, setting))
 
@@ -556,6 +660,8 @@ def _access_rules(feature: Feature, setting: Optional[str], role_id: str, facts:
         return
     role = facts.role(role_id)
     if role is None:
+        if refuse_missing:
+            _add(ROLE_GONE_TEXT)
         return
     if role.is_default:
         _add(ACCESS_EVERYONE_TEXT)
@@ -592,11 +698,14 @@ def _ping_rules(feature: Feature, setting: Optional[str], role_id: str,
 
 
 def _role_rules(feature: Feature, use: str, setting: Optional[str], role_id: str,
-                ping_channels: Sequence[str], facts: Facts, problems: list, warnings: list) -> None:
+                ping_channels: Sequence[str], facts: Facts, problems: list, warnings: list,
+                refuse_missing: bool = False) -> None:
     if use == "assign":
-        _assign_rules(feature, setting, role_id, facts, problems)
+        _assign_rules(feature, setting, role_id, facts, problems, refuse_missing)
+    elif use == "remove":
+        _remove_rules(feature, setting, role_id, facts, problems, refuse_missing)
     elif use == "grant_access":
-        _access_rules(feature, setting, role_id, facts, problems)
+        _access_rules(feature, setting, role_id, facts, problems, refuse_missing)
     elif use == "ping":
         _ping_rules(feature, setting, role_id, ping_channels, facts, warnings)
     else:
@@ -611,16 +720,16 @@ def _first_channel_ids(feature: Feature, values: Mapping[str, Any]) -> list[str]
 
 
 def _feature_rules(feature: Feature, values: Mapping[str, Any], facts: Facts,
-                   problems: list, warnings: list) -> None:
+                   problems: list, warnings: list, refuse_missing: bool = False) -> None:
     _server_rules(feature, facts, problems, warnings)
     for need in feature.channels:
         for channel_id in read_ids(values.get(need.setting), need.ids):
-            _channel_rules(feature, need, channel_id, facts, problems, warnings)
+            _channel_rules(feature, need, channel_id, facts, problems, warnings, refuse_missing)
     ping_channels = _first_channel_ids(feature, values)
     for need in feature.roles:
         for role_id in read_ids(values.get(need.setting), need.ids):
             _role_rules(feature, need.use, need.setting, role_id, ping_channels, facts,
-                        problems, warnings)
+                        problems, warnings, refuse_missing)
 
 
 # -- Entry points ---------------------------------------------------------------------
@@ -645,17 +754,28 @@ def evaluate(manifest: Manifest, feature_key: str, values: Optional[Mapping[str,
     channel, then each stored role, for the feature and then each required feature; each
     text once.
     """
+    problems, warnings = _collect_feature(manifest, feature_key, values, facts,
+                                          include_requires=include_requires)
+    return _build(problems, warnings)
+
+
+def _collect_feature(manifest: Manifest, feature_key: str, values: Optional[Mapping[str, Any]],
+                     facts: Facts, *, include_requires: bool = True,
+                     refuse_missing: bool = False) -> tuple[list[Problem], list[Problem]]:
+    """``evaluate``'s problems and warnings BEFORE the dedupe, so a caller that keeps only
+    some of them (``evaluate_setting``) filters first: a problem of one setting is never
+    dropped as a duplicate of another setting's problem with the same text."""
     manifest.ensure_valid()
     values = values or {}
     feature = manifest.feature(feature_key)
-    if not feature.is_on(values):
-        return Verdict()
     problems: list[Problem] = []
     warnings: list[Problem] = []
+    if not feature.is_on(values):
+        return problems, warnings
     chain = manifest.chain(feature_key) if include_requires else [feature]
     for item in chain:
-        _feature_rules(item, values, facts, problems, warnings)
-    return _build(problems, warnings)
+        _feature_rules(item, values, facts, problems, warnings, refuse_missing)
+    return problems, warnings
 
 
 def evaluate_switch_on(manifest: Manifest, feature_key: str,
@@ -686,7 +806,8 @@ def _reads_setting(manifest: Manifest, feature_key: str, setting: str) -> bool:
 
 
 def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[str, Any]],
-                     facts: Facts, *, feature_key: Optional[str] = None) -> Verdict:
+                     facts: Facts, *, feature_key: Optional[str] = None,
+                     refuse_missing: bool = False) -> Verdict:
     """The problems and warnings of ONE setting being saved (a channel or role picker).
 
     Inputs:
@@ -697,6 +818,12 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
         facts:       What Discord says about the server.
         feature_key: The feature the picker belongs to (``KeyError`` when the manifest has
                      none), or None.
+        refuse_missing: True refuses a picked channel or role that no longer exists
+                     (``CHANNEL_GONE_TEXT`` / ``ROLE_GONE_TEXT``; an assigned role is
+                     named after a missing Manage Roles, as ``permission_checks`` does).
+                     For the admin panel, which reads Discord's own cache. False (the
+                     default) skips a missing id, as ``evaluate`` does: a dashboard's
+                     cache can lag, and it keeps its own foreign-id checks.
 
     Collected, keeping only what is about ``setting``:
     - ``feature_key``'s chain evaluated with its OWN ``when`` switches treated as on (laid
@@ -708,16 +835,23 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
       IS on by ``values``, evaluated as ``evaluate`` does. A need that applies only while
       another switch is on (Manage Threads on an announcement channel while Auto-Delete
       Threads is on) therefore applies only then.
-    Each text once. ``evaluate`` and ``evaluate_switch_on`` are unchanged by this.
+    Problems are kept by setting BEFORE they are deduplicated, so this setting's problem
+    is never lost to another setting's problem with the same text (two role pickers both
+    refused for Manage Roles). Each text once. ``evaluate`` and ``evaluate_switch_on``
+    are unchanged by this.
+    One channel is said once (2026-12-20): when several features each find permissions
+    missing in the SAME picked channel, they become one "missing permissions in
+    <#channel>" paragraph naming the union, the picker's own feature's need first and
+    then the others' extras (``_merge_channels``); the optional warnings likewise.
     """
     manifest.ensure_valid()
     values = dict(values or {})
     problems: list[Problem] = []
     warnings: list[Problem] = []
 
-    def _collect(verdict: Verdict) -> None:
-        problems.extend(p for p in verdict.problems if p.setting == setting)
-        warnings.extend(w for w in verdict.warnings if w.setting == setting)
+    def _collect(found: tuple[list[Problem], list[Problem]]) -> None:
+        problems.extend(p for p in found[0] if p.setting == setting)
+        warnings.extend(w for w in found[1] if w.setting == setting)
 
     if feature_key is not None:
         own = manifest.feature(feature_key)
@@ -725,15 +859,17 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
         for switch in own.when:
             if not switch.is_on(forced.get(switch.path)):
                 forced[switch.path] = switch.on[0]
-        _collect(evaluate(manifest, feature_key, forced, facts))
+        _collect(_collect_feature(manifest, feature_key, forced, facts,
+                                  refuse_missing=refuse_missing))
 
     for key, feature in manifest.features.items():
         if key == feature_key or not _reads_setting(manifest, key, setting):
             continue
         if not feature.is_on(values):
             continue
-        _collect(evaluate(manifest, key, values, facts))
-    return _build(problems, warnings)
+        _collect(_collect_feature(manifest, key, values, facts, refuse_missing=refuse_missing))
+    return _build(_merge_channels(problems, channel_permissions_text),
+                  _merge_channels(warnings, optional_channel_text))
 
 
 def evaluate_action(manifest: Manifest, feature_key: str, facts: Facts, *,
@@ -747,6 +883,17 @@ def evaluate_action(manifest: Manifest, feature_key: str, facts: Facts, *,
     feature's channel needs (the one stored at ``channel_setting``, else the first one in
     the chain; no channel need means no channel check), then ``role_id`` as a role used for
     ``role_use``. The feature's switches are not consulted: the call is happening.
+
+    ``role_use`` is a manifest role use ("assign", "ping", "grant_access") or "remove"
+    (2026-12-21): the bot is about to take ``role_id`` away from a member. "remove" checks
+    Manage Roles, an integration-managed role and the role's place against the bot's top
+    role, never the dangerous-role rule and never @everyone, and fails open when the
+    server cannot be read (``_remove_rules``). It is a runtime check only, not a manifest
+    role use (no ``RoleNeed`` declares it), so its problems carry no setting.
+
+    When a server need of the chain already reports Manage Roles missing, an "assign" or
+    "remove" role check adds no second Manage Roles problem (``MANAGE_ROLES_TEXT``,
+    2026-12-21): the verdict says it once.
     """
     manifest.ensure_valid()
     chain = manifest.chain(feature_key) if include_requires else [manifest.feature(feature_key)]
@@ -754,6 +901,7 @@ def evaluate_action(manifest: Manifest, feature_key: str, facts: Facts, *,
     warnings: list[Problem] = []
     for item in chain:
         _server_rules(item, facts, problems, warnings)
+    server_problems = list(problems)
 
     channel = read_ids(channel_id) if channel_id is not None else []
     if channel:
@@ -764,7 +912,14 @@ def evaluate_action(manifest: Manifest, feature_key: str, facts: Facts, *,
     role = read_ids(role_id) if role_id is not None else []
     if role:
         setting = _role_setting(chain, role_use)
-        _role_rules(chain[0], role_use, setting, role[0], channel, facts, problems, warnings)
+        role_problems: list[Problem] = []
+        _role_rules(chain[0], role_use, setting, role[0], channel, facts, role_problems, warnings)
+        # One Manage Roles problem only (2026-12-21, owner ruling): when a server need
+        # already says Manage Roles is missing, the role rule's MANAGE_ROLES_TEXT would
+        # say the same thing again as a second paragraph.
+        if any("manage_roles" in p.missing for p in server_problems):
+            role_problems = [p for p in role_problems if p.text != MANAGE_ROLES_TEXT]
+        problems.extend(role_problems)
     return _build(problems, warnings)
 
 
@@ -789,14 +944,21 @@ def _role_setting(chain: Sequence[Feature], use: str) -> Optional[str]:
 
 def declared_permissions(manifest: Manifest, feature_key: str, *,
                          channel_setting: Optional[str] = None,
-                         include_requires: bool = True) -> list[str]:
+                         include_requires: bool = True,
+                         role_call: bool = False) -> list[str]:
     """What a feature declares for one call: its server permissions plus one channel
     need's permissions (``channel_setting``, else the first). For naming what a refused
-    call (``Forbidden``) was probably missing when nothing could be detected."""
+    call (``Forbidden``) was probably missing when nothing could be detected.
+
+    ``role_call`` (2026-12-21, owner ruling): the call gives or takes a role, which
+    Discord always gates on Manage Roles, so "manage_roles" is named too (last, once). A
+    role feature that declares no server or channel permission then still names one."""
     manifest.ensure_valid()
     chain = manifest.chain(feature_key) if include_requires else [manifest.feature(feature_key)]
     names = [n for item in chain for n in item.server]
     _owner, need = _pick_channel_need(chain, channel_setting)
     if need is not None:
         names += list(need.perms)
+    if role_call:
+        names.append("manage_roles")
     return _unique(names)

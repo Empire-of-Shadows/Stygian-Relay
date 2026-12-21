@@ -25,6 +25,10 @@ Discord-free, so a dashboard can import it::
 The bot side (imports discord.py, so it is NOT imported here)::
 
     from storage.permissions.discord_facts import GuildFacts, run_guarded, GuardResult
+    from storage.permissions.guard import guarded, clear_incident, note_refusal, GuardRefused
+
+``guard`` is ``run_guarded`` with the bot's seam manifest and incident store filled in
+(2026-12-21).
 """
 
 from .bits import (
