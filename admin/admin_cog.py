@@ -54,6 +54,7 @@ from .permission_checks import (
     check_channel_permissions,
     check_role_permissions,
     clear_node_incident,
+    feature_after_clear,
     feature_after_save,
     feature_missing_permissions,
     feature_page_note,
@@ -65,8 +66,12 @@ from .permission_checks import (
     needs_attention_text,
     node_feature,
     permission_grant_links_enabled,
+    related_incident_notices,
     role_missing_permissions,
     save_feature,
+    switch_path,
+    switch_path_after_save,
+    switch_path_refusal,
     with_grant_sentence,
 )
 from .actions.discord_objects.create import (
@@ -1427,6 +1432,15 @@ class AdminCog(commands.Cog):
                     await _refuse(refusal)
                     return
 
+            # An on/off option naming the manifest switch it saves: going on is checked
+            # for every feature that switch starts (``PanelNode.permission_switch``).
+            _switch_path = switch_path(node)
+            if _switch_path is not None:
+                refusal = await switch_path_refusal(self, node, guild, values)
+                if refusal is not None:
+                    await _refuse(refusal)
+                    return
+
             # Permission pre-check (perms declared on the node itself)
             if node.kind == "channel_select" and values and _feature_save is None:
                 for cid in values:
@@ -1470,8 +1484,11 @@ class AdminCog(commands.Cog):
             if success:
                 self._invalidate_guild_caches(guild.id)
                 if _feature_save is not None:
-                    # A switch saved off closes the feature's runtime incident.
-                    await feature_after_save(node, guild, values, parent_node)
+                    # A switch saved off closes the runtime incidents of the features
+                    # it switched off; a changed role closes its features' incidents.
+                    await feature_after_save(node, guild, values, parent_node, before=old_vals)
+                if _switch_path is not None:
+                    await switch_path_after_save(node, guild, values)
                 logger.info(f"Admin {save_interaction.user} updated {node.key} in guild {guild.id}")
                 await self._audit(
                     save_interaction, guild.id, node,
@@ -1543,6 +1560,8 @@ class AdminCog(commands.Cog):
                 success = await node.clear_values(guild.id)
                 if success:
                     self._invalidate_guild_caches(guild.id)
+                    # Unsetting a stored role closes its features' runtime incidents.
+                    await feature_after_clear(node, guild, old_vals, parent_node)
                     logger.info(f"Admin {clear_interaction.user} cleared {node.key} in guild {guild.id}")
                     await self._audit(
                         clear_interaction, guild.id, node,
@@ -1773,6 +1792,10 @@ class AdminCog(commands.Cog):
                             ephemeral=True,
                         )
                         return
+                    if _feature_save is not None:
+                        # The created role replaced the stored one: its features'
+                        # runtime incidents close, as after a pick.
+                        await feature_after_save(node, guild, new_vals, parent_node, before=old_vals)
 
                 self._invalidate_guild_caches(guild.id)
                 logger.info(
@@ -3603,20 +3626,32 @@ class AdminCog(commands.Cog):
 
         A menu whose ``permission_feature`` the bot's permission manifest declares
         gets its note from the manifest instead (``feature_page_note``), which may
-        add ``permission_notices``: its warnings and its open runtime incident."""
+        add ``permission_notices``: its warnings and its open runtime incident.
+
+        A menu WITHOUT ``permission_feature`` that names
+        ``permission_incident_features`` keeps the older note and gets those
+        features' open incidents as ``permission_notices``
+        (``related_incident_notices``, 2026-12-21); without the field nothing more
+        is read or drawn."""
         feature = node_feature(node)
         if feature is not None:
             return await feature_page_note(self, node, feature, guild, toggle_state)
         warning = await self._permission_warning(node, guild, toggle_state)
         if warning is None:
-            return {"permission_warning": None}
-        url = await _grant_link(self, guild, lambda: feature_missing_permissions(node, guild))
-        if url is None:
-            return {"permission_warning": warning}
-        return {
-            "permission_warning": with_grant_sentence(warning),
-            "permission_grant_url": url,
-        }
+            note: dict = {"permission_warning": None}
+        else:
+            url = await _grant_link(self, guild, lambda: feature_missing_permissions(node, guild))
+            if url is None:
+                note = {"permission_warning": warning}
+            else:
+                note = {
+                    "permission_warning": with_grant_sentence(warning),
+                    "permission_grant_url": url,
+                }
+        related = await related_incident_notices(self, node, guild)
+        if related:
+            note["permission_notices"] = related
+        return note
 
     @staticmethod
     async def _run_toggle_callback(node: PanelNode, guild: discord.Guild, enabled: bool) -> bool:

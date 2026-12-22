@@ -837,6 +837,9 @@ def with_grant_sentence(body: str) -> str:
 _CORE_PACKAGE = "storage.permissions"
 _FACTS_MODULE = "storage.permissions.discord_facts"
 _MANIFEST_MODULE = "storage.settings.permissions"
+#: The runtime guard (2026-12-21): incident clears go through its per-key write
+#: ordering, so a clear never overtakes a record still being written in the background.
+_GUARD_MODULE = "storage.permissions.guard"
 
 #: Title of a feature page's warnings block.
 FEATURE_WARNINGS_TITLE = "Permission warnings"
@@ -1012,15 +1015,25 @@ def verdict_notice(
     missing server-wide. A refusal's button grants what the refusal lacks; a
     warnings-only verdict's button grants what the warnings lack."""
     body = verdict_body(verdict, lead=lead)
+    url = verdict_grant_link(verdict, guild, client_id, facts=facts)
+    if url is None:
+        return build_notice_layout(title, body)
+    return build_notice_layout(title, with_grant_sentence(body), link_url=url)
+
+
+def verdict_grant_link(verdict, guild: discord.Guild, client_id, *, facts=None) -> Optional[str]:
+    """The Grant permissions link ``verdict_notice`` puts on a verdict's notice, for a
+    screen that draws its own button (2026-12-21, ``PanelFlow.grant_link_for``): what
+    a refusal lacks server-wide, or what a warnings-only verdict's warnings lack. None
+    when nothing in it is fixable by a grant, there is no client id, or the bot's role
+    permissions cannot be known. ``facts`` defaults to the server's ``GuildFacts``.
+    Never raises."""
     if facts is None:
         try:
             facts = guild_facts(guild)
         except Exception:
             facts = None
-    url = _verdict_link(verdict, guild, client_id, facts, include_warnings=verdict.ok)
-    if url is None:
-        return build_notice_layout(title, body)
-    return build_notice_layout(title, with_grant_sentence(body), link_url=url)
+    return _verdict_link(verdict, guild, client_id, facts, include_warnings=verdict.ok)
 
 
 async def feature_verdict(
@@ -1083,12 +1096,28 @@ async def feature_switch_on_refusal(
         verdict = state.core.evaluate_switch_on(
             state.manifest, feature_key, state.values, {switch.path: switch.on[0]}, state.facts,
         )
+        verdict = _with_required(state.core, state.manifest, verdict, state.values,
+                                 {switch.path: switch.on[0]})
     except Exception:
         logger.exception("Permission check of %s failed in guild %s", feature_key, guild.id)
         return failure
     if verdict.ok:
         return None
     return verdict_notice("Cannot Enable", verdict, guild, cog_client_id(cog), facts=state.facts)
+
+
+def _with_required(core, manifest, verdict, old_values, new_values):
+    """``verdict`` with the ``Required`` settings this save's switch going on leaves
+    unset in front of it (the core's ``evaluate_required``, 2026-12-21): an admin picks
+    or creates the setting first. ``verdict`` itself, unchanged, when nothing is unset,
+    which is every save of a bot whose manifest declares no ``required``."""
+    check = getattr(core, "evaluate_required", None)
+    if check is None:
+        return verdict
+    required = check(manifest, old_values, new_values)
+    if required.ok:
+        return verdict
+    return core.Verdict.merge(required, verdict)
 
 
 # -- The page ----------------------------------------------------------------
@@ -1118,23 +1147,232 @@ async def _open_incidents(guild: discord.Guild) -> list:
     return [doc for doc in docs or () if isinstance(doc, Mapping) and doc.get("feature")]
 
 
-async def clear_feature_incident(guild: discord.Guild, feature_key: str) -> None:
-    """Close ``feature_key``'s open incident in this server. Never raises."""
+def _is_per_target(feature_key: str, manifest=None) -> bool:
+    """True when ``feature_key`` keeps its incidents per target (``Feature.per_target``,
+    2026-12-21). False without a manifest or on any failure."""
+    try:
+        manifest = manifest if manifest is not None else permission_manifest()
+        return bool(manifest is not None and manifest.is_per_target(feature_key))
+    except Exception:
+        return False
+
+
+async def clear_feature_incident(guild: discord.Guild, feature_key: str, target=None) -> None:
+    """Close ``feature_key``'s open incident in this server. Never raises.
+
+    ``target`` (2026-12-21): only that target's record of a ``per_target`` feature.
+    Without it, such a feature closes EVERY record it has (``clear_every_target``),
+    since the caller is closing the feature; any other feature its one record, as
+    before."""
     store = _incident_store()
     if store is None:
         return
     try:
-        await store.clear(guild.id, feature_key)
+        if target is not None:
+            await store.clear(guild.id, feature_key, target=target)
+        elif _is_per_target(feature_key) and callable(getattr(store, "clear_every_target", None)):
+            await store.clear_every_target(guild.id, feature_key)
+        else:
+            await store.clear(guild.id, feature_key)
     except Exception:
         logger.warning("Could not clear the %s incident in guild %s", feature_key, guild.id, exc_info=True)
 
 
+def permission_guard():
+    """The storage engine's runtime guard (``storage.permissions.guard``), or None."""
+    return _optional_module(_GUARD_MODULE)
+
+
+async def _clear_incident_keys(guild: discord.Guild, keys) -> None:
+    """Close each of ``keys``' incidents in this server through the bot's
+    ``PERMISSION_INCIDENTS`` store, in order through the runtime guard's per-key write
+    ordering (directly when the guard cannot be imported). Nothing without the store.
+    Never raises."""
+    keys = list(dict.fromkeys(keys or ()))
+    if not keys:
+        return
+    store = _incident_store()
+    if store is None:
+        return
+    guard = permission_guard()
+    if guard is None:
+        for key in keys:
+            await clear_feature_incident(guild, key)
+        return
+    # A per-target feature (2026-12-21) closes every target: the guard reads that from
+    # the manifest handed here (the call is unchanged for every other feature).
+    manifest = permission_manifest()
+    keyed = {"manifest": manifest} if any(_is_per_target(k, manifest) for k in keys) else {}
+    try:
+        await guard.clear_incidents(guild, keys, store=store, **keyed)
+    except Exception:
+        logger.warning("Could not clear the %s incidents in guild %s", keys, guild.id, exc_info=True)
+
+
+def _switch_off_keys(manifest, path: str, value, fallback: Optional[str] = None) -> list:
+    """The features whose incident closes when ``value`` is saved at ``path``
+    (``Manifest.incidents_cleared_by_switch``), or ``[fallback]`` when the manifest
+    cannot say. Never raises."""
+    try:
+        return list(manifest.incidents_cleared_by_switch(path, value))
+    except Exception:
+        logger.warning("Could not read the features of switch %s", path, exc_info=True)
+        return [fallback] if fallback else []
+
+
+async def clear_switch_off_incidents(guild: discord.Guild, path: str, value) -> list:
+    """A switch saved OFF closes the incidents of every feature it switched off
+    (2026-12-21, owner ruling): ``Manifest.incidents_cleared_by_switch(path, value)``,
+    every feature with a ``when`` switch at ``path`` that ``value`` leaves off, except
+    those that ``keep_incident_when_off``. Nothing when ``value`` turns it on, or without
+    a manifest. Call only after the save went through. Returns the keys; never raises."""
+    manifest = permission_manifest()
+    if manifest is None or not path:
+        return []
+    keys = _switch_off_keys(manifest, path, value)
+    await _clear_incident_keys(guild, keys)
+    return keys
+
+
+async def clear_role_change_incidents(guild: discord.Guild, setting: str, before, after) -> list:
+    """A CHANGED role setting closes its features' incidents (2026-12-21, owner ruling):
+    ``Manifest.incidents_cleared_by_role(setting)``, each feature whose ``RoleNeed``
+    reads it plus each naming it in ``cleared_by``. ``before`` / ``after`` are compared
+    as sets of ids, so a reorder or the same id as text and as a number is no change.
+    Nothing without a manifest. Call only after the save went through. Returns the
+    keys; never raises."""
+    manifest = permission_manifest()
+    core = permission_core()
+    if manifest is None or core is None or not setting:
+        return []
+    try:
+        if not core.ids_changed(before, after, manifest.ids_mode(setting)):
+            return []
+        keys = list(manifest.incidents_cleared_by_role(setting))
+    except Exception:
+        logger.warning("Could not read the features of role setting %s", setting, exc_info=True)
+        return []
+    await _clear_incident_keys(guild, keys)
+    return keys
+
+
 async def clear_node_incident(node: PanelNode, guild: discord.Guild, parent: Optional[PanelNode] = None) -> None:
-    """Switching ``node``'s feature off through the panel closes its incident. A
-    no-op for a node without ``permission_feature``."""
+    """Switching ``node``'s feature off through the panel (its toggle) closes the
+    incidents of every feature that switch turns off (2026-12-21,
+    ``Manifest.incidents_cleared_by_switch`` over the toggle's switch,
+    ``_toggle_switch``): the node's own feature, and any other feature switched by the
+    same path that does not ``keep_incident_when_off``. A feature with no switch closes
+    only its own. A no-op for a node without ``permission_feature``."""
     key = node_feature(node, parent)
-    if key is not None:
-        await clear_feature_incident(guild, key)
+    if key is None:
+        return
+    manifest = permission_manifest()
+    keys = [key]
+    try:
+        switch = _toggle_switch(manifest.feature(key), node)
+    except Exception:
+        logger.warning("Could not read the switch of %s", key, exc_info=True)
+        switch = None
+    if switch is not None:
+        keys = _switch_off_keys(manifest, switch.path, False, fallback=key)
+    await _clear_incident_keys(guild, keys)
+
+
+def _incident_target(incident: Mapping) -> Optional[str]:
+    """The target of an incident record (2026-12-21), or None for a feature's one
+    record."""
+    raw = incident.get("target")
+    if raw is None:
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
+def _target_object(guild: discord.Guild, target: str) -> tuple[Optional[str], Any]:
+    """``("role", role)``, else ``("channel", channel)``, for what ``target`` names in
+    this server, or ``(None, None)``. Never raises (a failed read is ``(None, None)``,
+    and ``_target_gone`` then says "cannot tell")."""
+    tid = _as_id(target)
+    if tid is None:
+        return None, None
+    try:
+        role = guild.get_role(tid)
+        if role is not None:
+            return "role", role
+        getter = getattr(guild, "get_channel_or_thread", None) or getattr(guild, "get_channel", None)
+        channel = getter(tid) if getter is not None else None
+    except Exception:
+        return "unreadable", None
+    return ("channel", channel) if channel is not None else (None, None)
+
+
+def _target_gone(guild: discord.Guild, target: str) -> bool:
+    """True when this server is readable and has neither a role nor a channel ``target``
+    (deleted since the record was written). False when that cannot be told."""
+    if getattr(guild, "unavailable", False) or _as_id(target) is None:
+        return False
+    return _target_object(guild, target)[0] is None
+
+
+def _target_label(guild: discord.Guild, target: str) -> str:
+    """How a panel names an incident's target: a role as **@name** (the verdict texts'
+    form, never a mention, so nothing pings), a channel as its mention, else its id."""
+    kind, found = _target_object(guild, target)
+    if kind == "role":
+        return f"**@{discord.utils.escape_markdown(str(getattr(found, 'name', '')))}**"
+    if kind == "channel":
+        return f"<#{target}>"
+    return f"the role or channel `{target}`"
+
+
+async def _current_targets(guild: discord.Guild, feature_key: str) -> Optional[set]:
+    """The targets ``feature_key`` can still act on in this server, from the bot's
+    optional ``PERMISSION_TARGETS`` binding (async ``(guild_id, feature_key) ->
+    iterable of ids | None``, 2026-12-21), as text; None without the binding, when it
+    answers None (cannot tell), or on any failure (logged)."""
+    reader = _seam_binding("PERMISSION_TARGETS")
+    if not callable(reader):
+        return None
+    try:
+        found = await reader(guild.id, feature_key)
+    except Exception:
+        logger.warning("PERMISSION_TARGETS failed for %s in guild %s", feature_key, guild.id, exc_info=True)
+        return None
+    if found is None:
+        return None
+    try:
+        return {str(t).strip() for t in found if t is not None and str(t).strip()}
+    except Exception:
+        logger.warning("PERMISSION_TARGETS answered something unreadable for %s", feature_key, exc_info=True)
+        return None
+
+
+async def _feature_incidents(guild: discord.Guild, feature, key: str, open_docs: list) -> list:
+    """The open incident records of ``key`` to draw, in record order.
+
+    A feature without ``per_target``: its first record or nothing, exactly as before.
+    A ``per_target`` feature (2026-12-21): every record of it, each target on its own,
+    after closing each target record whose target is gone (``_target_gone``: a role or
+    channel deleted since) or that the bot no longer acts on (not among
+    ``PERMISSION_TARGETS``, when the bot provides it: a role button taken out of the
+    uploaded content). Nothing would ever close those records otherwise: nobody can
+    press a button for a role that is not offered."""
+    if not getattr(feature, "per_target", False):
+        first = next((doc for doc in open_docs if doc.get("feature") == key), None)
+        return [first] if first is not None else []
+    docs = [doc for doc in open_docs if doc.get("feature") == key]
+    if not any(_incident_target(doc) is not None for doc in docs):
+        return docs
+    current = await _current_targets(guild, key)
+    kept: list = []
+    for doc in docs:
+        target = _incident_target(doc)
+        if target is not None and (_target_gone(guild, target)
+                                   or (current is not None and target not in current)):
+            await clear_feature_incident(guild, key, target=target)
+            continue
+        kept.append(doc)
+    return kept
 
 
 def _lacking_now(core, facts, names) -> Optional[list]:
@@ -1163,18 +1401,26 @@ async def _incident_block(state: _FeatureState, feature, incident: Mapping, verd
     bot's server-wide permissions cannot judge. A record without ``server_scope``
     reads as not server-wide. An incident whose text the page note already shows
     (``shown``, the verdict the page note was drawn from; ``verdict`` when not
-    given) is not repeated."""
+    given) is not repeated.
+
+    A target's record (a ``per_target`` feature, 2026-12-21) is re-checked and closed
+    on its own by the same rule, and its block names the target
+    (``_target_label``)."""
+    target = _incident_target(incident) if getattr(feature, "per_target", False) else None
     names = [n for n in incident.get("missing") or () if isinstance(n, str)]
     lacking = _lacking_now(state.core, state.facts, names)
     if verdict.ok and names and lacking == [] and incident.get("server_scope") is True:
-        await clear_feature_incident(guild, state.key)
+        await clear_feature_incident(guild, state.key, target=target)
         return None
     text = str(incident.get("text") or "").strip()
     shown_problems = (shown if shown is not None else verdict).problems
     if text and text in {p.text for p in shown_problems}:
         return None
     label = getattr(feature, "label", "") or state.key
-    body = f"**{label}** stopped working the last time it ran."
+    if target is not None:
+        body = f"**{label}** stopped working for {_target_label(guild, target)} the last time it ran."
+    else:
+        body = f"**{label}** stopped working the last time it ran."
     if text:
         body = f"{body}\n\n{text}"
     url = None
@@ -1198,7 +1444,9 @@ async def feature_page_note(
     server-wide, and ``permission_notices``: the warnings block, then the open
     incident's block (``_incident_block``). Off (its toggle, or its manifest
     switches): nothing, and an open incident is closed, since an off feature does
-    not run. A read that fails draws nothing, so a page is never lost to it:
+    not run, unless the feature ``keep_incident_when_off`` (2026-12-21; it then stays
+    on the panel home's "Needs attention" line). A read that fails draws nothing, so
+    a page is never lost to it:
     ``{"permission_warning": None}``, exactly what the older note returns.
 
     ``node.permission_incident_features`` adds, on or off, a block for each of
@@ -1212,9 +1460,12 @@ async def feature_page_note(
     try:
         feature = state.manifest.feature(feature_key)
         open_docs = await _open_incidents(guild)
-        incident = next((doc for doc in open_docs if doc.get("feature") == feature_key), None)
         if toggle_state is False or not feature.is_on(state.values):
-            if incident is not None:
+            # A feature that ``keep_incident_when_off`` (2026-12-21) keeps it: switching
+            # off does not close it, so an off page does not either. A per-target
+            # feature closes every target (``clear_feature_incident``).
+            open_own = any(doc.get("feature") == feature_key for doc in open_docs)
+            if open_own and not getattr(feature, "keep_incident_when_off", False):
                 await clear_feature_incident(guild, feature_key)
             related = await _related_incident_blocks(node, feature_key, open_docs, guild,
                                                      client_id, shown=None)
@@ -1237,7 +1488,7 @@ async def feature_page_note(
             if url:
                 body = with_grant_sentence(body)
             notices.append((f"**{FEATURE_WARNINGS_TITLE}**\n\n{body}", url))
-        if incident is not None:
+        for incident in await _feature_incidents(guild, feature, feature_key, open_docs):
             block = await _incident_block(state, feature, incident, verdict, guild, client_id)
             if block is not None:
                 notices.append(block)
@@ -1251,12 +1502,41 @@ async def feature_page_note(
     return note
 
 
-async def _related_incident_blocks(node: PanelNode, feature_key: str, open_docs: list,
+async def related_incident_notices(cog, node: PanelNode,
+                                   guild: discord.Guild) -> list[tuple[str, Optional[str]]]:
+    """The ``permission_notices`` of a menu WITHOUT ``permission_feature`` that names
+    ``permission_incident_features`` (2026-12-21, opt-in): only the blocks of those
+    features' open incidents (``_related_incident_blocks``), each re-checked live and
+    closed by the same rules as on a feature page. The menu's ``permission_warning``
+    stays whatever the older note gives.
+
+    Empty, with nothing read, for a menu with a ``permission_feature`` (its feature
+    page draws them) or without the field. Empty without a manifest,
+    ``PERMISSION_VALUES``, the core or an incident store, and on any failure (logged),
+    so a page is never lost to it."""
+    if getattr(node, "permission_feature", None):
+        return []
+    if not (getattr(node, "permission_incident_features", ()) or ()):
+        return []
+    if permission_manifest() is None or _seam_binding("PERMISSION_VALUES") is None or permission_core() is None:
+        return []
+    try:
+        open_docs = await _open_incidents(guild)
+        return await _related_incident_blocks(node, None, open_docs, guild,
+                                              cog_client_id(cog), shown=None)
+    except Exception:
+        logger.exception("Permission incidents of menu %s failed in guild %s",
+                         getattr(node, "key", "?"), guild.id)
+        return []
+
+
+async def _related_incident_blocks(node: PanelNode, feature_key: Optional[str], open_docs: list,
                                    guild: discord.Guild, client_id, *,
                                    shown) -> list[tuple[str, Optional[str]]]:
     """The blocks of the open incidents of ``node.permission_incident_features``
     (empty by default), in that order, each by ``_incident_block`` under its own
-    feature's label.
+    feature's label. ``feature_key`` is the page's own feature (skipped in the
+    list), None on a menu without one (``related_incident_notices``).
 
     The recheck reads each feature as if its own switches were on (its needs on
     its stored settings, as a picker save does), because it is shown while the
@@ -1275,8 +1555,7 @@ async def _related_incident_blocks(node: PanelNode, feature_key: str, open_docs:
                 getattr(node, "key", "?"), key,
             )
             continue
-        incident = next((doc for doc in open_docs if doc.get("feature") == key), None)
-        if incident is None:
+        if not any(doc.get("feature") == key for doc in open_docs):
             continue
         try:
             state = await _feature_state(key, guild)
@@ -1288,13 +1567,16 @@ async def _related_incident_blocks(node: PanelNode, feature_key: str, open_docs:
                 if not switch.is_on(forced.get(switch.path)):
                     forced[switch.path] = switch.on[0]
             verdict = state.core.evaluate(state.manifest, key, forced, state.facts)
-            block = await _incident_block(state, related, incident, verdict, guild, client_id,
-                                          shown=shown if shown is not None else state.core.Verdict())
+            # One block per record: a per-target feature's targets each get their own
+            # (2026-12-21); any other feature has one record, as before.
+            for incident in await _feature_incidents(guild, related, key, open_docs):
+                block = await _incident_block(state, related, incident, verdict, guild, client_id,
+                                              shown=shown if shown is not None else state.core.Verdict())
+                if block is not None:
+                    blocks.append(block)
         except Exception:
             logger.exception("Permission incident of %s failed in guild %s", key, guild.id)
             continue
-        if block is not None:
-            blocks.append(block)
     return blocks
 
 
@@ -1302,25 +1584,48 @@ async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
     """The panel home's "Needs attention" line: every feature of this server with
     an open runtime incident, by its manifest label (its key when the manifest no
     longer has it). None without incidents, a manifest or an incident store, and
-    on any failure. A feature's page closes an incident that is resolved."""
+    on any failure. A feature's page closes an incident that is resolved.
+
+    A ``per_target`` feature (2026-12-21) names each open target after its label,
+    ``**Info Board** (**@Members**, **@Gamers**)``; a target whose role or channel is
+    gone is left out (its page closes it). Every other feature reads as before."""
     if _seam_binding("PERMISSION_INCIDENTS") is None:
         return None
     manifest = permission_manifest()
     if manifest is None:
         return None
     labels: list[str] = []
+    targets: dict[str, list[str]] = {}
     try:
         for doc in await _open_incidents(guild):
             key = str(doc.get("feature"))
             feature = manifest.features.get(key)
-            labels.append(getattr(feature, "label", "") or key)
+            label = getattr(feature, "label", "") or key
+            target = _incident_target(doc) if getattr(feature, "per_target", False) else None
+            if target is None:
+                labels.append(label)
+                continue
+            if _target_gone(guild, target):
+                continue
+            labels.append(label)
+            targets.setdefault(label, [])
+            named = _target_label(guild, target)
+            if named not in targets[label]:
+                targets[label].append(named)
     except Exception:
         logger.warning("Could not list the features needing attention", exc_info=True)
         return None
     labels = list(dict.fromkeys(label for label in labels if label))
     if not labels:
         return None
-    names = ", ".join(f"**{label}**" for label in labels)
+
+    def _entry(label: str) -> str:
+        named = targets.get(label)
+        if not named:
+            return f"**{label}**"
+        return f"**{label}** ({', '.join(named)})"
+
+    names = ", ".join(_entry(label) for label in labels)
     where = "Open it below" if len(labels) == 1 else "Open each one below"
     return (
         f"**Needs attention:** {names} stopped working for a missing permission. "
@@ -1393,7 +1698,8 @@ async def feature_save_refusal(
     several items names EVERY item refused, each text once, in pick order.
     An access-role setting (a ``grant_access`` need, such as Panel Access Roles)
     is titled "Invalid Selection" (``ACCESS_ROLE_SAVE_TITLE``), the title its
-    older validator used; its text is unchanged.
+    older validator used; its text is unchanged. A refusal a channel need words itself
+    (``ChannelNeed.refusal``, 2026-12-21) is titled with its declared ``title``.
 
     An empty pick (a clear) is never refused. ``title`` replaces the title and
     ``lead`` goes before the text (the Create button's "Created but not saved").
@@ -1417,6 +1723,8 @@ async def feature_save_refusal(
             verdict = state.core.evaluate_switch_on(
                 state.manifest, feature_key, state.values, {setting: picked}, state.facts,
             )
+            verdict = _with_required(state.core, state.manifest, verdict, state.values,
+                                     {setting: picked})
             default_title = "Cannot Enable"
         else:
             merged = dict(state.values)
@@ -1430,6 +1738,10 @@ async def feature_save_refusal(
                 ACCESS_ROLE_SAVE_TITLE if _is_access_setting(state.manifest, setting)
                 else "Permission Issue"
             )
+            # A need's own words carry their own title (``Refusal.title``, 2026-12-21).
+            declared = {getattr(p, "title", None) for p in verdict.problems}
+            if len(declared) == 1 and None not in declared:
+                default_title = declared.pop()
     except Exception:
         logger.exception("Permission check of %s failed in guild %s", feature_key, guild.id)
         return failure
@@ -1442,21 +1754,107 @@ async def feature_save_refusal(
 
 async def feature_after_save(
     node: PanelNode, guild: discord.Guild, values: list, parent: Optional[PanelNode] = None,
+    *, before=None,
 ) -> None:
-    """After a picker save: a save that switched the feature OFF (an on/off option
-    naming one of its switches) closes its incident. A no-op otherwise."""
+    """After a picker save that went through (a node naming its ``permission_setting``):
+
+    - a save that switched the feature OFF (an on/off option naming one of its switches)
+      closes the incidents of every feature that switch turns off, except those that
+      ``keep_incident_when_off`` (``clear_switch_off_incidents``; the node's own feature
+      among them);
+    - ``before`` given (2026-12-21, the stored value before the save): a CHANGED role
+      setting closes the incidents of its features (``clear_role_change_incidents``).
+      A setting no ``RoleNeed`` reads and no feature names in ``cleared_by`` closes
+      nothing.
+
+    A no-op for a node without the field."""
     key = save_feature(node, parent)
     if key is None:
         return
+    setting = node.permission_setting
     try:
         feature = permission_manifest().feature(key)
-        switch = next((s for s in feature.when if s.path == node.permission_setting), None)
-        if switch is None or switch.is_on(list(values or [])):
-            return
+        switch = next((s for s in feature.when if s.path == setting), None)
     except Exception:
         logger.warning("Could not read the switch of %s", key, exc_info=True)
         return
-    await clear_feature_incident(guild, key)
+    if switch is not None:
+        if not switch.is_on(list(values or [])):
+            keys = _switch_off_keys(permission_manifest(), setting, list(values or []), fallback=key)
+            await _clear_incident_keys(guild, keys)
+        return
+    if before is not None:
+        await clear_role_change_incidents(guild, setting, list(before), list(values or []))
+
+
+async def feature_after_clear(
+    node: PanelNode, guild: discord.Guild, before: list, parent: Optional[PanelNode] = None,
+) -> None:
+    """After a picker's Clear went through (2026-12-21): unsetting a stored role is a
+    change, so its features' incidents close (``clear_role_change_incidents``). A no-op
+    for a node without ``permission_setting`` and for a setting no role need reads."""
+    if save_feature(node, parent) is None:
+        return
+    await clear_role_change_incidents(guild, node.permission_setting, list(before or []), [])
+
+
+# -- One switch that starts several features (2026-12-21) -------------------
+
+def switch_path(node: PanelNode) -> Optional[str]:
+    """The manifest switch path an on/off option saves (``PanelNode.permission_switch``),
+    or None when the node has none or the bot has no manifest, ``PERMISSION_VALUES`` or
+    the core (nothing is read then)."""
+    path = getattr(node, "permission_switch", None)
+    if not path:
+        return None
+    if permission_manifest() is None or _seam_binding("PERMISSION_VALUES") is None or permission_core() is None:
+        return None
+    return path
+
+
+async def switch_path_refusal(
+    cog, node: PanelNode, guild: discord.Guild, values: list,
+) -> Optional[discord.ui.LayoutView]:
+    """The "Cannot Enable" notice for saving ``values`` to an on/off option with
+    ``permission_switch``, or None to let it through.
+
+    The core's ``evaluate_switch_path_on``: only off to on, against what is stored; every
+    feature the switch starts (``Manifest.switch_check_features``) is checked with the
+    switch on and its other settings as stored, so one whose other switches are off
+    needs nothing. The text of every problem once, and the Grant permissions link for
+    what is missing server-wide. A read or check that fails refuses with the engine's
+    failure notice, since the switch could not be checked."""
+    path = switch_path(node)
+    if path is None:
+        return None
+    failure = build_failure_notice_layout("Failed to save", f"Could not save **{node.label}**.")
+    core = permission_core()
+    manifest = permission_manifest()
+    reader = _seam_binding("PERMISSION_VALUES")
+    try:
+        facts = guild_facts(guild)
+        if facts is None:
+            return failure
+        manifest.ensure_valid()
+        stored = await reader(guild.id, core.switch_path_settings(manifest, path))
+        verdict = core.evaluate_switch_path_on(manifest, path, dict(stored or {}), list(values or []), facts)
+        verdict = _with_required(core, manifest, verdict, dict(stored or {}),
+                                 {path: list(values or [])})
+    except Exception:
+        logger.exception("Permission check of switch %s failed in guild %s", path, guild.id)
+        return failure
+    if verdict.ok:
+        return None
+    return verdict_notice("Cannot Enable", verdict, guild, cog_client_id(cog), facts=facts)
+
+
+async def switch_path_after_save(node: PanelNode, guild: discord.Guild, values: list) -> None:
+    """After a save to an on/off option with ``permission_switch`` went through: saved
+    off, the incidents of every feature it switched off close
+    (``clear_switch_off_incidents``). Never raises."""
+    path = switch_path(node)
+    if path is not None:
+        await clear_switch_off_incidents(guild, path, list(values or []))
 
 
 # -- Slash-command gate ------------------------------------------------------

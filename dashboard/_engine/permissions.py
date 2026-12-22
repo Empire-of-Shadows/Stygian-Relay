@@ -566,6 +566,15 @@ def _lacking_now(server: Optional[int], names: Iterable[str]) -> List[str]:
     return [n for n in dict.fromkeys(names) if is_known(n) and not has(server, n)]
 
 
+def _record_target(record: Mapping[str, Any]) -> Optional[str]:
+    """The target of an incident record (a per-target feature's, 2026-12-21), or None."""
+    raw = record.get("target")
+    if raw is None or isinstance(raw, bool):
+        return None
+    text = str(raw).strip()
+    return text or None
+
+
 def make_permission_router(*, guild_admin: Callable[..., Any],
                            incidents_collection: Callable[[], Any],
                            manifest_getter: Callable[[], Manifest]) -> APIRouter:
@@ -587,7 +596,13 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
     permission granted since is not offered again; None when nothing is lacking, the
     bot's permissions or role cannot be read, or there is no client id. Nothing else of
     the stored record (its id, the call-site note, timestamps other than ``last_seen``)
-    is sent."""
+    is sent.
+
+    A target's record (a ``per_target`` feature, 2026-12-21: one record per role a role
+    button hands out) also carries ``target`` (the role id, text) and ``target_name``
+    (the role's name, None when the role is gone or the role list cannot be read), so a
+    dashboard can show each target on its own. Every other record has neither key. The
+    route still only reads: a gone target's record stays until the panel closes it."""
     router = APIRouter(tags=["permissions"])
 
     @router.get("/guilds/{guild_id}/permission-incidents")
@@ -605,7 +620,10 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
             logger.warning("Permission manifest unavailable (%s)", type(exc).__name__)
             manifest = None
 
-        facts = await dashboard_facts(gid, need_roles=False, need_channels=False)
+        # A target's record (a per-target feature, 2026-12-21) names its role, read from
+        # the same role list the bot's permissions come from (no extra request).
+        targeted = any(isinstance(r, Mapping) and _record_target(r) is not None for r in records)
+        facts = await dashboard_facts(gid, need_roles=targeted, need_channels=False)
         entries: List[Dict[str, Any]] = []
         lacking: List[str] = []
         for record in records:
@@ -617,7 +635,7 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
             missing = _names(record.get("missing"))
             still = _lacking_now(facts.server, missing)
             lacking += still
-            entries.append({
+            entry = {
                 "feature": key,
                 "label": _feature_label(manifest, key),
                 "text": str(record.get("text") or ""),
@@ -625,7 +643,13 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
                 "last_seen": _as_int(record.get("last_seen")),
                 "count": _as_int(record.get("count")) or 0,
                 "fixable_by_grant": bool(still),
-            })
+            }
+            target = _record_target(record)
+            if target is not None:
+                role = facts.roles.get(target) if facts.roles_known else None
+                entry["target"] = target
+                entry["target_name"] = role.name if role is not None else None
+            entries.append(entry)
         entries.sort(key=lambda e: e["last_seen"] or 0, reverse=True)
 
         link = None

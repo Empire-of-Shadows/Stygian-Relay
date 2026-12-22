@@ -17,6 +17,9 @@ Discord-free, so a dashboard can import it::
         Manifest, Feature, Switch, ChannelNeed, RoleNeed,     # the declaration
         evaluate, evaluate_switch_on, evaluate_action,       # the checks
         evaluate_setting,                                    # one picker's save
+        evaluate_switch_path_on, switch_path_settings,       # one switch, several features
+        Refusal, ids_changed,                                # a need's own words; role changes
+        Required, evaluate_required,                         # a setting a switch needs first
         Verdict, Problem, RoleFacts, StaticFacts, grant_url, # the answers and facts
         PermissionIncidents,                                 # runtime failures
         PERMISSION_BITS, BASELINE, bits_of, names_of, display, has,
@@ -26,6 +29,7 @@ The bot side (imports discord.py, so it is NOT imported here)::
 
     from storage.permissions.discord_facts import GuildFacts, run_guarded, GuardResult
     from storage.permissions.guard import guarded, clear_incident, note_refusal, GuardRefused
+    from storage.permissions.guard import clear_role_incidents, clear_switched_off_incidents
 
 ``guard`` is ``run_guarded`` with the bot's seam manifest and incident store filled in
 (2026-12-21).
@@ -59,12 +63,16 @@ from .evaluate import (
     escape_markdown,
     evaluate,
     evaluate_action,
+    evaluate_required,
     evaluate_setting,
     evaluate_switch_on,
+    evaluate_switch_path_on,
     grant_url,
     join_permission_problems,
+    refusal_text,
     server_permission_text,
     server_permissions_text,
+    switch_path_settings,
 )
 from .incidents import PermissionIncidents, incident_id
 from .manifest import (
@@ -72,8 +80,11 @@ from .manifest import (
     Feature,
     Manifest,
     ManifestError,
+    Refusal,
+    Required,
     RoleNeed,
     Switch,
+    ids_changed,
     read_ids,
     read_path,
 )
@@ -104,20 +115,27 @@ __all__ = [
     "escape_markdown",
     "evaluate",
     "evaluate_action",
+    "evaluate_required",
     "evaluate_setting",
     "evaluate_switch_on",
+    "evaluate_switch_path_on",
     "grant_url",
     "join_permission_problems",
+    "refusal_text",
     "server_permission_text",
     "server_permissions_text",
+    "switch_path_settings",
     "PermissionIncidents",
     "incident_id",
     "ChannelNeed",
     "Feature",
     "Manifest",
     "ManifestError",
+    "Refusal",
+    "Required",
     "RoleNeed",
     "Switch",
+    "ids_changed",
     "read_ids",
     "read_path",
 ]

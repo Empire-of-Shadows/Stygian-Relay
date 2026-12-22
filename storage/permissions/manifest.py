@@ -62,6 +62,37 @@ class Switch:
             return False
 
 
+#: The placeholders a ``Refusal`` text may use (``str.format`` fields).
+REFUSAL_FIELDS: frozenset[str] = frozenset({"channel", "permissions", "feature"})
+
+
+@dataclass(frozen=True)
+class Refusal:
+    """A need's own words for a refused picker save (2026-12-21, owner ruling: one engine
+    with responses per setting, per permission and per bot, instead of a bot-owned check).
+
+    Set on a ``ChannelNeed`` as ``refusal``. Only ``evaluate_setting`` (a picker save, in
+    the panel and the dashboard) reads it; ``evaluate``, ``evaluate_switch_on`` and the
+    runtime guard keep the standard text, so a switch going on still says "The bot is
+    missing permissions in <#channel>".
+
+    ``text`` is a ``str.format`` template with ``{channel}`` (the channel mention,
+    ``<#id>``), ``{permissions}`` (the missing permissions in bold, in the channel
+    settings' wording, comma separated) and ``{feature}`` (the feature's label). Write a
+    literal brace as ``{{`` or ``}}``. ``title`` is the notice title a panel shows for it
+    ("" keeps the caller's own title).
+
+    Said alone and last: a save whose setting has any other problem shows only those, and
+    the declared refusal appears once nothing else is refused, which is the order the
+    older bot-owned checks had (their declared permissions first, the conditional need
+    after). The problem keeps the need's missing names, so the Grant permissions link
+    covers it when the bot lacks them server-wide.
+    """
+
+    text: str
+    title: str = ""
+
+
 @dataclass(frozen=True)
 class ChannelNeed:
     """The channel(s) stored at ``setting`` need ``perms``; ``optional`` are warned about,
@@ -70,6 +101,8 @@ class ChannelNeed:
     ``ids`` says where the ids sit in the stored value: ``value`` (one id or a list of
     ids), ``keys`` (a dict keyed by channel id) or ``values`` (a dict whose values are
     channel ids, or lists of them). ``label`` names the setting for an admin.
+    ``refusal`` (2026-12-21, default None: the standard text) words a picker save refused
+    for ``perms`` in this need's own way (``Refusal``).
     """
 
     setting: str
@@ -77,6 +110,37 @@ class ChannelNeed:
     optional: tuple[str, ...] = ()
     ids: IdsMode = "value"
     label: str = ""
+    refusal: Optional[Refusal] = None
+
+
+#: The placeholders a ``Required`` text may use (``str.format`` fields).
+REQUIRED_FIELDS: frozenset[str] = frozenset({"feature", "label"})
+
+
+@dataclass(frozen=True)
+class Required:
+    """A setting a switch needs before it may go ON (2026-12-21, owner ruling: an
+    admin picks or creates the role a feature hands out, the bot never creates it, and
+    the refusal is the engine's, declared once, so the panel and the dashboard say the
+    same thing).
+
+    Set on a ``Feature`` as ``required``. ``setting`` is the dotted path that must hold
+    an id (read with ``ids``, as a channel or role need reads it); ``label`` names it
+    for an admin (the panel node's label); ``switches`` are the feature's ``when``
+    switch paths whose going on (off to on, in one save) is refused while ``setting``
+    is unset. A switch already on, or another switch of the feature going on, is never
+    refused by it (``evaluate_required``).
+
+    ``text`` is a ``str.format`` template with ``{feature}`` (the feature's label) and
+    ``{label}``; "" uses the engine's ``evaluate.REQUIRED_TEXT``. Write a literal brace
+    as ``{{`` or ``}}``.
+    """
+
+    setting: str
+    label: str
+    switches: tuple[str, ...]
+    ids: IdsMode = "value"
+    text: str = ""
 
 
 @dataclass(frozen=True)
@@ -107,6 +171,32 @@ class Feature:
     ``requires``: keys of other features whose needs also apply while this one does (a
     shared channel configuration, a nested role menu). Their own ``when`` is not consulted:
     this feature being on is what makes them needed.
+
+    Switches and incidents (2026-12-21, owner rulings; every default keeps the older
+    behaviour):
+
+    - ``rechecked_by``: switch paths that are NOT in ``when`` but whose going on starts
+      this feature's work, so switching one on re-checks the feature
+      (``Manifest.switch_check_features``). TheCodex's Thread Auto-Create re-checks the
+      Announcement Channel without gating the page's note on it.
+    - ``runtime_only``: only the runtime guard checks this feature. No switch going on
+      checks it (``switch_check_features``) and no picker save of another feature's
+      setting does (``evaluate_setting``), for a need the manifest cannot express exactly
+      (a need that applies only while a setting is left empty). No bot uses it since
+      TheCodex's Whitelist Role Creation was retired (2026-12-21).
+    - ``cleared_by``: settings whose change closes this feature's runtime incident, beside
+      the role settings its own ``RoleNeed``s read (``Manifest.incidents_cleared_by_role``).
+    - ``keep_incident_when_off``: switching the feature off does NOT close its incident
+      (``Manifest.incidents_cleared_by_switch``), for a runtime action the switch itself
+      drives on Disable too (TheHost's Counting Channel Lock and the counting roles).
+    - ``per_target`` (2026-12-21, owner ruling "notice per role"): the runtime incident
+      is kept per TARGET, the role a guarded call acts on, instead of one per feature:
+      one record per (server, feature, target), a success closes only its own target's
+      record, and the panel shows each open target on its own. For a feature handing
+      out roles that live in uploaded content rather than in settings (TheCodex's Info
+      Board and Guide role buttons), where one role working says nothing about another.
+    - ``required`` (2026-12-21): settings a switch needs before it may go on
+      (``Required``), refused by ``evaluate_required``.
     """
 
     key: str
@@ -117,17 +207,25 @@ class Feature:
     channels: tuple[ChannelNeed, ...] = ()
     roles: tuple[RoleNeed, ...] = ()
     requires: tuple[str, ...] = ()
+    rechecked_by: tuple[str, ...] = ()
+    runtime_only: bool = False
+    cleared_by: tuple[str, ...] = ()
+    keep_incident_when_off: bool = False
+    per_target: bool = False
+    required: tuple[Required, ...] = ()
 
     def is_on(self, values: Mapping[str, Any]) -> bool:
         """True when every ``when`` switch is on in ``values`` (always, without switches)."""
         return all(switch.is_on(values.get(switch.path)) for switch in self.when)
 
     def settings(self) -> list[str]:
-        """The dotted paths this feature reads (its switches, channels and roles), in
-        declaration order, without duplicates. Not the required features' paths."""
+        """The dotted paths this feature reads (its switches, channels, roles and
+        ``required`` settings), in declaration order, without duplicates. Not the
+        required features' paths."""
         paths = [s.path for s in self.when]
         paths += [c.setting for c in self.channels]
         paths += [r.setting for r in self.roles]
+        paths += [r.setting for r in self.required]
         return list(dict.fromkeys(paths))
 
 
@@ -197,6 +295,17 @@ class Manifest:
                     problems.append(f"{where}: a channel need with no setting")
                 if need.ids not in ID_MODES:
                     problems.append(f"{where} channel {need.setting!r}: unknown ids mode {need.ids!r}")
+                if need.refusal is not None:
+                    problems += _refusal_problems(f"{where} channel {need.setting!r}", need.refusal)
+            for name, paths in (("rechecked_by", feature.rechecked_by),
+                                ("cleared_by", feature.cleared_by)):
+                if isinstance(paths, str):
+                    problems.append(f"{where} {name}: must be a tuple of paths, not the string {paths!r}")
+                elif any(not isinstance(p, str) or not p for p in paths):
+                    problems.append(f"{where} {name}: an empty or non-text path")
+            if not isinstance(feature.per_target, bool):
+                problems.append(f"{where}: per_target must be True or False")
+            problems += _required_problems(where, feature)
             for need in feature.roles:
                 if not need.setting:
                     problems.append(f"{where}: a role need with no setting")
@@ -294,6 +403,127 @@ class Manifest:
                 wanted.append("manage_roles")
             names.update(n for n in wanted if not bits_of([n]) & install_bits)
         return frozenset(names)
+
+    # -- switches and incidents (2026-12-21) ----------------------------------------------
+
+    def path_switch(self, path: str) -> Switch:
+        """The ``Switch`` stored at ``path``: the first ``when`` switch at that path in
+        manifest order, else a default ``Switch(path)`` (a ``rechecked_by`` path that
+        gates nothing)."""
+        for feature in self.features.values():
+            for switch in feature.when:
+                if switch.path == path:
+                    return switch
+        return Switch(path)
+
+    def switch_check_features(self, path: str) -> list[str]:
+        """Every feature switching ``path`` on starts, in manifest order: each feature with
+        a ``when`` switch at ``path``, and each naming it in ``rechecked_by``. A
+        ``runtime_only`` feature is left out. Whether each one then needs anything is
+        ``evaluate``'s answer: a feature whose other switches are off needs nothing (the
+        three New Members extensions while New Members Processing is off)."""
+        keys: list[str] = []
+        for key, feature in self.features.items():
+            if feature.runtime_only:
+                continue
+            if any(s.path == path for s in feature.when) or path in feature.rechecked_by:
+                keys.append(key)
+        return keys
+
+    def features_switched_off(self, path: str, value: Any) -> list[str]:
+        """Every feature with a ``when`` switch at ``path`` that ``value`` leaves off, in
+        manifest order. A feature is off when ANY of its switches is off
+        (``Feature.is_on``), so each of these is off once ``value`` is saved. Empty when
+        ``value`` turns the switch on, and for a path no feature is switched by."""
+        keys: list[str] = []
+        for key, feature in self.features.items():
+            if any(s.path == path and not s.is_on(value) for s in feature.when):
+                keys.append(key)
+        return keys
+
+    def incidents_cleared_by_switch(self, path: str, value: Any) -> list[str]:
+        """The features whose runtime incident closes when ``value`` is saved at ``path``:
+        ``features_switched_off`` without those that ``keep_incident_when_off``. An off
+        feature does not run, so nothing else would ever close its incident."""
+        return [key for key in self.features_switched_off(path, value)
+                if not self.features[key].keep_incident_when_off]
+
+    def incidents_cleared_by_role(self, setting: str) -> list[str]:
+        """The features whose runtime incident closes when the role(s) stored at
+        ``setting`` change, in manifest order: each feature with a ``RoleNeed`` reading
+        ``setting``, and each naming it in ``cleared_by``. The role that failed is no
+        longer configured, so nothing would ever give it again (owner ruling 2026-12-21)."""
+        keys: list[str] = []
+        for key, feature in self.features.items():
+            if any(need.setting == setting for need in feature.roles) or setting in feature.cleared_by:
+                keys.append(key)
+        return keys
+
+    def ids_mode(self, setting: str) -> str:
+        """Where the ids sit in the value stored at ``setting``: the ``ids`` of the first
+        channel or role need declaring it, in manifest order; "value" when none does."""
+        for feature in self.features.values():
+            for need in (*feature.channels, *feature.roles):
+                if need.setting == setting:
+                    return need.ids
+        return "value"
+
+    def is_per_target(self, key: Any) -> bool:
+        """True when the feature filed under ``key`` keeps its incidents per target
+        (``Feature.per_target``); False for a key the manifest does not have."""
+        feature = self.features.get(key) if isinstance(key, str) else None
+        return bool(getattr(feature, "per_target", False))
+
+
+def ids_changed(before: Any, after: Any, ids_mode: str = "value") -> bool:
+    """True when the ids stored in ``before`` and ``after`` differ as SETS (``read_ids``):
+    a reorder, an int against its string, or None against an empty list is no change."""
+    return set(read_ids(before, ids_mode)) != set(read_ids(after, ids_mode))
+
+
+def _refusal_problems(where: str, refusal: Any) -> list[str]:
+    """What is wrong with a ``Refusal`` declaration (empty when nothing)."""
+    if not isinstance(refusal, Refusal):
+        return [f"{where}: refusal is not a Refusal"]
+    if not isinstance(refusal.text, str) or not refusal.text.strip():
+        return [f"{where}: a refusal with no text"]
+    try:
+        refusal.text.format(channel="<#1>", permissions="**View Channel**", feature="Feature")
+    except (KeyError, IndexError, ValueError) as exc:
+        return [f"{where}: refusal text is not a template of {sorted(REFUSAL_FIELDS)} ({exc!r})"]
+    return []
+
+
+def _required_problems(where: str, feature: Any) -> list[str]:
+    """What is wrong with a feature's ``required`` declarations (empty when nothing)."""
+    required = feature.required
+    if isinstance(required, Required):
+        return [f"{where} required: must be a tuple of Required, not one Required"]
+    problems: list[str] = []
+    own_switches = {s.path for s in feature.when if isinstance(s, Switch)}
+    for item in required:
+        if not isinstance(item, Required):
+            problems.append(f"{where} required: {item!r} is not a Required")
+            continue
+        at = f"{where} required {item.setting!r}"
+        if not isinstance(item.setting, str) or not item.setting:
+            problems.append(f"{where} required: a Required with no setting")
+        if not isinstance(item.label, str) or not item.label.strip():
+            problems.append(f"{at}: no label")
+        if item.ids not in ID_MODES:
+            problems.append(f"{at}: unknown ids mode {item.ids!r}")
+        if isinstance(item.switches, str) or not item.switches:
+            problems.append(f"{at}: switches must be a non-empty tuple of switch paths")
+        else:
+            outside = [p for p in item.switches if p not in own_switches]
+            if outside:
+                problems.append(f"{at}: switches {outside} are not switches of this feature")
+        if item.text:
+            try:
+                item.text.format(feature="Feature", label="Setting")
+            except (KeyError, IndexError, ValueError) as exc:
+                problems.append(f"{at}: text is not a template of {sorted(REQUIRED_FIELDS)} ({exc!r})")
+    return problems
 
 
 def _unknown(where: str, names: Iterable[str]) -> list[str]:

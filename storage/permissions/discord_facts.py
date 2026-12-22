@@ -137,6 +137,33 @@ def incident_server_scope(verdict: Verdict) -> bool:
     )
 
 
+def incident_target(manifest: Any, feature_key: str, target: Any = None,
+                    role: Any = None) -> Optional[str]:
+    """The target an incident of ``feature_key`` is kept under (2026-12-21), or None for
+    the feature's one record.
+
+    Only a ``per_target`` feature (``Feature.per_target``) has targets: ``target`` when
+    given, else the ``role`` the call acts on (an object or an id), as text. Any other
+    feature answers None whatever is passed, so its records are keyed exactly as
+    before. Never raises (an unreadable manifest is None)."""
+    try:
+        if manifest is None or not manifest.is_per_target(feature_key):
+            return None
+    except Exception:
+        return None
+    aim = target if target is not None else role
+    if aim is None:
+        return None
+    text = str(getattr(aim, "id", aim)).strip()
+    return text or None
+
+
+def _with_target(target: Optional[str]) -> dict:
+    """The ``target=`` keyword for a store call, empty for no target, so a store call
+    without a target is made exactly as before targets existed."""
+    return {} if target is None else {"target": target}
+
+
 @dataclass(frozen=True)
 class GuardResult:
     """What ``run_guarded`` did.
@@ -162,7 +189,7 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                       action: Callable[[], Awaitable[Any]], *, channel: Any = None,
                       role: Any = None, role_use: str = "assign", where: str = "",
                       channel_setting: Optional[str] = None,
-                      clear_on_success: bool = True) -> GuardResult:
+                      clear_on_success: bool = True, target: Any = None) -> GuardResult:
     """Run one elevated Discord call for ``feature_key`` under the permission guard.
 
     Inputs:
@@ -180,6 +207,10 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                     incident another target recorded. The caller then clears it once
                     (``incidents.clear(guild.id, feature_key)``), only after every target
                     succeeded. A refusal is recorded either way.
+        target:     (2026-12-21) for a ``per_target`` feature, the target the incident
+                    is kept under (``incident_target``: this, else the ``role``); its
+                    record, and only its record, is written and cleared. Ignored for
+                    every other feature.
 
     Pre-check problem: the incident is recorded with the verdict's names and text, and
     ``action`` is NOT called. A pre-check whose problems are ALL "unknown" (the roles, the
@@ -194,6 +225,7 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
     """
     channel_id = getattr(channel, "id", channel)
     role_id = getattr(role, "id", role)
+    keyed = _with_target(incident_target(manifest, feature_key, target, role_id))
 
     def _check() -> Verdict:
         return evaluate_action(manifest, feature_key, GuildFacts(guild), channel_id=channel_id,
@@ -210,7 +242,7 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
         missing = tuple(verdict.missing())
         if incidents is not None:
             await incidents.record(guild.id, feature_key, missing, where, text=verdict.text(),
-                                   server_scope=incident_server_scope(verdict))
+                                   server_scope=incident_server_scope(verdict), **keyed)
         return GuardResult(ok=False, verdict=verdict, missing=missing)
 
     try:
@@ -232,9 +264,10 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
         if incidents is not None:
             # A refusal the re-check cannot explain is not known to be server-wide.
             await incidents.record(guild.id, feature_key, missing, where, text=text,
-                                   server_scope=(not after.ok) and incident_server_scope(after))
+                                   server_scope=(not after.ok) and incident_server_scope(after),
+                                   **keyed)
         return GuardResult(ok=False, verdict=after, forbidden=True, missing=missing)
 
     if incidents is not None and clear_on_success:
-        await incidents.clear(guild.id, feature_key)
+        await incidents.clear(guild.id, feature_key, **keyed)
     return GuardResult(ok=True, result=result, verdict=verdict)

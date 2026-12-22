@@ -38,9 +38,11 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Mapping, Optional, Protocol, Sequence
 
 from .bits import bits_of, display, has, raw_has
-from .manifest import ChannelNeed, Feature, Manifest, RoleNeed, read_ids
+from .manifest import ChannelNeed, Feature, Manifest, RoleNeed, Switch, read_ids
 
-Scope = Literal["server", "channel", "role", "unknown"]
+#: "setting" (2026-12-21): a ``Required`` setting left unset (``evaluate_required``);
+#: no permission fixes it, an admin picking the setting does.
+Scope = Literal["server", "channel", "role", "unknown", "setting"]
 
 # -- Wording shared with admin_engine/permission_checks.py ------------------------------
 
@@ -155,6 +157,14 @@ ACCESS_UNKNOWN_TEXT = (
 # refuse_missing=True)`` says them; everywhere else a missing id is skipped.
 CHANNEL_GONE_TEXT = "Could not find that channel. It may have been deleted."
 ROLE_GONE_TEXT = "Could not find that role. It may have been deleted."
+
+#: The refusal of a switch going on while a ``Required`` setting is unset (2026-12-21),
+#: unless the declaration words its own: ``{feature}`` is the feature's label,
+#: ``{label}`` the setting's.
+REQUIRED_TEXT = (
+    "**{feature}** cannot be switched on until a **{label}** is set.\n\n"
+    "Pick or create one under **{label}**, then try again."
+)
 
 
 def assign_managed_text(role_name: str) -> str:
@@ -367,6 +377,10 @@ class Problem:
     ``channel``: the channel a "missing permissions in <#channel>" problem (or optional
     warning) is about, None for every other problem; ``evaluate_setting`` uses it to say
     one channel once. Not compared and not shown, so a Problem equals what it equalled.
+    ``refusal`` (2026-12-21): the ``manifest.Refusal`` of the channel need that found it,
+    None for every other problem; ``title``: the notice title that refusal declares, set
+    only on the problem ``evaluate_setting`` words with it (a panel uses it as the title).
+    Neither is compared or shown either.
     """
 
     text: str
@@ -377,6 +391,8 @@ class Problem:
     setting: Optional[str] = None
     grant: tuple[str, ...] = ()
     channel: Any = field(default=None, compare=False, repr=False)
+    refusal: Any = field(default=None, compare=False, repr=False)
+    title: Optional[str] = field(default=None, compare=False, repr=False)
 
     def __post_init__(self) -> None:
         if self.fixable_by_grant and not self.grant:
@@ -539,15 +555,16 @@ def _channel_rules(feature: Feature, need: ChannelNeed, channel_id: str, facts: 
         return
     server = facts.server_perms()
 
-    def _problem(text: str, missing: list[str]) -> Problem:
+    def _problem(text: str, missing: list[str], refusal: Any = None) -> Problem:
         grant = tuple(n for n in missing if server is not None and not has(server, n))
         scope: Scope = "server" if grant and len(grant) == len(missing) else "channel"
         return Problem(text, tuple(missing), scope, bool(grant), feature.key, need.setting, grant,
-                       channel=channel_id)
+                       channel=channel_id, refusal=refusal)
 
     missing = _lacking(perms, need.perms)
     if missing:
-        problems.append(_problem(channel_permissions_text(channel_id, missing), missing))
+        problems.append(_problem(channel_permissions_text(channel_id, missing), missing,
+                                 need.refusal))
     optional = _lacking(perms, need.optional)
     if optional:
         warnings.append(_problem(optional_channel_text(channel_id, optional), optional))
@@ -800,6 +817,96 @@ def evaluate_switch_on(manifest: Manifest, feature_key: str,
     return evaluate(manifest, feature_key, merged, facts, include_requires=include_requires)
 
 
+def evaluate_switch_path_on(manifest: Manifest, path: str,
+                            old_values: Optional[Mapping[str, Any]], new_value: Any,
+                            facts: Facts) -> Verdict:
+    """The check of ONE switch going on that may start several features (2026-12-21,
+    owner ruling: TheCodex's New Members Processing is one feature with extensions, and
+    its switch starts Auto-Kick, Greeting Messages and the Whitelist System at once).
+
+    Inputs:
+        manifest:   The bot's manifest (validated once, on first use).
+        path:       The dotted path of the switch being saved.
+        old_values: dotted path -> stored value, for ``path`` and every setting of the
+                    features it starts (``Manifest.switch_check_features``).
+        new_value:  The value being saved at ``path`` (an option select's pick list is
+                    read as its element).
+        facts:      What Discord says about the server.
+
+    Only off to on is checked (``evaluate_switch_on``'s rule): the switch read as
+    ``Manifest.path_switch(path)``, against what is stored. Then every feature the switch
+    starts is evaluated with ``path`` on and every other setting as stored, so a feature
+    whose other switches are off needs nothing; a ``rechecked_by`` feature with no
+    switch of its own is evaluated whole. The verdicts are merged in manifest order, each
+    text once (``Verdict.merge``). An empty verdict otherwise."""
+    manifest.ensure_valid()
+    switch = manifest.path_switch(path)
+    old = dict(old_values or {})
+    if not switch.is_on(new_value) or switch.is_on(old.get(path)):
+        return Verdict()
+    merged = dict(old)
+    merged[path] = switch.on[0]
+    return Verdict.merge(*(evaluate(manifest, key, merged, facts)
+                           for key in manifest.switch_check_features(path)))
+
+
+def switch_path_settings(manifest: Manifest, path: str) -> list[str]:
+    """The dotted paths ``evaluate_switch_path_on`` reads for ``path``: the path itself,
+    then every setting of the features it starts and what they require, each once, then
+    (2026-12-21) every ``Required`` setting a switch at ``path`` needs, for
+    ``evaluate_required``."""
+    paths = [path]
+    for key in manifest.switch_check_features(path):
+        for item in manifest.chain(key):
+            paths += item.settings()
+    for feature in manifest.features.values():
+        paths += [r.setting for r in feature.required if path in r.switches]
+    return list(dict.fromkeys(paths))
+
+
+def evaluate_required(manifest: Manifest, old_values: Optional[Mapping[str, Any]],
+                      new_values: Optional[Mapping[str, Any]]) -> Verdict:
+    """The ``Required`` settings a switch going ON in this save needs and does not have
+    (2026-12-21, owner ruling: an admin picks or creates the role a feature hands out).
+
+    Inputs:
+        manifest:   The bot's manifest (validated once, on first use).
+        old_values: dotted path -> stored value: every switch the save may turn on and
+                    every ``Required`` setting (``Feature.settings()`` lists them;
+                    ``switch_path_settings`` too for one switch).
+        new_values: dotted path -> the value being saved (an option select's pick list
+                    is read as its element), laid over ``old_values``.
+
+    For each feature, each ``Required`` whose switch goes from off (stored) to on (saved)
+    and whose setting holds no id after the save is one problem: its declared text, else
+    ``REQUIRED_TEXT``, naming nothing (scope "setting", nothing to grant). Whether the
+    feature as a whole turns on does not matter: a switch that cannot work without the
+    setting is refused at its own going on. A switch already on, staying off or going
+    off is never refused. In manifest order, each text once. Empty for a manifest with no
+    ``required`` declarations, which is every bot that has not declared one."""
+    manifest.ensure_valid()
+    old = dict(old_values or {})
+    merged = dict(old)
+    merged.update(new_values or {})
+    problems: list[Problem] = []
+    for feature in manifest.features.values():
+        if not feature.required:
+            continue
+        switches = {s.path: s for s in feature.when}
+        for item in feature.required:
+            going_on = False
+            for path in item.switches:
+                switch = switches.get(path, Switch(path))
+                if switch.is_on(merged.get(path)) and not switch.is_on(old.get(path)):
+                    going_on = True
+                    break
+            if not going_on or read_ids(merged.get(item.setting), item.ids):
+                continue
+            text = (item.text or REQUIRED_TEXT).format(feature=feature.label, label=item.label)
+            problems.append(Problem(text, (), "setting", False, feature.key, item.setting))
+    return _build(problems, [])
+
+
 def _reads_setting(manifest: Manifest, feature_key: str, setting: str) -> bool:
     """True when ``feature_key`` or a feature it requires reads ``setting``."""
     return any(setting in item.settings() for item in manifest.chain(feature_key))
@@ -843,6 +950,11 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
     missing in the SAME picked channel, they become one "missing permissions in
     <#channel>" paragraph naming the union, the picker's own feature's need first and
     then the others' extras (``_merge_channels``); the optional warnings likewise.
+    A need's own words (2026-12-21, ``ChannelNeed.refusal``): a problem found by a need
+    that declares a ``Refusal`` is said in its declared text, carrying its declared
+    ``title``, and only when no other problem of this setting is refused (the older
+    bot-owned checks' order). A ``runtime_only`` feature is never one of the "other
+    features" checked here.
     """
     manifest.ensure_valid()
     values = dict(values or {})
@@ -863,13 +975,38 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
                                   refuse_missing=refuse_missing))
 
     for key, feature in manifest.features.items():
-        if key == feature_key or not _reads_setting(manifest, key, setting):
+        if key == feature_key or feature.runtime_only or not _reads_setting(manifest, key, setting):
             continue
         if not feature.is_on(values):
             continue
         _collect(_collect_feature(manifest, key, values, facts, refuse_missing=refuse_missing))
-    return _build(_merge_channels(problems, channel_permissions_text),
-                  _merge_channels(warnings, optional_channel_text))
+    plain = [p for p in problems if p.refusal is None]
+    if plain or not problems:
+        kept = _merge_channels(plain, channel_permissions_text)
+    else:
+        kept = [_declared_refusal(manifest, p) for p in problems]
+    return _build(kept, _merge_channels(warnings, optional_channel_text))
+
+
+def refusal_text(refusal: Any, channel_id: Any, missing: Sequence[str], feature_label: str) -> str:
+    """A ``manifest.Refusal``'s text for one channel: ``{channel}`` is the mention,
+    ``{permissions}`` the missing names in bold in the channel settings' wording,
+    ``{feature}`` the feature's label."""
+    return refusal.text.format(channel=f"<#{channel_id}>",
+                               permissions=_bold_list(missing, "channel"),
+                               feature=feature_label)
+
+
+def _declared_refusal(manifest: Manifest, problem: Problem) -> Problem:
+    """``problem`` worded by its need's ``Refusal`` (``evaluate_setting``, 2026-12-21):
+    the same names, grant and scope, the declared text, and the declared title."""
+    label = manifest.feature(problem.feature).label
+    return Problem(
+        refusal_text(problem.refusal, problem.channel, problem.missing, label),
+        problem.missing, problem.scope, problem.fixable_by_grant, problem.feature,
+        problem.setting, problem.grant, channel=problem.channel, refusal=problem.refusal,
+        title=problem.refusal.title or None,
+    )
 
 
 def evaluate_action(manifest: Manifest, feature_key: str, facts: Facts, *,

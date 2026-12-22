@@ -33,6 +33,14 @@ Document (one per server and feature):
                                other incident (a channel overwrite, a role above the bot, a
                                refusal nothing explained) closes when the call next works.
                                A record without the field reads as False
+    target      str            (2026-12-21, only on a record of a ``per_target`` feature)
+                               the target the failure is about (TheCodex: the role id a
+                               role button hands out). Its ``_id`` is then
+                               "<guild_id>:<feature>:<target>", so each target of one
+                               feature has its own record, closed on its own. A record
+                               without it is the feature's one record, as before. No
+                               index changes: ``_id`` is unique per record either way,
+                               and ``guild_id_1`` still serves every read
     first_seen  int            Unix seconds, set on insert
     last_seen   int            Unix seconds, on every write
     count       int            how many failures were seen (approximate: occurrences
@@ -78,9 +86,21 @@ _OPEN = "open"
 _CLOSED = "closed"
 
 
-def incident_id(guild_id: Any, feature: str) -> str:
-    """The document id of a server's incident for one feature."""
-    return f"{guild_id}:{feature}"
+def incident_id(guild_id: Any, feature: str, target: Any = None) -> str:
+    """The document id of a server's incident for one feature, or (2026-12-21) for one
+    target of a ``per_target`` feature."""
+    if target is None:
+        return f"{guild_id}:{feature}"
+    return f"{guild_id}:{feature}:{target}"
+
+
+def _target_part(target: Any) -> Optional[str]:
+    """A target as the text stored on the record, or None for no target (None, or
+    nothing but spaces)."""
+    if target is None:
+        return None
+    text = str(getattr(target, "id", target)).strip()
+    return text or None
 
 
 class PermissionIncidents:
@@ -119,16 +139,20 @@ class PermissionIncidents:
         return gid, name
 
     async def record(self, guild_id: Any, feature: str, missing: Iterable[str] = (),
-                     where: str = "", text: str = "", server_scope: bool = False) -> bool:
+                     where: str = "", text: str = "", server_scope: bool = False,
+                     target: Any = None) -> bool:
         """Record a failure of ``feature`` in one server. ``text`` is what the admin reads
         (the refusal text); ``server_scope`` whether a server-wide grant alone fixes it
-        (the module docstring). Returns True when it was written (False: throttled, bad
-        input, or the write failed and was logged)."""
+        (the module docstring); ``target`` (2026-12-21) the target of a ``per_target``
+        feature, which gets its own record (None: the feature's one record, as before).
+        Returns True when it was written (False: throttled, bad input, or the write
+        failed and was logged)."""
         parts = self._key_parts(guild_id, feature)
         if parts is None:
             return False
         gid, name = parts
-        key = incident_id(gid, name)
+        aim = _target_part(target)
+        key = incident_id(gid, name, aim)
         try:
             names = tuple(sorted({str(n) for n in (missing or ())}))
         except Exception:
@@ -156,6 +180,8 @@ class PermissionIncidents:
             "$setOnInsert": {"first_seen": stamp},
             "$inc": {"count": 1 + self._unwritten.get(key, 0)},
         }
+        if aim is not None:
+            update["$set"]["target"] = aim
         try:
             await self._collection.update_one({"_id": key}, update, upsert=True)
         except Exception as exc:
@@ -168,14 +194,16 @@ class PermissionIncidents:
         self._state[key] = _OPEN
         return True
 
-    async def clear(self, guild_id: Any, feature: str) -> bool:
+    async def clear(self, guild_id: Any, feature: str, target: Any = None) -> bool:
         """The feature works again (or was switched off): drop its open incident. Returns
         True when a delete was issued. Issues none for a key this process knows is closed,
-        so a working hot path costs no write."""
+        so a working hot path costs no write. ``target`` (2026-12-21) drops only that
+        target's record of a ``per_target`` feature; None drops the feature's one record,
+        as before (every target at once is ``clear_every_target``)."""
         parts = self._key_parts(guild_id, feature)
         if parts is None:
             return False
-        key = incident_id(*parts)
+        key = incident_id(*parts, _target_part(target))
         if self._state.get(key) == _CLOSED:
             return False
         try:
@@ -187,6 +215,32 @@ class PermissionIncidents:
         self._state[key] = _CLOSED
         self._written.pop(key, None)
         self._unwritten.pop(key, None)
+        return True
+
+    async def clear_every_target(self, guild_id: Any, feature: str) -> bool:
+        """Drop EVERY record of ``feature`` in one server (2026-12-21): its one record
+        and each target's record of a ``per_target`` feature, for a feature switched off
+        or a setting change that closes all of them. One ``delete_many`` on the server and
+        feature (a record written by another process is found too). Returns True when the
+        delete was issued (False: bad input, or the delete failed and was logged)."""
+        parts = self._key_parts(guild_id, feature)
+        if parts is None:
+            return False
+        gid, name = parts
+        key = incident_id(gid, name)
+        try:
+            await self._collection.delete_many({"guild_id": gid, "feature": name})
+        except Exception as exc:
+            logger.warning(f"Permission incidents not cleared ({type(exc).__name__}) "
+                           f"guild={gid} feature={name}")
+            return False
+        prefix = key + ":"
+        for table in (self._written, self._unwritten):
+            for known in [k for k in table if k == key or k.startswith(prefix)]:
+                del table[known]
+        for known in [k for k in self._state if k.startswith(prefix)]:
+            self._state[known] = _CLOSED
+        self._state[key] = _CLOSED
         return True
 
     async def open_for(self, guild_id: Any) -> List[Dict[str, Any]]:

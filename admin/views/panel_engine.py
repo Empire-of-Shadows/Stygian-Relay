@@ -401,7 +401,7 @@ class PanelNode:
     #   switching the whole feature on (only off to on). On a menu with a toggle and a
     #   feature of several switches, it names the switch the toggle sets. Without it a
     #   picker keeps the older checks.
-    # permission_incident_features: (menu with a permission_feature) other manifest
+    # permission_incident_features: (menu) other manifest
     #   features whose open runtime incidents this page also shows, each as its own
     #   block with its label, text and Grant permissions link (re-checked live, as the
     #   page's own incident is), whether the page's feature is on or off: a feature the
@@ -409,9 +409,23 @@ class PanelNode:
     #   Disable too). Switching the page's feature off never clears them; they close
     #   when the runtime succeeds again, or when the re-check finds them resolved.
     #   Empty (the default): the page shows only its own feature's incident.
+    #   On a menu WITHOUT a permission_feature (2026-12-21, opt-in): the page shows
+    #   just those features' open incident blocks, re-checked and closed by the same
+    #   rules; its "Missing permissions" note stays what the older checks give, and
+    #   nothing else (Enable, pickers, page note) reads the manifest for it.
+    # permission_switch: (option_select, 2026-12-21, opt-in) the dotted path of the
+    #   manifest switch this on/off option saves, for a switch that may start SEVERAL
+    #   features (TheCodex's New Members Processing starts Auto-Kick, Greeting Messages
+    #   and the Whitelist System). Going from off to on is refused "Cannot Enable" with
+    #   what every feature it starts is missing (storage.permissions
+    #   ``evaluate_switch_path_on``; a feature whose other switches are off needs
+    #   nothing), with the Grant permissions link; a save that leaves it off closes the
+    #   incidents of the features it switched off. Needs no permission_feature. Without
+    #   it (the default) nothing changes.
     permission_feature: Optional[str] = None
     permission_setting: Optional[str] = None
     permission_incident_features: tuple[str, ...] = ()
+    permission_switch: Optional[str] = None
 
 
 @dataclass
@@ -715,7 +729,9 @@ def build_menu_view(
                          the notice exactly as before.
         permission_notices: Further notice blocks for a manifest-backed feature
                          (``PanelNode.permission_feature``, resolved by the cog):
-                         its permission warnings and its open runtime incident.
+                         its permission warnings and its open runtime incident;
+                         on a menu without one, the open incidents of its
+                         ``permission_incident_features``.
                          Each is ``(text, link_url)``, drawn in order under the
                          "Missing permissions" note as a notice block of its own,
                          with a Grant permissions link button when ``link_url`` is

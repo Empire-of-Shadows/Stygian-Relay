@@ -51,10 +51,13 @@ import discord
 
 from .auth import ensure_panel_access
 from .permission_checks import (
+    clear_role_change_incidents,
+    clear_switch_off_incidents,
     cog_client_id,
     feature_verdict,
     grant_permissions_url,
     permission_grant_links_enabled,
+    verdict_grant_link,
     verdict_notice,
     with_grant_sentence,
 )
@@ -188,6 +191,17 @@ class PanelFlow:
         Grant permissions link button for what it lacks server-wide."""
         return verdict_notice(title, verdict, self.guild, cog_client_id(self.cog), lead=lead)
 
+    def grant_link_for(self, verdict) -> Optional[str]:
+        """The Grant permissions link ``notice_for`` would put on ``verdict``'s notice, for
+        a flow screen that shows a verdict's text in its own layout and draws the link
+        button itself (2026-12-21): what the verdict lacks server-wide, from the verdict,
+        so the screen and its notices name one thing. None for None, when nothing in it is
+        fixable by a grant, or when the bot's application id or role permissions cannot
+        be known. Not gated on ``PERMISSION_GRANT_LINKS`` (a manifest is the opt-in)."""
+        if verdict is None:
+            return None
+        return verdict_grant_link(verdict, self.guild, cog_client_id(self.cog))
+
     async def refuse(
         self, interaction: discord.Interaction, verdict, *,
         title: str = REFUSAL_TITLE, lead: Optional[str] = None,
@@ -205,6 +219,23 @@ class PanelFlow:
             await self._render(interaction, layout)
         await self._send_ephemeral(interaction, self.notice_for(verdict, title=title, lead=lead), "refusal")
         return True
+
+    # -- runtime incidents after a write (2026-12-21) ------------------------
+
+    async def forget_changed_role(self, setting: str, before, after) -> list:
+        """After a write that went through: a CHANGED role at manifest ``setting`` closes
+        the runtime incidents of its features (each feature whose ``RoleNeed`` reads it,
+        plus each naming it in ``cleared_by``), as an engine role picker's save does.
+        ``before`` / ``after`` are compared as sets of ids. Returns the keys; never
+        raises."""
+        return await clear_role_change_incidents(self.guild, setting, before, after)
+
+    async def forget_switched_off(self, path: str, value) -> list:
+        """After a write that went through: ``value`` saved at manifest switch ``path``
+        closes the runtime incidents of every feature it switched off (except those that
+        ``keep_incident_when_off``), as an engine switch save does. Nothing when ``value``
+        is on. Returns the keys; never raises."""
+        return await clear_switch_off_incidents(self.guild, path, value)
 
     # -- write gating & bookkeeping -----------------------------------------
 
