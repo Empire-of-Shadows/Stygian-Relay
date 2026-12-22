@@ -51,7 +51,7 @@ import discord
 
 from .auth import ensure_panel_access
 from .permission_checks import (
-    clear_role_change_incidents,
+    clear_setting_change_incidents,
     clear_switch_off_incidents,
     cog_client_id,
     feature_verdict,
@@ -222,13 +222,14 @@ class PanelFlow:
 
     # -- runtime incidents after a write (2026-12-21) ------------------------
 
-    async def forget_changed_role(self, setting: str, before, after) -> list:
-        """After a write that went through: a CHANGED role at manifest ``setting`` closes
-        the runtime incidents of its features (each feature whose ``RoleNeed`` reads it,
-        plus each naming it in ``cleared_by``), as an engine role picker's save does.
+    async def forget_changed_setting(self, setting: str, before, after) -> list:
+        """After a write that went through: a CHANGED role or channel at manifest
+        ``setting`` closes the runtime incidents of its features (each feature whose
+        ``RoleNeed`` or ``ChannelNeed`` reads it, plus each naming it in ``cleared_by``;
+        channels by owner ruling R2, 2026-12-21), as an engine picker's save does.
         ``before`` / ``after`` are compared as sets of ids. Returns the keys; never
         raises."""
-        return await clear_role_change_incidents(self.guild, setting, before, after)
+        return await clear_setting_change_incidents(self.guild, setting, before, after)
 
     async def forget_switched_off(self, path: str, value) -> list:
         """After a write that went through: ``value`` saved at manifest switch ``path``

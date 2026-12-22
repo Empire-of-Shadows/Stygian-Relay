@@ -43,6 +43,13 @@ export interface PermissionIncident {
   last_seen: number | null;
   count: number;
   fixable_by_grant: boolean;
+  /** A per-target record only (a manifest `per_target` feature, 2026-12-21): the role
+   *  it is about, and that role's name (null when the role is gone or unreadable). */
+  target?: string;
+  target_name?: string | null;
+  /** This record's own grant link (a backend mounted with `record_grant_urls`,
+   *  2026-12-21): only what THIS record still lacks, or null. Absent otherwise. */
+  grant_url?: string | null;
 }
 
 export interface PermissionIncidentsResponse {
@@ -124,6 +131,86 @@ export function permissionDetail(error: unknown): PermissionDetail | null {
   return asPermissionDetail(body.detail);
 }
 
+/**
+ * Send a save again for a Grant permissions watch (2026-12-21, B9). A refusal again hands
+ * its NEW detail to `onRefused`, so the page shows what is still wrong instead of the
+ * stale refusal, and then rejects, so the watch goes on; a new detail with no grant link
+ * takes the Grant button, and so its watch, away, which stops the re-sending once nothing
+ * left is fixed by a grant. Any other failure only rejects. `send` is the caller's own
+ * save, so this never widens what a retry writes.
+ */
+export async function resendRefused<T>(
+  send: () => Promise<T>,
+  onRefused: (detail: PermissionDetail) => void,
+): Promise<T> {
+  try {
+    return await send();
+  } catch (error) {
+    const detail = permissionDetail(error);
+    if (detail) onRefused(detail);
+    throw error;
+  }
+}
+
+/**
+ * The heading an incident is shown under: its feature label (the key when there is
+ * none), and for a per-target record the target it is about (2026-12-21, "Notice per
+ * role"): "Info Board (@Members)", or the id when the role's name is not known.
+ */
+export function incidentLabel(incident: PermissionIncident): string {
+  const base = typeof incident.label === "string" && incident.label ? incident.label : incident.feature;
+  const name = typeof incident.target_name === "string" ? incident.target_name.trim() : "";
+  if (name) return base + " (@" + name + ")";
+  const target = typeof incident.target === "string" ? incident.target.trim() : "";
+  return target ? base + " (" + target + ")" : base;
+}
+
+function permissionsOf(url: string): bigint | null {
+  const match = /[?&]permissions=(\d+)(?:&|$)/.exec(url);
+  return match ? BigInt(match[1]) : null;
+}
+
+/**
+ * One grant link asking for everything `urls` ask for together (the bitwise OR of their
+ * `permissions`), built on the first usable one; null when none is a Discord authorize
+ * link with a permissions value. Each per-record link asks for the bot's role plus what
+ * that record lacks, so the OR is the role plus what any of them lacks.
+ */
+export function combinedGrantUrl(urls: ReadonlyArray<string | null | undefined>): string | null {
+  let first: string | null = null;
+  let bits = BigInt(0);
+  for (const url of urls) {
+    const link = asGrantUrl(url);
+    if (!link) continue;
+    const value = permissionsOf(link);
+    if (value === null) continue;
+    if (first === null) first = link;
+    bits = bits | value;
+  }
+  if (first === null) return null;
+  return first.replace(/([?&]permissions=)\d+/, "$1" + bits.toString());
+}
+
+/**
+ * Only the incidents of `features` (all of them, unchanged, when omitted). The grant
+ * link of the filtered list asks only for what those incidents lack when every record
+ * carries its own link (`record_grant_urls`); otherwise it is the whole server's link,
+ * kept only while one of them can be fixed by a grant (the older rule).
+ */
+export function incidentsFor(
+  response: PermissionIncidentsResponse | null | undefined,
+  features?: readonly string[],
+): PermissionIncidentsResponse | null {
+  if (!response || !Array.isArray(response.incidents)) return null;
+  if (!features) return response;
+  const incidents = response.incidents.filter((i) => isRecord(i) && features.includes(i.feature));
+  const ownLinks = incidents.length > 0 && incidents.every((i) => "grant_url" in i);
+  const grant_url = ownLinks
+    ? combinedGrantUrl(incidents.map((i) => (i.fixable_by_grant ? i.grant_url : null)))
+    : incidents.some((i) => i.fixable_by_grant) ? response.grant_url : null;
+  return { incidents, grant_url };
+}
+
 /** The open incidents as a detail `PermissionProblem` can show (null when there are none). */
 export function incidentsDetail(response: PermissionIncidentsResponse | null | undefined): PermissionDetail | null {
   if (!response || !Array.isArray(response.incidents) || response.incidents.length === 0) return null;
@@ -135,7 +222,7 @@ export function incidentsDetail(response: PermissionIncidentsResponse | null | u
       missing: asNames(incident.missing),
       fixable_by_grant: incident.fixable_by_grant === true,
       setting: null,
-      label: typeof incident.label === "string" && incident.label ? incident.label : incident.feature,
+      label: incidentLabel(incident),
     });
   }
   if (problems.length === 0) return null;

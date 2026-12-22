@@ -164,6 +164,7 @@ class GuildConfigStore:
         sets: Optional[Dict[str, Any]] = None,
         unsets: Optional[List[str]] = None,
         upsert: bool = False,
+        where: Optional[Dict[str, Any]] = None,
     ) -> bool:
         """Apply a surgical ``$set`` plus ``$unset`` in ONE atomic ``update_one``.
 
@@ -172,7 +173,13 @@ class GuildConfigStore:
         removed leaves as ``$unset`` in a single operation, so no concurrent write can
         slip between the two halves and the save stays surgical. ``updated_at`` is
         stamped by the ``CollectionManager``. Returns True when there is nothing to
-        write (an empty diff is a successful no-op, not an error)."""
+        write (an empty diff is a successful no-op, not an error).
+
+        ``where`` (2026-12-21, opt-in; None writes exactly as before): dotted paths the
+        document must still hold for the write to land, added to the filter, so the
+        decision is made INSIDE the write ("store this only while that is still unset";
+        a ``None`` value matches null or missing; a query operator such as ``{"$ne": ""}``
+        is passed through). False when it no longer matches."""
         gid = self._gid(guild_id)
         update: Dict[str, Any] = {}
         if sets:
@@ -182,7 +189,10 @@ class GuildConfigStore:
         if not update:
             return True
         try:
-            return await self._mgr.update_one({self._id_field: gid}, update, upsert=upsert)
+            flt: Dict[str, Any] = {self._id_field: gid}
+            if where:
+                flt.update({k: v for k, v in where.items() if k != self._id_field})
+            return await self._mgr.update_one(flt, update, upsert=upsert)
         except Exception as e:
             logger.error(f"apply failed for guild {gid}: {e}", exc_info=True)
             return False

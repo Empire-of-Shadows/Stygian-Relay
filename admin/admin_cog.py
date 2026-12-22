@@ -67,6 +67,8 @@ from .permission_checks import (
     node_feature,
     permission_grant_links_enabled,
     related_incident_notices,
+    required_clear_notice,
+    required_clear_switch_offs,
     role_missing_permissions,
     save_feature,
     switch_path,
@@ -1562,14 +1564,33 @@ class AdminCog(commands.Cog):
                     self._invalidate_guild_caches(guild.id)
                     # Unsetting a stored role closes its features' runtime incidents.
                     await feature_after_clear(node, guild, old_vals, parent_node)
+                    # A setting a switch cannot run without (``Required(clear_turns_off=
+                    # True)``) switches it off in the same Clear (2026-12-21).
+                    switched_off = await required_clear_switch_offs(
+                        node, guild, old_vals, parent_node, root=MAIN_PANEL,
+                    )
                     logger.info(f"Admin {clear_interaction.user} cleared {node.key} in guild {guild.id}")
                     await self._audit(
                         clear_interaction, guild.id, node,
                         old_value=old_vals, new_value=[],
                         action="clear", parent_node=parent_node,
                     )
+                    for item in switched_off:
+                        if item.ok:
+                            self._invalidate_guild_caches(guild.id)
+                            await self._audit(
+                                clear_interaction, guild.id, item.node,
+                                old_value=item.before, new_value=item.after,
+                                action="set", parent_node=item.parent,
+                            )
                     new_layout = await _render([])
                     await self._draw(clear_interaction.edit_original_response, self._rebind_session_view(session, new_layout), session=session, interaction=clear_interaction)
+                    notice = required_clear_notice(switched_off)
+                    if notice is not None:
+                        try:
+                            await clear_interaction.followup.send(view=notice, ephemeral=True)
+                        except discord.HTTPException as http_exc:
+                            logger.warning("Could not send the switched-off notice: %s", http_exc)
                     if refresh_parent:
                         await refresh_parent()
                 else:

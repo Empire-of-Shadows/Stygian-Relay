@@ -41,6 +41,11 @@ Document (one per server and feature):
                                without it is the feature's one record, as before. No
                                index changes: ``_id`` is unique per record either way,
                                and ``guild_id_1`` still serves every read
+    removal_of  str            (2026-12-21, only on a record a refused role REMOVAL
+                               opened) the id of the role being taken away. A later
+                               successful removal of that role closes the record; a
+                               record anything else opened has no such field (each such
+                               write unsets it), so a removal never closes it
     first_seen  int            Unix seconds, set on insert
     last_seen   int            Unix seconds, on every write
     count       int            how many failures were seen (approximate: occurrences
@@ -127,6 +132,11 @@ class PermissionIncidents:
         self._unwritten: Dict[str, int] = {}
         # key -> _OPEN or _CLOSED, as far as this process knows. Absent: not seen yet.
         self._state: Dict[str, str] = {}
+        # key -> the role id a refused removal opened this process's last record with,
+        # or None when something else opened it (2026-12-21). Absent: not written here.
+        self._removal: Dict[str, Optional[str]] = {}
+        # key -> the removal role ids already asked about since the key was last written.
+        self._removal_checked: Dict[str, set] = {}
 
     @staticmethod
     def _key_parts(guild_id: Any, feature: Any) -> Optional[Tuple[str, str]]:
@@ -140,11 +150,15 @@ class PermissionIncidents:
 
     async def record(self, guild_id: Any, feature: str, missing: Iterable[str] = (),
                      where: str = "", text: str = "", server_scope: bool = False,
-                     target: Any = None) -> bool:
+                     target: Any = None, removal_of: Any = None) -> bool:
         """Record a failure of ``feature`` in one server. ``text`` is what the admin reads
         (the refusal text); ``server_scope`` whether a server-wide grant alone fixes it
         (the module docstring); ``target`` (2026-12-21) the target of a ``per_target``
         feature, which gets its own record (None: the feature's one record, as before).
+        ``removal_of`` (2026-12-21, B2): the id of the role a refused REMOVAL was taking
+        away, stored as ``removal_of`` so a later successful removal of that role closes
+        it (``clear(..., removal_of=)``); any other record unsets the field, so a record
+        an ADD opened is never closed by a removal.
         Returns True when it was written (False: throttled, bad input, or the write
         failed and was logged)."""
         parts = self._key_parts(guild_id, feature)
@@ -159,7 +173,8 @@ class PermissionIncidents:
             names = ()
         body = str(text or "")[:MAX_TEXT_LENGTH]
         scope = server_scope is True
-        identity = (names, body, scope)
+        removed = _target_part(removal_of)
+        identity = (names, body, scope, removed)
         now = self._clock()
         last = self._written.get(key)
         if (last is not None and last[0] == identity and self._state.get(key) == _OPEN
@@ -182,6 +197,11 @@ class PermissionIncidents:
         }
         if aim is not None:
             update["$set"]["target"] = aim
+        if removed is not None:
+            update["$set"]["removal_of"] = removed
+        else:
+            # Opened by anything but a removal: a removal's success must not close it.
+            update["$unset"] = {"removal_of": ""}
         try:
             await self._collection.update_one({"_id": key}, update, upsert=True)
         except Exception as exc:
@@ -192,20 +212,32 @@ class PermissionIncidents:
         self._written[key] = (identity, now)
         self._unwritten.pop(key, None)
         self._state[key] = _OPEN
+        self._removal[key] = removed
+        self._removal_checked.pop(key, None)
         return True
 
-    async def clear(self, guild_id: Any, feature: str, target: Any = None) -> bool:
+    async def clear(self, guild_id: Any, feature: str, target: Any = None,
+                    removal_of: Any = None) -> bool:
         """The feature works again (or was switched off): drop its open incident. Returns
         True when a delete was issued. Issues none for a key this process knows is closed,
         so a working hot path costs no write. ``target`` (2026-12-21) drops only that
         target's record of a ``per_target`` feature; None drops the feature's one record,
-        as before (every target at once is ``clear_every_target``)."""
+        as before (every target at once is ``clear_every_target``).
+
+        ``removal_of`` (2026-12-21, B2): a REMOVAL of that role worked. Only a record a
+        refused removal of the same role opened is dropped (``delete_one`` on the id AND
+        ``removal_of``); a record an add opened stays. No write when this process knows
+        the key is closed, knows its record was opened by something else, or already
+        asked once for this role since the key was last written."""
         parts = self._key_parts(guild_id, feature)
         if parts is None:
             return False
         key = incident_id(*parts, _target_part(target))
         if self._state.get(key) == _CLOSED:
             return False
+        removed = _target_part(removal_of)
+        if removed is not None:
+            return await self._clear_removal(key, parts, removed)
         try:
             await self._collection.delete_one({"_id": key})
         except Exception as exc:
@@ -215,6 +247,36 @@ class PermissionIncidents:
         self._state[key] = _CLOSED
         self._written.pop(key, None)
         self._unwritten.pop(key, None)
+        self._removal.pop(key, None)
+        self._removal_checked.pop(key, None)
+        return True
+
+    async def _clear_removal(self, key: str, parts: Tuple[str, str], removed: str) -> bool:
+        """``clear(..., removal_of=)``: drop the record only when a refused removal of
+        ``removed`` opened it."""
+        if key in self._removal and self._removal[key] != removed:
+            return False
+        if key not in self._removal and removed in self._removal_checked.get(key, ()):
+            return False
+        try:
+            deleted = await self._collection.delete_one({"_id": key, "removal_of": removed})
+        except Exception as exc:
+            logger.warning(f"Permission incident not cleared ({type(exc).__name__}) "
+                           f"guild={parts[0]} feature={parts[1]}")
+            return False
+        count = getattr(deleted, "deleted_count", deleted)
+        if count is True or (isinstance(count, int) and not isinstance(count, bool) and count > 0):
+            self._state[key] = _CLOSED
+            self._written.pop(key, None)
+            self._unwritten.pop(key, None)
+            self._removal.pop(key, None)
+            self._removal_checked.pop(key, None)
+            return True
+        # Nothing of that removal was open (an add's record, or none): ask no more for
+        # this role until the key is written again.
+        self._removal_checked.setdefault(key, set()).add(removed)
+        if self._removal.get(key) == removed:
+            self._removal.pop(key, None)
         return True
 
     async def clear_every_target(self, guild_id: Any, feature: str) -> bool:
@@ -235,12 +297,40 @@ class PermissionIncidents:
                            f"guild={gid} feature={name}")
             return False
         prefix = key + ":"
-        for table in (self._written, self._unwritten):
+        for table in (self._written, self._unwritten, self._removal, self._removal_checked):
             for known in [k for k in table if k == key or k.startswith(prefix)]:
                 del table[known]
         for known in [k for k in self._state if k.startswith(prefix)]:
             self._state[known] = _CLOSED
         self._state[key] = _CLOSED
+        return True
+
+    async def clear_targets_except(self, guild_id: Any, feature: str, keep: Any) -> bool:
+        """Drop every TARGET record of ``feature`` in one server whose target is not in
+        ``keep`` (2026-12-21, B12): a dashboard save of a guide or board closes the
+        incidents of the role buttons it no longer has, as the panel's page does when
+        drawn (``PERMISSION_TARGETS``). One ``delete_many`` (records with no target are
+        never touched). Returns True when the delete was issued (False: bad input, or the
+        delete failed and was logged)."""
+        parts = self._key_parts(guild_id, feature)
+        if parts is None:
+            return False
+        gid, name = parts
+        kept = sorted({str(t).strip() for t in (keep or ()) if str(t).strip()})
+        try:
+            await self._collection.delete_many(
+                {"guild_id": gid, "feature": name, "target": {"$exists": True, "$nin": kept}})
+        except Exception as exc:
+            logger.warning(f"Permission incidents not cleared ({type(exc).__name__}) "
+                           f"guild={gid} feature={name}")
+            return False
+        prefix = incident_id(gid, name) + ":"
+        gone = [k for k in self._state if k.startswith(prefix) and k[len(prefix):] not in kept]
+        for table in (self._written, self._unwritten, self._removal, self._removal_checked):
+            for known in [k for k in table if k.startswith(prefix) and k[len(prefix):] not in kept]:
+                del table[known]
+        for known in gone:
+            self._state[known] = _CLOSED
         return True
 
     async def open_for(self, guild_id: Any) -> List[Dict[str, Any]]:
@@ -265,7 +355,8 @@ class PermissionIncidents:
         if not gid:
             return 0
         prefix = f"{gid}:"
-        for table in (self._written, self._unwritten, self._state):
+        for table in (self._written, self._unwritten, self._state, self._removal,
+                      self._removal_checked):
             for key in [k for k in table if k.startswith(prefix)]:
                 del table[key]
         try:
@@ -273,3 +364,50 @@ class PermissionIncidents:
         except Exception as exc:
             logger.warning(f"Permission incidents not deleted ({type(exc).__name__}) guild={gid}")
             return 0
+
+
+# The bot's collection registry, beside this package (``storage.settings.collections`` in a
+# bot), named here so the engine's own tests can point it at a stand-in.
+_REGISTRY_MODULE = f"{__name__.rsplit('.', 2)[0]}.settings.collections"
+
+
+class ProcessIncidents:
+    """The ONE ``PermissionIncidents`` of a process, built on first use (2026-12-22, round
+    D3; until then each opted-in bot's ``storage/settings/incidents.py`` carried its own
+    copy of this accessor).
+
+    The store remembers which incidents this process already closed, so a working feature
+    costs no write; that only holds while every writer and reader in the process shares one
+    instance. A bot opts in by declaring, in ``storage/settings/incidents.py``::
+
+        INCIDENTS_COLLECTION_KEY = "permission_incidents"
+        get_incidents = ProcessIncidents(INCIDENTS_COLLECTION_KEY)
+
+    The runtime guard (``guard.py``) and the admin binding ``PERMISSION_INCIDENTS`` both
+    call that ``get_incidents()``.
+
+    ``key`` is the registry key of the incident collection, read from the bot's registry
+    (``storage.settings.collections`` ``db_manager.get_collection_manager(key)``) on the
+    first call, because the collection exists only after ``db_manager.initialize()``.
+    ``collection`` (a zero-argument callable returning the collection) replaces that
+    lookup. A call that cannot build the store raises and caches nothing, so the next call
+    tries again. ``store`` is the instance once built (None before)."""
+
+    def __init__(self, key: str, *, collection: Optional[Callable[[], Any]] = None) -> None:
+        self.key = key
+        self._collection = collection
+        self.store: Optional[PermissionIncidents] = None
+
+    def _collection_manager(self) -> Any:
+        if self._collection is not None:
+            return self._collection()
+        import importlib
+
+        registry = importlib.import_module(_REGISTRY_MODULE)  # lazy: the registry pulls the engine
+        return registry.db_manager.get_collection_manager(self.key)
+
+    def __call__(self) -> PermissionIncidents:
+        """The process-wide incident store, created on the first call that can build it."""
+        if self.store is None:
+            self.store = PermissionIncidents(self._collection_manager())
+        return self.store

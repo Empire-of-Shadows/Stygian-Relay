@@ -20,6 +20,7 @@ Discord-free, so a dashboard can import it::
         evaluate_switch_path_on, switch_path_settings,       # one switch, several features
         Refusal, ids_changed,                                # a need's own words; role changes
         Required, evaluate_required,                         # a setting a switch needs first
+        RequiredClear, required_clears,                      # a clear that switches it off
         Verdict, Problem, RoleFacts, StaticFacts, grant_url, # the answers and facts
         PermissionIncidents,                                 # runtime failures
         PERMISSION_BITS, BASELINE, bits_of, names_of, display, has,
@@ -29,7 +30,7 @@ The bot side (imports discord.py, so it is NOT imported here)::
 
     from storage.permissions.discord_facts import GuildFacts, run_guarded, GuardResult
     from storage.permissions.guard import guarded, clear_incident, note_refusal, GuardRefused
-    from storage.permissions.guard import clear_role_incidents, clear_switched_off_incidents
+    from storage.permissions.guard import clear_setting_incidents, clear_switched_off_incidents
 
 ``guard`` is ``run_guarded`` with the bot's seam manifest and incident store filled in
 (2026-12-21).
@@ -55,6 +56,7 @@ from .evaluate import (
     DANGEROUS_ROLE_PERMISSIONS,
     Facts,
     Problem,
+    RequiredClear,
     RoleFacts,
     StaticFacts,
     Verdict,
@@ -70,11 +72,13 @@ from .evaluate import (
     grant_url,
     join_permission_problems,
     refusal_text,
+    required_clear_settings,
+    required_clears,
     server_permission_text,
     server_permissions_text,
     switch_path_settings,
 )
-from .incidents import PermissionIncidents, incident_id
+from .incidents import PermissionIncidents, ProcessIncidents, incident_id
 from .manifest import (
     ChannelNeed,
     Feature,
@@ -107,6 +111,7 @@ __all__ = [
     "DANGEROUS_ROLE_PERMISSIONS",
     "Facts",
     "Problem",
+    "RequiredClear",
     "RoleFacts",
     "StaticFacts",
     "Verdict",
@@ -122,10 +127,13 @@ __all__ = [
     "grant_url",
     "join_permission_problems",
     "refusal_text",
+    "required_clear_settings",
+    "required_clears",
     "server_permission_text",
     "server_permissions_text",
     "switch_path_settings",
     "PermissionIncidents",
+    "ProcessIncidents",
     "incident_id",
     "ChannelNeed",
     "Feature",

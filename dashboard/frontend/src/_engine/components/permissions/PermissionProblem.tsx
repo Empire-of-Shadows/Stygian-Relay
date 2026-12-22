@@ -8,6 +8,7 @@ import { GRANT_LINK_SENTENCE, GRANT_URL_PREFIX } from "../../api/permissions";
 import type { PermissionDetail, PermissionProblemItem } from "../../api/permissions";
 import { forgetGuildCache } from "../../api/permissionRoutes";
 import { WatchedLink } from "../overview/WatchedLink";
+import "../styles/PermissionProblem.css";
 
 /** Channel id -> channel name (without the "#"), for `<#id>` in a text. */
 export type ChannelNames = Readonly<Record<string, string>>;

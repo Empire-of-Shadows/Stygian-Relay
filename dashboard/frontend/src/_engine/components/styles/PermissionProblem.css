@@ -1,0 +1,53 @@
+/* VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by:
+     python EmpireSystems/tools/sync_dashboard_engine.py --check */
+/* What the bot is missing (PermissionProblem, and the open incidents through it): a
+   refused save or a warning under its section, and the open runtime incidents. The texts
+   are paragraphs, so they get the alert's own rhythm instead of the page's paragraph
+   margins. The .alert box itself is the bot theme's.
+
+   Promoted 2026-12-22 from TheHost's site-theme.css and TheCodex's discord-theme.css
+   (owner ruling "no drift"); the two copies differed only in the grant sentence's
+   colour, which a bot sets through --eos-permission-muted (TheHost: its --muted,
+   TheCodex: its --text-2). Unset, it is the engine's caption colour. Every selector here
+   is the engine component's own class, so a dashboard that never draws the component is
+   unchanged. Requires eos-tokens.css to be loaded first. */
+.eos-permission-problem {
+  margin-bottom: 1rem;
+}
+.eos-permission-problem .alert {
+  margin-bottom: 0.75rem;
+}
+.eos-permission-text {
+  margin: 0 0 0.5rem;
+  line-height: 1.5;
+}
+.eos-permission-text:last-child {
+  margin-bottom: 0;
+}
+.eos-permission-problem__item + .eos-permission-problem__item {
+  margin-top: 0.75rem;
+}
+.eos-permission-problem__item {
+  margin-top: 0.5rem;
+}
+.eos-permission-problem__label {
+  display: block;
+  margin-bottom: 0.25rem;
+}
+.eos-permission-text__channel {
+  font-weight: 600;
+}
+.eos-permission-problem__grant {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+.eos-permission-problem__grant-sentence {
+  margin: 0;
+  color: var(--eos-permission-muted, var(--eos-fg-muted));
+  font-size: 0.9rem;
+}

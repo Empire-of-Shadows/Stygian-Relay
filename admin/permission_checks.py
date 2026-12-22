@@ -19,7 +19,7 @@ import importlib
 import logging
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Optional
+from typing import Any, Callable, Iterable, Optional
 
 import discord
 
@@ -308,6 +308,14 @@ def _assignable_role_check(guild: discord.Guild, role_id: int) -> tuple[str | No
             f"Pick a normal role instead."
         ), []
 
+    # The dangerous rule comes BEFORE the hierarchy (owner, 2026-12-22; the permission
+    # core's _assign_rules has the same order). A role with moderator powers that also
+    # sits above the bot must never get "move the bot's role higher": following that
+    # advice would only put the bot in a position to hand the powers out.
+    dangerous = dangerous_role_message(role)
+    if dangerous:
+        return dangerous, []
+
     if role >= guild.me.top_role:
         bot_role = guild.me.top_role
         return (
@@ -316,10 +324,6 @@ def _assignable_role_check(guild: discord.Guild, role_id: int) -> tuple[str | No
             f"(**@{_md_name(bot_role)}**) is at position {bot_role.position}.\n"
             f"Move the bot's role higher in Server Settings > Roles."
         ), []
-
-    dangerous = dangerous_role_message(role)
-    if dangerous:
-        return dangerous, []
 
     return None, []
 
@@ -336,9 +340,9 @@ def check_assignable_role(
 
     Rejects, in order: no Manage Roles server permission, a role that no longer
     exists, @everyone, an integration-managed role (bot roles, the booster role -
-    Discord never lets anyone assign these), a role that is not below the
-    bot's top role, and a role carrying a DANGEROUS_ROLE_PERMISSIONS permission
-    (added 2026-11-20).
+    Discord never lets anyone assign these), a role carrying a
+    DANGEROUS_ROLE_PERMISSIONS permission (added 2026-11-20, moved ahead of the
+    hierarchy 2026-12-22), and a role that is not below the bot's top role.
 
     Returns (True, None) if OK, (False, error_message) otherwise.
     """
@@ -1234,13 +1238,13 @@ async def clear_switch_off_incidents(guild: discord.Guild, path: str, value) -> 
     return keys
 
 
-async def clear_role_change_incidents(guild: discord.Guild, setting: str, before, after) -> list:
-    """A CHANGED role setting closes its features' incidents (2026-12-21, owner ruling):
-    ``Manifest.incidents_cleared_by_role(setting)``, each feature whose ``RoleNeed``
-    reads it plus each naming it in ``cleared_by``. ``before`` / ``after`` are compared
-    as sets of ids, so a reorder or the same id as text and as a number is no change.
-    Nothing without a manifest. Call only after the save went through. Returns the
-    keys; never raises."""
+async def clear_setting_change_incidents(guild: discord.Guild, setting: str, before, after) -> list:
+    """A CHANGED role or channel setting closes its features' incidents (2026-12-21,
+    owner rulings; channels by ruling R2): ``Manifest.incidents_cleared_by_setting
+    (setting)``, each feature whose ``RoleNeed`` or ``ChannelNeed`` reads it plus each
+    naming it in ``cleared_by``. ``before`` / ``after`` are compared as sets of ids, so
+    a reorder or the same id as text and as a number is no change. Nothing without a
+    manifest. Call only after the save went through. Returns the keys; never raises."""
     manifest = permission_manifest()
     core = permission_core()
     if manifest is None or core is None or not setting:
@@ -1248,9 +1252,9 @@ async def clear_role_change_incidents(guild: discord.Guild, setting: str, before
     try:
         if not core.ids_changed(before, after, manifest.ids_mode(setting)):
             return []
-        keys = list(manifest.incidents_cleared_by_role(setting))
+        keys = list(manifest.incidents_cleared_by_setting(setting))
     except Exception:
-        logger.warning("Could not read the features of role setting %s", setting, exc_info=True)
+        logger.warning("Could not read the features of setting %s", setting, exc_info=True)
         return []
     await _clear_incident_keys(guild, keys)
     return keys
@@ -1387,6 +1391,45 @@ def _lacking_now(core, facts, names) -> Optional[list]:
     return [n for n in dict.fromkeys(names) if core.is_known(n) and not core.has(server, n)]
 
 
+def _permission_retry(feature_key: str):
+    """The bot's retry for ``feature_key`` from the optional ``PERMISSION_RETRIES``
+    binding (2026-12-21, owner ruling R3): a mapping of feature key to an async
+    ``(guild) -> bool`` that makes the failed action again and answers True only when
+    it all worked. None without the binding, without an entry, or on anything
+    unreadable."""
+    table = _seam_binding("PERMISSION_RETRIES")
+    if not table:
+        return None
+    try:
+        retry = table.get(feature_key)
+    except Exception:
+        logger.warning("PERMISSION_RETRIES is unreadable", exc_info=True)
+        return None
+    return retry if callable(retry) else None
+
+
+async def _recheck_closes(feature_key: str, feature, guild: discord.Guild, target) -> bool:
+    """A page re-check found what the incident names granted again: close it, or not
+    (2026-12-21, owner ruling R3). A feature with a retry closes only when the retry
+    answers True (a retry that raises or answers anything else keeps it open, logged);
+    a feature with ``recheck_closes=False`` (a one-shot action nothing runs again on its
+    own) stays open until the runtime succeeds; any other closes, as before. True when
+    the incident was closed."""
+    retry = _permission_retry(feature_key)
+    if retry is not None:
+        try:
+            worked = await retry(guild)
+        except Exception:
+            logger.warning("The %s retry failed in guild %s", feature_key, guild.id, exc_info=True)
+            worked = False
+        if worked is not True:
+            return False
+    elif getattr(feature, "recheck_closes", True) is False:
+        return False
+    await clear_feature_incident(guild, feature_key, target=target)
+    return True
+
+
 async def _incident_block(state: _FeatureState, feature, incident: Mapping, verdict,
                           guild: discord.Guild, client_id, *,
                           shown=None) -> Optional[tuple[str, Optional[str]]]:
@@ -1405,13 +1448,19 @@ async def _incident_block(state: _FeatureState, feature, incident: Mapping, verd
 
     A target's record (a ``per_target`` feature, 2026-12-21) is re-checked and closed
     on its own by the same rule, and its block names the target
-    (``_target_label``)."""
+    (``_target_label``).
+
+    When the recheck rule holds (2026-12-21, owner ruling R3): a feature with a retry
+    (``PERMISSION_RETRIES``) has the failed action made again first and is closed only
+    when the retry says it worked; a feature declaring ``recheck_closes=False`` is never
+    closed here (only the runtime succeeding closes it); any other is closed as before.
+    Not closed, the block is drawn as usual."""
     target = _incident_target(incident) if getattr(feature, "per_target", False) else None
     names = [n for n in incident.get("missing") or () if isinstance(n, str)]
     lacking = _lacking_now(state.core, state.facts, names)
     if verdict.ok and names and lacking == [] and incident.get("server_scope") is True:
-        await clear_feature_incident(guild, state.key, target=target)
-        return None
+        if await _recheck_closes(state.key, feature, guild, target):
+            return None
     text = str(incident.get("text") or "").strip()
     shown_problems = (shown if shown is not None else verdict).problems
     if text and text in {p.text for p in shown_problems}:
@@ -1752,6 +1801,66 @@ async def feature_save_refusal(
     )
 
 
+#: The guard calls whose second argument is the feature key a call site records or clears.
+SITE_GUARD_CALLS = frozenset({"guarded", "run_guarded", "clear_incident", "note_refusal"})
+
+
+def features_shown_by_pages(root: PanelNode, *, also: Optional[Callable] = None) -> set:
+    """Every feature whose open incident some menu page of the panel tree under ``root``
+    draws (2026-12-21, B3): a menu's ``permission_feature`` and its
+    ``permission_incident_features``. ``also(node)`` may return one more node (or None)
+    to walk for a page reached outside ``children`` (TheCodex's Embed Settings section
+    menus). For a bot's test: every feature a guarded call records must be in here, or
+    the home's "Needs attention" line sends the admin to a page that shows nothing."""
+    shown: set = set()
+    seen: set = set()
+    stack = [root]
+    while stack:
+        node = stack.pop()
+        if node is None or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if getattr(node, "kind", None) == "menu":
+            if node.permission_feature:
+                shown.add(node.permission_feature)
+            shown.update(node.permission_incident_features or ())
+        stack.extend((node.children or {}).values())
+        if also is not None:
+            stack.append(also(node))
+    return shown
+
+
+def features_named_by_sites(sources: Iterable[str], *, variable_ok: int = 0) -> set:
+    """Every feature key the Python ``sources`` pass to the guard (``SITE_GUARD_CALLS``:
+    ``guarded`` and ``clear_incident`` / ``note_refusal`` second argument, ``run_guarded``
+    fourth), for a bot's test that every recorded feature is declared and shown by a page
+    (2026-12-21, B3). A key that is not a constant string raises ``ValueError`` naming
+    the line, so a test cannot pass by missing it, unless the caller allows exactly
+    ``variable_ok`` such sites (a helper handed its key, such as TheHost's counting role
+    reset; the caller then pins the keys handed to it). A different count raises too."""
+    import ast
+
+    named: set = set()
+    variable: list = []
+    for source in sources:
+        for call in ast.walk(ast.parse(source)):
+            if not isinstance(call, ast.Call):
+                continue
+            func = call.func
+            name = func.id if isinstance(func, ast.Name) else getattr(func, "attr", "")
+            if name not in SITE_GUARD_CALLS:
+                continue
+            index = 3 if name == "run_guarded" else 1
+            key = call.args[index] if len(call.args) > index else None
+            if not (isinstance(key, ast.Constant) and isinstance(key.value, str)):
+                variable.append(f"line {call.lineno}: {name} names no constant feature key")
+                continue
+            named.add(key.value)
+    if len(variable) != variable_ok:
+        raise ValueError("; ".join(variable) or f"expected {variable_ok} variable keys, found none")
+    return named
+
+
 async def feature_after_save(
     node: PanelNode, guild: discord.Guild, values: list, parent: Optional[PanelNode] = None,
     *, before=None,
@@ -1763,9 +1872,10 @@ async def feature_after_save(
       ``keep_incident_when_off`` (``clear_switch_off_incidents``; the node's own feature
       among them);
     - ``before`` given (2026-12-21, the stored value before the save): a CHANGED role
-      setting closes the incidents of its features (``clear_role_change_incidents``).
-      A setting no ``RoleNeed`` reads and no feature names in ``cleared_by`` closes
-      nothing.
+      or channel setting closes the incidents of its features
+      (``clear_setting_change_incidents``; channels by owner ruling R2). A setting no
+      ``RoleNeed`` or ``ChannelNeed`` reads and no feature names in ``cleared_by``
+      closes nothing.
 
     A no-op for a node without the field."""
     key = save_feature(node, parent)
@@ -1784,18 +1894,149 @@ async def feature_after_save(
             await _clear_incident_keys(guild, keys)
         return
     if before is not None:
-        await clear_role_change_incidents(guild, setting, list(before), list(values or []))
+        await clear_setting_change_incidents(guild, setting, list(before), list(values or []))
 
 
 async def feature_after_clear(
     node: PanelNode, guild: discord.Guild, before: list, parent: Optional[PanelNode] = None,
 ) -> None:
-    """After a picker's Clear went through (2026-12-21): unsetting a stored role is a
-    change, so its features' incidents close (``clear_role_change_incidents``). A no-op
-    for a node without ``permission_setting`` and for a setting no role need reads."""
+    """After a picker's Clear went through (2026-12-21): unsetting a stored role or
+    channel is a change, so its features' incidents close
+    (``clear_setting_change_incidents``). A no-op for a node without
+    ``permission_setting`` and for a setting no role or channel need reads."""
     if save_feature(node, parent) is None:
         return
-    await clear_role_change_incidents(guild, node.permission_setting, list(before or []), [])
+    await clear_setting_change_incidents(guild, node.permission_setting, list(before or []), [])
+
+
+# -- A Clear that switches a feature off (2026-12-21) -----------------------
+
+#: The title of the notice after a picker's Clear also switched a feature off.
+REQUIRED_CLEARED_TITLE = "Switched Off"
+
+#: What the admin is told when the switch a Clear should have turned off could not be
+#: (no on/off option for it in the panel, or its save failed). ``{feature}`` and
+#: ``{label}`` in bold, as ``REQUIRED_CLEARED_TEXT``.
+REQUIRED_CLEAR_FAILED_TEXT = (
+    "Clearing the {label} left {feature} on, and it could not be switched off. "
+    "Switch it off yourself: it cannot run without a {label}."
+)
+
+
+@dataclass(frozen=True)
+class ClearSwitchOff:
+    """One switch a Clear turned off (``required_clear_switch_offs``): the on/off option
+    written (``node``, None when the panel has none for ``path``), its menu, its values
+    before and after, whether the write went through, and the admin's notice text."""
+
+    path: str
+    node: Optional[PanelNode]
+    parent: Optional[PanelNode]
+    before: list
+    after: list
+    ok: bool
+    text: str
+
+
+def _switch_writer(root: Optional[PanelNode], path: str, switch) -> tuple:
+    """The on/off option that saves the switch at ``path``, its menu and the option
+    value that leaves the switch off: the first node in ``root``'s tree, depth first,
+    whose ``permission_switch`` is ``path`` (else whose ``permission_setting`` is), that
+    has ``set_values`` and an option ``switch`` reads as off. ``(None, None, None)``
+    when there is none."""
+    if root is None:
+        return None, None, None
+    found: dict = {}
+
+    def walk(node: PanelNode, parent: Optional[PanelNode]) -> None:
+        for child in (getattr(node, "children", None) or {}).values():
+            if not isinstance(child, PanelNode):
+                continue
+            names = (getattr(child, "permission_switch", None), getattr(child, "permission_setting", None))
+            if path in names and getattr(child, "set_values", None) and getattr(child, "options", None):
+                off = next((value for value, *_rest in child.options if not switch.is_on([value])), None)
+                if off is not None:
+                    rank = 0 if names[0] == path else 1
+                    found.setdefault(rank, (child, parent, off))
+            walk(child, child)
+
+    walk(root, None)
+    for rank in (0, 1):
+        if rank in found:
+            return found[rank]
+    return None, None, None
+
+
+async def required_clear_switch_offs(
+    node: PanelNode, guild: discord.Guild, before: list, parent: Optional[PanelNode] = None,
+    *, root: Optional[PanelNode] = None,
+) -> list:
+    """After a picker's Clear went through (2026-12-21, owner ruling "clear it and turn
+    the system off"): every switch the manifest says the cleared setting's absence turns
+    off (a ``Required(clear_turns_off=True)`` on ``node.permission_setting``, the core's
+    ``required_clears``: the setting held an id before the Clear and the switch is on)
+    is switched off through the panel's own on/off option for it (``_switch_writer`` over
+    ``root``), and the incidents of the features it switched off close, as for any switch
+    saved off (``clear_switch_off_incidents``).
+
+    ``before`` is the picker's stored values before the Clear. Returns one
+    ``ClearSwitchOff`` per switch (its notice text in bold), for the caller's audit and
+    notice. Empty, with nothing read, for a node without ``permission_setting`` and for a
+    setting no ``Required(clear_turns_off=True)`` names, which is every bot that has not
+    declared one. Never raises."""
+    key = save_feature(node, parent)
+    if key is None:
+        return []
+    core = permission_core()
+    manifest = permission_manifest()
+    reader = _seam_binding("PERMISSION_VALUES")
+    if getattr(core, "required_clears", None) is None or manifest is None or reader is None:
+        return []
+    setting = node.permission_setting
+    try:
+        paths = core.required_clear_settings(manifest, setting)
+        if paths == [setting]:
+            return []
+        stored = dict(await reader(guild.id, paths) or {})
+        old = dict(stored)
+        old[setting] = _picked_value(manifest, key, setting, list(before or []))
+        clears = core.required_clears(manifest, old, {setting: []})
+    except Exception:
+        logger.exception("Could not read what clearing %s switches off in guild %s", setting, guild.id)
+        return []
+    results: list = []
+    for cleared in clears:
+        for path in cleared.switches:
+            writer, menu, off = _switch_writer(root, path, manifest.path_switch(path))
+            ok = False
+            old_vals: list = []
+            if writer is None:
+                logger.error("No on/off option in the panel saves switch %s; it stays on", path)
+            else:
+                try:
+                    old_vals = list(await writer.get_values(guild.id)) if writer.get_values else []
+                    ok = bool(await writer.set_values(guild.id, [off]))
+                except Exception:
+                    logger.exception("Could not switch %s off in guild %s", path, guild.id)
+                    ok = False
+            if ok:
+                await clear_switch_off_incidents(guild, path, [off])
+                text = cleared.text(bold=True)
+            else:
+                text = REQUIRED_CLEAR_FAILED_TEXT.format(
+                    feature=f"**{cleared.feature_label}**", label=f"**{cleared.label}**")
+            results.append(ClearSwitchOff(path, writer, menu, old_vals, [off] if ok else old_vals,
+                                          ok, text))
+    return results
+
+
+def required_clear_notice(switched: list) -> Optional[discord.ui.LayoutView]:
+    """The notice for what ``required_clear_switch_offs`` did, each text once, or None
+    when it did nothing."""
+    texts = list(dict.fromkeys(item.text for item in switched or ()))
+    if not texts:
+        return None
+    return build_notice_layout(REQUIRED_CLEARED_TITLE, "\n\n".join(texts))
 
 
 # -- One switch that starts several features (2026-12-21) -------------------
@@ -1860,6 +2101,105 @@ async def switch_path_after_save(node: PanelNode, guild: discord.Guild, values: 
 # -- Slash-command gate ------------------------------------------------------
 
 @dataclass(frozen=True)
+class NoticeStyle:
+    """A bot's own presentation of a permission notice (2026-12-22, round D3: TheHost's
+    game command notice and its games' auto-enable notice moved onto the engine). Pass
+    it as ``style=`` to ``permission_gate``, ``action_refusal_notice`` or
+    ``permission_notice_for`` (or ``styled_notice`` for a refusal found before any
+    verdict); without it every notice is the engine's standard one, unchanged.
+
+    The verdict, its problems and its Grant permissions link are the engine's; the style
+    only says how they read:
+
+    - ``title``; ``as_embed`` makes ``PermissionNotice.send`` draw the embed form.
+    - The body (the Components v2 notice, and the embed's description when
+      ``list_heading`` is None) is ``lead``, the problems and ``after`` as paragraphs
+      (``"\\n\\n"``; an empty ``lead`` or ``after`` is left out), then ``grant_sentence``
+      when the notice carries a link (None: no sentence, for a style whose ``fix_text``
+      says it). The problems are the verdict's text, or, with ``list_heading``, one
+      ``- name`` line per missing permission, Discord's label in the ``names_where``
+      form ("server" or "channel").
+    - ``{location}`` in ``lead`` or ``after`` reads ``location_named`` (its ``{name}``
+      the channel's name) when the notice is about a channel the server still has, else
+      ``location_default``.
+    - The embed form: an orange embed with the title; its description is the body, or,
+      with ``list_heading``, only ``lead`` and ``after`` (and ``grant_sentence``), the
+      lines then a field named ``list_heading``; a ``fix_heading`` field holding
+      ``fix_text``, or ``fix_text_with_link`` when there is a link; ``footer``; the link
+      button in a classic View."""
+
+    title: str = PERMISSION_GATE_TITLE
+    as_embed: bool = False
+    lead: str = ""
+    after: str = ""
+    list_heading: Optional[str] = None
+    names_where: str = "server"
+    fix_heading: Optional[str] = None
+    fix_text: str = ""
+    fix_text_with_link: Optional[str] = None
+    footer: Optional[str] = None
+    grant_sentence: Optional[str] = GRANT_LINK_SENTENCE
+    location_named: str = "**{name}**"
+    location_default: str = "this server"
+
+
+def _style_paragraph(text: str, location: str) -> str:
+    return text.replace("{location}", location)
+
+
+def _style_text(style: NoticeStyle, location: str, problems: Optional[str],
+                url: Optional[str]) -> str:
+    """``lead``, ``problems`` (None: left out; kept even when empty) and ``after`` as
+    paragraphs, then the style's grant sentence when there is a link. A list block (the
+    problems of a ``list_heading`` style) is followed by a single newline, because
+    Discord adds its own margin after a list."""
+    parts: list[tuple[str, bool]] = []
+    lead = _style_paragraph(style.lead, location)
+    if lead:
+        parts.append((lead, False))
+    if problems is not None:
+        parts.append((problems, style.list_heading is not None))
+    after = _style_paragraph(style.after, location)
+    if after:
+        parts.append((after, False))
+    text = ""
+    after_list = False
+    for index, (part, is_list) in enumerate(parts):
+        if index:
+            text += "\n" if after_list else "\n\n"
+        text += part
+        after_list = is_list
+    if url and style.grant_sentence:
+        if text:
+            text += ("\n" if after_list else "\n\n") + style.grant_sentence
+        else:
+            text = style.grant_sentence
+    return text
+
+
+def _channel_name(guild: discord.Guild, channel) -> Optional[str]:
+    """The name of the channel a notice is about (an object or an id), or None when
+    there is none or the server no longer has it."""
+    if not channel:
+        return None
+    found = channel if getattr(channel, "name", None) is not None else None
+    if found is None:
+        try:
+            found = guild.get_channel(int(getattr(channel, "id", channel)))
+        except (TypeError, ValueError, AttributeError):
+            found = None
+    return getattr(found, "name", None) or None
+
+
+def _permission_label(name: str, where: str) -> str:
+    """Discord's label for a permission, through the core (``display``) when it is there,
+    else the engine's own table (the two are pinned equal)."""
+    core = permission_core()
+    display = getattr(core, "display", None) if core is not None else None
+    return display(name, where) if display is not None else _display(name, where)
+
+
+@dataclass(frozen=True)
 class PermissionNotice:
     """A ready refusal for a slash command (``permission_gate``).
 
@@ -1867,18 +2207,47 @@ class PermissionNotice:
     with ``send(interaction)``: ephemeral (fleet rule), as the response or, once
     the interaction is answered, as a followup. ``layout()`` is the Components
     v2 notice the engine uses everywhere; ``embed()`` is the classic form
-    (TheHost's game gate today: an orange embed plus a link-button View)."""
+    (an orange embed plus a link-button View).
+
+    ``style`` (a ``NoticeStyle``, 2026-12-22) is the bot's own presentation, with
+    ``lines`` (the missing permissions, or the bot's own sentences, for a list style)
+    and ``location`` (``{location}`` in its text). Without it the notice is drawn
+    exactly as before."""
 
     title: str
     body: str
     grant_url: Optional[str]
     verdict: Any
+    style: Optional[NoticeStyle] = None
+    lines: tuple = ()
+    location: str = ""
 
     def layout(self) -> discord.ui.LayoutView:
         return build_notice_layout(self.title, self.body, link_url=self.grant_url)
 
     def embed(self) -> tuple[discord.Embed, Optional[discord.ui.View]]:
-        embed = discord.Embed(title=self.title, description=self.body, color=discord.Color.orange())
+        style = self.style
+        if style is None:
+            description = self.body
+        elif style.list_heading is not None:
+            description = _style_text(style, self.location, None, self.grant_url)
+        else:
+            description = self.body
+        embed = discord.Embed(title=self.title, description=description, color=discord.Color.orange())
+        if style is not None:
+            if style.list_heading is not None:
+                embed.add_field(
+                    name=style.list_heading,
+                    value="\n".join(f"- {line}" for line in self.lines),
+                    inline=False,
+                )
+            if style.fix_heading is not None:
+                fix = style.fix_text
+                if self.grant_url and style.fix_text_with_link is not None:
+                    fix = style.fix_text_with_link
+                embed.add_field(name=style.fix_heading, value=fix, inline=False)
+            if style.footer:
+                embed.set_footer(text=style.footer)
         if not self.grant_url:
             return embed, None
         view = discord.ui.View()
@@ -1887,7 +2256,9 @@ class PermissionNotice:
         ))
         return embed, view
 
-    async def send(self, interaction: discord.Interaction, *, as_embed: bool = False) -> None:
+    async def send(self, interaction: discord.Interaction, *, as_embed: Optional[bool] = None) -> None:
+        if as_embed is None:
+            as_embed = bool(self.style is not None and self.style.as_embed)
         if as_embed:
             embed, view = self.embed()
             kwargs: dict = {"embed": embed, "ephemeral": True}
@@ -1907,6 +2278,7 @@ class PermissionNotice:
 async def permission_gate(
     interaction: discord.Interaction, feature_key: str, *,
     channel=None, role=None, role_use: str = "assign", channel_setting: Optional[str] = None,
+    style: Optional[NoticeStyle] = None,
 ) -> Optional[PermissionNotice]:
     """Check one feature before a slash command acts: ``evaluate_action`` for the
     interaction's server (its server needs, ``channel`` against the feature's
@@ -1917,7 +2289,8 @@ async def permission_gate(
     text, the Grant permissions link for what is missing server-wide), or None
     when nothing is refused (warnings do not refuse a command). None too outside
     a server, without a manifest, or when the check itself fails (logged): a
-    command is never blocked by the check breaking.
+    command is never blocked by the check breaking. ``style`` (a ``NoticeStyle``,
+    2026-12-22) draws the notice the bot's way; None draws the standard notice.
 
     Usage::
 
@@ -1927,6 +2300,27 @@ async def permission_gate(
             return
     """
     guild = getattr(interaction, "guild", None)
+    if guild is None:
+        return None
+    client = getattr(interaction, "client", None)
+    client_id = getattr(client, "application_id", None) or getattr(interaction, "application_id", None)
+    return action_refusal_notice(
+        guild, feature_key, client_id, channel=channel, role=role, role_use=role_use,
+        channel_setting=channel_setting, style=style,
+    )
+
+
+def action_refusal_notice(
+    guild: discord.Guild, feature_key: str, client_id, *,
+    channel=None, role=None, role_use: str = "assign", channel_setting: Optional[str] = None,
+    style: Optional[NoticeStyle] = None,
+) -> Optional[PermissionNotice]:
+    """``permission_gate``'s check for a server and client id the caller already holds
+    (2026-12-21, B7: a modal submit or a background path that has the guild but should
+    not depend on the interaction's shape). Same verdict, notice and rules: None when
+    nothing is refused, without a manifest, or when the check itself fails (logged).
+    ``style`` as in ``permission_gate``; ``channel`` is also the notice's
+    ``{location}``."""
     if guild is None:
         return None
     core = permission_core()
@@ -1948,10 +2342,85 @@ async def permission_gate(
         return None
     if verdict.ok:
         return None
-    client = getattr(interaction, "client", None)
-    client_id = getattr(client, "application_id", None) or getattr(interaction, "application_id", None)
-    body = verdict.text()
+    return permission_notice_for(verdict, guild, client_id, facts=facts, style=style, channel=channel)
+
+
+def permission_notice_for(verdict, guild: discord.Guild, client_id, *,
+                          title: str = PERMISSION_GATE_TITLE, facts=None,
+                          style: Optional[NoticeStyle] = None, channel=None,
+                          ) -> Optional[PermissionNotice]:
+    """The ``PermissionNotice`` for a refusal the bot already has (2026-12-21, B7): the
+    verdict's text, plus the grant sentence and the Grant permissions link for what it
+    lacks server-wide. ``permission_gate`` builds its notice through this. None when the
+    verdict refuses nothing. ``facts`` defaults to the server's ``GuildFacts``.
+
+    With ``style`` (2026-12-22) the notice is drawn the bot's way (``NoticeStyle``; its
+    title wins over ``title``), the link still the verdict's; ``channel`` (an object or
+    an id) is the channel the notice is about, for ``{location}``. Without it the
+    notice is exactly as before."""
+    if verdict is None or verdict.ok:
+        return None
+    if facts is None:
+        try:
+            facts = guild_facts(guild)
+        except Exception:
+            facts = None
     url = _verdict_link(verdict, guild, client_id, facts)
+    if style is not None:
+        lines = ()
+        if style.list_heading is not None:
+            lines = tuple(_permission_label(name, style.names_where) for name in verdict.missing())
+        return _styled(style, verdict.text(), lines, guild, channel, url, verdict)
+    body = verdict.text()
     if url:
         body = with_grant_sentence(body)
-    return PermissionNotice(title=PERMISSION_GATE_TITLE, body=body, grant_url=url, verdict=verdict)
+    return PermissionNotice(title=title, body=body, grant_url=url, verdict=verdict)
+
+
+def _styled(style: NoticeStyle, text: str, lines: tuple, guild: discord.Guild, channel,
+            url: Optional[str], verdict) -> PermissionNotice:
+    name = _channel_name(guild, channel)
+    location = style.location_named.replace("{name}", name) if name else style.location_default
+    if style.list_heading is not None:
+        problems = f"**{style.list_heading}**\n" + "\n".join(f"- {line}" for line in lines)
+    else:
+        problems = text
+    return PermissionNotice(
+        title=style.title, body=_style_text(style, location, problems, url),
+        grant_url=url, verdict=verdict, style=style, lines=tuple(lines), location=location,
+    )
+
+
+def styled_notice(style: NoticeStyle, lines: Iterable[str], guild: discord.Guild, *,
+                  channel=None) -> PermissionNotice:
+    """A ``PermissionNotice`` in the bot's ``style`` for a refusal the bot found before
+    there was any verdict to ask (2026-12-22; TheHost's game command notice when the Game
+    Category is unset, gone or not a category): ``lines`` are its own sentences, shown
+    where a list style shows the missing permissions (one ``- line`` each), or as
+    paragraphs. No verdict, so no Grant permissions link."""
+    lines = tuple(lines)
+    return _styled(style, "\n\n".join(lines), lines, guild, channel, None, None)
+
+
+def guard_refusal_notice(result, guild: discord.Guild, client_id, *,
+                         title: str = PERMISSION_GATE_TITLE) -> Optional[PermissionNotice]:
+    """The ``PermissionNotice`` for a call the runtime guard refused (a ``GuardResult``,
+    2026-12-21, B7), so a command can tell the admin why the bot did not act: the
+    verdict's notice (``permission_notice_for``), or, when Discord refused and the
+    re-check finds nothing missing, the incident's own words (``FORBIDDEN_TEXT``) with no
+    link. None for a call that went through. Never raises."""
+    try:
+        if result is None or getattr(result, "ok", True):
+            return None
+        verdict = getattr(result, "verdict", None)
+        notice = permission_notice_for(verdict, guild, client_id, title=title)
+        if notice is not None:
+            return notice
+        facts_module = _optional_module("storage.permissions.discord_facts")
+        text = getattr(facts_module, "FORBIDDEN_TEXT", None) or (
+            "Discord refused the bot's last attempt."
+        )
+        return PermissionNotice(title=title, body=text, grant_url=None, verdict=verdict)
+    except Exception:
+        logger.warning("Could not build a refusal notice", exc_info=True)
+        return None

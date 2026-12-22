@@ -166,6 +166,15 @@ REQUIRED_TEXT = (
     "Pick or create one under **{label}**, then try again."
 )
 
+#: What the admin is told when clearing a ``Required(clear_turns_off=True)`` setting
+#: switched its feature off in the same save (2026-12-21). ``{feature}`` and ``{label}``
+#: as in ``REQUIRED_TEXT``; ``RequiredClear.text`` fills them, in bold for the panel and
+#: plain for a dashboard page.
+REQUIRED_CLEARED_TEXT = (
+    "Clearing the {label} switched {feature} off, since it cannot run without one. "
+    "Pick or create a {label} before switching it on again."
+)
+
 
 def assign_managed_text(role_name: str) -> str:
     n = escape_markdown(role_name)
@@ -611,6 +620,14 @@ def _assign_rules(feature: Feature, setting: Optional[str], role_id: str, facts:
     if role.managed:
         _add(assign_managed_text(role.name))
         return
+    # The dangerous-role rule before the hierarchy (2026-12-21, B1): a role carrying
+    # moderator powers that also sits above the bot must be answered "pick a role
+    # without them", never "move the bot's role higher", which would let the bot hand
+    # those powers out. It reads only the role's own bits, so it needs no hierarchy.
+    labels = dangerous_role_labels(role.permissions)
+    if labels:
+        _add(dangerous_role_text(role.name, labels))
+        return
     top_position = facts.bot_top_position()
     if top_position is None:
         _add(ASSIGN_UNKNOWN_TEXT, scope="unknown")
@@ -618,10 +635,6 @@ def _assign_rules(feature: Feature, setting: Optional[str], role_id: str, facts:
     top = facts.bot_top_role()
     if _is_at_or_above_bot(role, top_position, top):
         _add(hierarchy_text(role.name, role.position, top.name if top is not None else None, top_position))
-        return
-    labels = dangerous_role_labels(role.permissions)
-    if labels:
-        _add(dangerous_role_text(role.name, labels))
 
 
 def _remove_rules(feature: Feature, setting: Optional[str], role_id: str, facts: Facts,
@@ -907,6 +920,77 @@ def evaluate_required(manifest: Manifest, old_values: Optional[Mapping[str, Any]
     return _build(problems, [])
 
 
+@dataclass(frozen=True)
+class RequiredClear:
+    """A ``Required(clear_turns_off=True)`` setting cleared while its switch is on
+    (``required_clears``): the save also switches ``switches`` off (2026-12-21)."""
+
+    feature: str
+    feature_label: str
+    setting: str
+    label: str
+    switches: tuple[str, ...]
+
+    def text(self, *, bold: bool = True) -> str:
+        """What the admin is told (``REQUIRED_CLEARED_TEXT``): the names in bold for the
+        panel, plain for a dashboard page."""
+        mark = "**" if bold else ""
+        return REQUIRED_CLEARED_TEXT.format(feature=f"{mark}{self.feature_label}{mark}",
+                                            label=f"{mark}{self.label}{mark}")
+
+
+def required_clear_settings(manifest: Manifest, setting: str) -> list[str]:
+    """The dotted paths ``required_clears`` reads for a save of ``setting``: the setting,
+    then the switches of every ``Required(clear_turns_off=True)`` on it, each once.
+    Only ``setting`` when nothing declares one."""
+    paths = [setting]
+    for feature in manifest.features.values():
+        for item in feature.required:
+            if item.clear_turns_off and item.setting == setting:
+                paths += list(item.switches)
+    return list(dict.fromkeys(paths))
+
+
+def required_clears(manifest: Manifest, old_values: Optional[Mapping[str, Any]],
+                    new_values: Optional[Mapping[str, Any]]) -> list[RequiredClear]:
+    """The switches a save must also turn off because it clears a setting they need
+    (2026-12-21, owner ruling "clear it and turn the system off").
+
+    Inputs:
+        manifest:   The bot's manifest (validated once, on first use).
+        old_values: dotted path -> stored value, for every ``Required`` setting and its
+                    switches (``required_clear_settings`` lists them for one setting).
+        new_values: dotted path -> the value being saved, laid over ``old_values``.
+
+    For each ``Required`` declaring ``clear_turns_off``: when ``setting`` held an id as
+    stored and holds none after the save, every one of its ``switches`` that is on as
+    stored AND stays on after the save is listed to be switched off. A switch the same
+    save turns on is left alone (``evaluate_required`` refuses that save), and so is one
+    already off. In manifest order. Empty for a manifest with no such declaration, which
+    is every bot that has not declared one."""
+    manifest.ensure_valid()
+    old = dict(old_values or {})
+    merged = dict(old)
+    merged.update(new_values or {})
+    found: list[RequiredClear] = []
+    for feature in manifest.features.values():
+        switches = {s.path: s for s in feature.when}
+        for item in feature.required:
+            if not item.clear_turns_off:
+                continue
+            if not read_ids(old.get(item.setting), item.ids) or read_ids(merged.get(item.setting), item.ids):
+                continue
+            paths = tuple(
+                path for path in item.switches
+                if switches.get(path, Switch(path)).is_on(old.get(path))
+                and switches.get(path, Switch(path)).is_on(merged.get(path))
+            )
+            if paths:
+                found.append(RequiredClear(feature.key, feature.label, item.setting,
+                                           item.label, paths))
+    return found
+
+
 def _reads_setting(manifest: Manifest, feature_key: str, setting: str) -> bool:
     """True when ``feature_key`` or a feature it requires reads ``setting``."""
     return any(setting in item.settings() for item in manifest.chain(feature_key))
@@ -952,9 +1036,11 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
     then the others' extras (``_merge_channels``); the optional warnings likewise.
     A need's own words (2026-12-21, ``ChannelNeed.refusal``): a problem found by a need
     that declares a ``Refusal`` is said in its declared text, carrying its declared
-    ``title``, and only when no other problem of this setting is refused (the older
-    bot-owned checks' order). A ``runtime_only`` feature is never one of the "other
-    features" checked here.
+    ``title``. Every problem is listed at once (owner ruling 2026-12-21, R1): the
+    setting's other problems first, then each declared refusal (the older bot-owned
+    checks' order), naming only what the other paragraphs do not already name for that
+    channel. A ``runtime_only`` feature is never one of the "other features" checked
+    here.
     """
     manifest.ensure_valid()
     values = dict(values or {})
@@ -981,10 +1067,24 @@ def evaluate_setting(manifest: Manifest, setting: str, values: Optional[Mapping[
             continue
         _collect(_collect_feature(manifest, key, values, facts, refuse_missing=refuse_missing))
     plain = [p for p in problems if p.refusal is None]
-    if plain or not problems:
-        kept = _merge_channels(plain, channel_permissions_text)
-    else:
-        kept = [_declared_refusal(manifest, p) for p in problems]
+    kept = _merge_channels(plain, channel_permissions_text)
+    # Every problem at once (2026-12-21, owner ruling R1): a need's own words are said
+    # AFTER the setting's other problems, never instead of them, and never dropped for
+    # them. A name a plain paragraph already says for the same channel is not said twice.
+    said = {(str(p.channel), n) for p in kept if p.channel is not None for n in p.missing}
+    for problem in problems:
+        if problem.refusal is None:
+            continue
+        left = tuple(n for n in problem.missing if (str(problem.channel), n) not in said)
+        if problem.missing and not left:
+            continue
+        if left != problem.missing:
+            grant = tuple(n for n in left if n in problem.grant)
+            scope: Scope = "server" if grant and len(grant) == len(left) else "channel"
+            problem = Problem(problem.text, left, scope, bool(grant), problem.feature,
+                              problem.setting, grant, channel=problem.channel,
+                              refusal=problem.refusal)
+        kept.append(_declared_refusal(manifest, problem))
     return _build(kept, _merge_channels(warnings, optional_channel_text))
 
 

@@ -102,6 +102,17 @@ def session_has_manage_guild(session: dict, guild_id: str) -> bool:
     return False
 
 
+def managed_guild_ids(session_guilds: list) -> list:
+    """The ids of the session's servers where the login snapshot says the member holds
+    Manage Server, in order (2026-12-22, round D2a: TheCodex's and TheHost's ``GET
+    /guilds`` computed this each). A display and invite hint only, never an access
+    check."""
+    return [
+        g["id"] for g in session_guilds
+        if (int(g.get("permissions", 0)) & MANAGE_GUILD_PERMISSION) == MANAGE_GUILD_PERMISSION
+    ]
+
+
 async def _acquire_rate_slot() -> None:
     """Block until the internal token bucket releases a slot."""
     global _rate_tokens, _rate_last_refill

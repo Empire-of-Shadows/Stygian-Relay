@@ -41,12 +41,26 @@ A dashboard that does not include it behaves exactly as before.
 
 from __future__ import annotations
 
-from typing import Any, Callable
+from typing import Any, Callable, Optional
 
 from fastapi import APIRouter, Depends
 
+from dashboard._engine.auth.panel_access import managed_guild_ids
 from dashboard._engine.auth.session import refresh_guilds_now
 from dashboard._engine.discord_cache import discord_cache
+
+
+async def bot_guild_ids_for_session(session_guilds: list, prefer: Optional[str] = None) -> set:
+    """The servers the bot is in, for a ``GET /guilds`` (2026-12-22, round D2a: TheCodex's
+    and TheHost's copies moved here): the cached list plus each server the member manages
+    (``managed_guild_ids``) that Discord confirms the bot is in
+    (``discord_cache.bot_guild_ids_with``: a server just invited to can be missing from a
+    list up to 300 s old; at most five asked per call, the longest-unasked first, each
+    answer kept 10 s). ``prefer`` is the server an invite watcher waits on, asked first; it
+    only orders the managed servers and is never asked otherwise."""
+    return await discord_cache.bot_guild_ids_with(
+        managed_guild_ids(session_guilds), prefer=(prefer,) if prefer else (),
+    )
 
 
 def make_freshness_router(

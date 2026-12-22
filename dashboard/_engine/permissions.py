@@ -53,6 +53,11 @@ Which one a settings PUT uses:
 - ``make_permission_router(guild_admin=, incidents_collection=, manifest_getter=)``:
   ``GET /guilds/{guild_id}/permission-incidents``, the server's open runtime permission
   failures (``PermissionIncidents``) for the overview and the settings pages.
+- ``add_permission_warnings_route(router, ...)`` (2026-12-22, round D2a): registers
+  ``GET /guilds/{guild_id}/permission-warnings?features=`` on the bot's router (the
+  warnings of the features named that are on) and returns its endpoint; ``warnings_detail(guild_id, *verdicts)`` the same detail for a save
+  that went through. The save's values, judging, foreign id checks and Manage Server
+  re-ask are in ``permission_save.py``.
 
 Nothing here leaks internals: no exception text, no token, no call-site note. The grant
 link is Discord's public authorize page for this bot and server.
@@ -80,7 +85,7 @@ A dashboard that imports nothing from here behaves exactly as before.
 from __future__ import annotations
 
 import logging
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Awaitable, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
 
 from fastapi import APIRouter, Depends, HTTPException
 
@@ -93,12 +98,17 @@ from storage.permissions import (
     StaticFacts,
     Verdict,
     evaluate,
+    evaluate_action,
+    evaluate_required,
     evaluate_setting,
     evaluate_switch_on,
     grant_url,
     has,
+    ids_changed,
     is_known,
+    read_ids,
     read_path,
+    required_clears,
 )
 
 logger = logging.getLogger("dashboard.permissions")
@@ -107,6 +117,14 @@ logger = logging.getLogger("dashboard.permissions")
 PROBLEM_MESSAGE = "The bot cannot do this yet."
 #: The ``message`` of a detail that carries only warnings.
 WARNING_MESSAGE = "The bot can do this, but not all of it yet."
+#: The 422 ``message`` when every problem is about a setting that grants access (a
+#: ``grant_access`` role need, such as Panel Access Roles): the title the admin panel gives
+#: the same refusal (``admin_engine/permission_checks.ACCESS_ROLE_SAVE_TITLE``).
+ACCESS_ROLE_MESSAGE = "Invalid Selection"
+#: The 422 ``message`` when every problem comes from a switch going on in the save (its
+#: switch-on check, or a ``Required`` setting left unset): the title the admin panel gives
+#: the same refusal (2026-12-21, "Cannot Enable" in ``admin_engine/permission_checks``).
+ENABLE_MESSAGE = "Cannot Enable"
 #: The sentence above the Grant permissions button (the admin panel's
 #: ``permission_checks.GRANT_LINK_SENTENCE``; the frontend component carries the same words).
 GRANT_LINK_SENTENCE = (
@@ -434,6 +452,148 @@ def _checks_need(manifest: Manifest, settings: List[SettingCheck],
     return any(f.roles for f in features), any(f.channels for f in features)
 
 
+# -- Which features a save switches on (2026-12-21, owner ruling "no drift") ---------------
+
+
+def switch_paths(manifest: Manifest) -> List[str]:
+    """Every switch path of the manifest, in manifest order, each once: each feature's
+    ``when`` switches, then its ``rechecked_by`` paths. A dashboard resolves these (as
+    booleans, as the panel's ``PERMISSION_VALUES`` does) into the values ``switch_checks``
+    reads; a ``rechecked_by`` path is not in ``Manifest.settings()``."""
+    paths: List[str] = []
+    for feature in manifest.features.values():
+        paths += [switch.path for switch in feature.when]
+        paths += list(feature.rechecked_by)
+    return list(dict.fromkeys(paths))
+
+
+def nothing_to_check(manifest: Manifest, feature_key: str,
+                     values: Optional[Mapping[str, Any]]) -> bool:
+    """True when switching ``feature_key`` on has nothing to ask Discord: no feature of
+    its chain needs a server-wide permission (optional ones included), and none of the
+    channels or roles they read holds an id in ``values`` (TheHost's Powerups and
+    Leaderboards always; a feature with nothing picked yet). Its verdict would be empty,
+    so ``switch_checks`` leaves it out and no Discord read is made for it."""
+    values = values or {}
+    for item in manifest.chain(feature_key):
+        if item.server or item.optional_server:
+            return False
+        for need in (*item.channels, *item.roles):
+            if read_ids(values.get(need.setting), need.ids):
+                return False
+    return True
+
+
+def _covered_by_settings(manifest: Manifest, feature_key: str, after: Mapping[str, Any],
+                         judged: Mapping[str, Any]) -> bool:
+    """True when the setting checks of the same save already judge everything the switch
+    check of ``feature_key`` would: no feature of its chain has a server need, and every
+    channel and role setting the chain reads is judged in full (the judged ids are the
+    ids it holds once the save lands). Such a feature is on in each setting check's
+    values, so ``evaluate_setting`` already says its problems on those settings, in the
+    setting's own words (a declared ``Refusal``) and merged per channel; a switch check
+    would only say them again (TheCodex: the Announcement Channel picked in the same
+    save that switches Auto-Delete Threads on)."""
+    needs: Dict[str, str] = {}
+    for item in manifest.chain(feature_key):
+        if item.server or item.optional_server:
+            return False
+        for need in (*item.channels, *item.roles):
+            needs.setdefault(need.setting, need.ids)
+    if not needs:
+        return False
+    for setting, mode in needs.items():
+        if setting not in judged:
+            return False
+        if set(read_ids(judged[setting], mode)) != set(read_ids(after.get(setting), mode)):
+            return False
+    return True
+
+
+def switch_checks(manifest: Manifest, before: Optional[Mapping[str, Any]],
+                  after: Optional[Mapping[str, Any]], *,
+                  paths: Optional[Iterable[str]] = None,
+                  judged: Optional[Mapping[str, Any]] = None) -> List[SwitchCheck]:
+    """The switch checks of one save, from the manifest (2026-12-21): which features it
+    switches on, as ``check_settings`` / ``enforce_settings`` take them, each
+    ``(feature key, after, before)``, each feature once, in manifest order.
+
+    ``before`` / ``after``: the resolved values (dotted path -> value) as stored and as
+    they stand once the save lands, every ``switch_paths`` path among them. A switch path
+    counts when it goes from off (``before``) to on (``after``), read as
+    ``Manifest.path_switch``; ``paths`` limits the switch paths looked at (a dashboard
+    that checks one config section at a time). For each such path every feature it
+    starts (``Manifest.switch_check_features``, the panel's ``permission_switch`` list):
+
+    - a feature with ``when`` switches is checked when it goes from off to on
+      (``evaluate_switch_on``'s rule), so a New Members extension while Processing stays
+      off needs nothing;
+    - a ``rechecked_by`` feature (no switch of its own) is evaluated whole;
+    - left out when there is nothing to ask Discord (``nothing_to_check``), and, with
+      ``judged`` (setting -> the value its setting check of the same save judges), when
+      those setting checks already cover it (``_covered_by_settings``)."""
+    manifest.ensure_valid()
+    before = dict(before or {})
+    after = dict(after or {})
+    wanted = None if paths is None else set(paths)
+    found: List[str] = []
+    for path in switch_paths(manifest):
+        if wanted is not None and path not in wanted:
+            continue
+        switch = manifest.path_switch(path)
+        if not switch.is_on(after.get(path)) or switch.is_on(before.get(path)):
+            continue
+        for key in manifest.switch_check_features(path):
+            feature = manifest.feature(key)
+            if key in found:
+                continue
+            if feature.when and (feature.is_on(before) or not feature.is_on(after)):
+                continue
+            if nothing_to_check(manifest, key, after):
+                continue
+            if judged and _covered_by_settings(manifest, key, after, judged):
+                continue
+            found.append(key)
+    order = list(manifest.features)
+    found.sort(key=order.index)
+    return [(key, after, before) for key in found]
+
+
+def refusal_message(manifest: Manifest, verdict: Verdict, *,
+                    enabling: Iterable[str] = ()) -> str:
+    """The 422 ``message`` of a refused save, the title the admin panel gives the same
+    refusal (2026-12-21, one engine rule instead of a copy in each bot):
+
+    - every problem worded by the same declared ``Refusal`` with a title (TheCodex's
+      Auto-Delete Threads on the Announcement Channel): that title;
+    - every problem about a setting that grants access (a ``grant_access`` role need,
+      Panel Access Roles): ``ACCESS_ROLE_MESSAGE``, "Invalid Selection";
+    - every problem's text in ``enabling`` (the texts only the save's switch checks and
+      ``Required`` settings found; ``enforce_settings`` passes them): ``ENABLE_MESSAGE``,
+      "Cannot Enable", as the panel titles a refused switch (2026-12-21). A save also
+      refused for anything else (a changed setting's own problem, even one a switch
+      check says too, or the bot's own refusal) keeps ``PROBLEM_MESSAGE``;
+    - anything else: ``PROBLEM_MESSAGE``."""
+    problems = list(verdict.problems)
+    if not problems:
+        return PROBLEM_MESSAGE
+    titles = {getattr(p, "title", None) for p in problems}
+    if len(titles) == 1 and None not in titles:
+        title = titles.pop()
+        if title:
+            return str(title)
+    access = {
+        need.setting for feature in manifest.features.values()
+        for need in feature.roles if need.use == "grant_access"
+    }
+    if all(p.setting in access for p in problems):
+        return ACCESS_ROLE_MESSAGE
+    enabling = set(enabling)
+    if enabling and all(p.text in enabling for p in problems):
+        return ENABLE_MESSAGE
+    return PROBLEM_MESSAGE
+
+
 async def check_settings(manifest: Manifest, guild_id: Any, *,
                          settings: Iterable[SettingCheck] = (),
                          switches: Iterable[SwitchCheck] = (),
@@ -445,24 +605,30 @@ async def check_settings(manifest: Manifest, guild_id: Any, *,
     passed instead). The verdicts are merged in the order given, settings first, each
     problem and warning text once (``Verdict.merge``), so the grant link of the result
     covers every permission any of them lacks server-wide. No checks: an empty verdict,
-    and nothing is read. A manifest error or an unknown feature key raises."""
+    and nothing is read. A manifest error or an unknown feature key raises.
+
+    A switch check of a feature with no ``when`` switch of its own (2026-12-21) is a
+    ``rechecked_by`` feature whose switch is going on (``switch_checks`` lists one only
+    then): it is evaluated whole over ``values``, as the panel's ``evaluate_switch_path_on``
+    does. Before, such a check was always an empty verdict; no bot passed one."""
     setting_checks = list(settings)
-    switch_checks = list(switches)
+    switch_list = list(switches)
     manifest.ensure_valid()
-    if not setting_checks and not switch_checks:
+    if not setting_checks and not switch_list:
         return Verdict()
     if facts is None:
-        need_roles, need_channels = _checks_need(manifest, setting_checks, switch_checks)
+        need_roles, need_channels = _checks_need(manifest, setting_checks, switch_list)
         facts = await dashboard_facts(guild_id, need_roles=need_roles,
                                       need_channels=need_channels)
     verdicts = [
         evaluate_setting(manifest, setting, values, facts, feature_key=feature_key)
         for setting, values, feature_key in setting_checks
     ]
-    verdicts += [
-        evaluate_switch_on(manifest, feature_key, old_values, values, facts)
-        for feature_key, values, old_values in switch_checks
-    ]
+    for feature_key, values, old_values in switch_list:
+        if manifest.feature(feature_key).when:
+            verdicts.append(evaluate_switch_on(manifest, feature_key, old_values, values, facts))
+        else:
+            verdicts.append(evaluate(manifest, feature_key, values, facts))
     return Verdict.merge(*verdicts)
 
 
@@ -473,11 +639,28 @@ def own_problem(text: str, *, setting: Optional[str] = None, feature: str = "") 
                    feature=str(feature), setting=setting)
 
 
+def _required_problems(manifest: Manifest, before: Mapping[str, Any], after: Mapping[str, Any],
+                       paths: Optional[Iterable[str]]) -> Tuple[Problem, ...]:
+    """The core's ``evaluate_required`` over one save: a switch going on while a setting
+    it needs is unset (TheCodex's Whitelist System with no Whitelist Role). With ``paths``,
+    a switch outside them is read as already where the save leaves it, so only those
+    switches can be refused (a dashboard checking one section at a time)."""
+    old = dict(before)
+    if paths is not None:
+        wanted = set(paths)
+        for path in switch_paths(manifest):
+            if path not in wanted:
+                old[path] = after.get(path)
+    return evaluate_required(manifest, old, after).problems
+
+
 async def enforce_settings(manifest: Manifest, guild_id: Any, *,
                            settings: Iterable[SettingCheck] = (),
                            switches: Iterable[SwitchCheck] = (),
                            own_problems: Iterable[Problem] = (),
-                           message: Any = None) -> Verdict:
+                           message: Any = None,
+                           switched: Optional[Tuple[Mapping[str, Any], Mapping[str, Any]]] = None,
+                           switch_paths_only: Optional[Iterable[str]] = None) -> Verdict:
     """``check_settings``, then ONE 422 listing every problem of the save when anything is
     refused: ``own_problems`` first (the bot's own refusals of the same save, built with
     ``own_problem``), then every permission problem, each text once, with one
@@ -485,27 +668,229 @@ async def enforce_settings(manifest: Manifest, guild_id: Any, *,
     otherwise, so the caller can answer its warnings (``detail_for(verdict, guild_id)``).
 
     ``message``: the 422 message, a string or a callable taking the merged verdict (so a
-    bot can title a refusal by what it is about); None is ``PROBLEM_MESSAGE``. One facts
-    read covers the checks and the detail. A save that refused several things used to
-    stop at the first ``enforce_setting`` refusal; this lists them all."""
+    bot can title a refusal by what it is about); None is ``refusal_message`` (2026-12-21:
+    the panel's title for the same refusal; before, always ``PROBLEM_MESSAGE``, which it
+    still is for anything but a declared title, an access-role setting, or a refusal made
+    only of the save's switch checks and ``Required`` settings, "Cannot Enable"). One facts read
+    covers the checks and the detail. A save that refused several things used to stop at
+    the first ``enforce_setting`` refusal; this lists them all.
+
+    ``switched=(before, after)`` (2026-12-21, owner ruling "no drift"): the save's switch
+    checks come from the manifest (``switch_checks``, with the setting checks as
+    ``judged``) instead of a table in the bot, added after ``switches``, and a switch
+    going on while a ``Required`` setting is unset is refused (``evaluate_required``,
+    listed after ``own_problems`` and before every permission problem, as the panel puts
+    it in front). ``switch_paths_only`` limits both to those switch paths. Without
+    ``switched`` nothing of this runs, as before."""
     setting_checks = list(settings)
-    switch_checks = list(switches)
+    switch_list = list(switches)
+    required: Tuple[Problem, ...] = ()
     manifest.ensure_valid()
+    if switched is not None:
+        before, after = dict(switched[0] or {}), dict(switched[1] or {})
+        judged = {setting: (values or {}).get(setting) for setting, values, _key in setting_checks}
+        listed = {key for key, _values, _old in switch_list}
+        switch_list += [check for check in switch_checks(
+            manifest, before, after, paths=switch_paths_only, judged=judged)
+            if check[0] not in listed]
+        required = _required_problems(manifest, before, after, switch_paths_only)
     facts: Optional[StaticFacts] = None
-    if setting_checks or switch_checks:
-        need_roles, need_channels = _checks_need(manifest, setting_checks, switch_checks)
+    if setting_checks or switch_list:
+        need_roles, need_channels = _checks_need(manifest, setting_checks, switch_list)
         facts = await dashboard_facts(guild_id, need_roles=need_roles,
                                       need_channels=need_channels)
     checked = await check_settings(manifest, guild_id, settings=setting_checks,
-                                   switches=switch_checks, facts=facts)
-    verdict = Verdict.merge(Verdict(problems=tuple(own_problems)), checked)
+                                   switches=switch_list, facts=facts)
+    verdict = Verdict.merge(Verdict(problems=tuple(own_problems) + tuple(required)), checked)
     if not verdict.ok:
         text = message(verdict) if callable(message) else message
+        if text is None:
+            # The texts only the switch checks and the Required settings found
+            # (2026-12-21): a refusal made only of them is titled as the panel titles a
+            # refused switch. A text a changed setting's own check says too stays that
+            # setting's, so such a save keeps the message it always had.
+            enabling = [p.text for p in required]
+            if switch_list:
+                switched_on = await check_settings(manifest, guild_id, switches=switch_list,
+                                                   facts=facts)
+                said = await check_settings(manifest, guild_id, settings=setting_checks,
+                                            facts=facts)
+                own = {p.text for p in said.problems}
+                enabling += [p.text for p in switched_on.problems if p.text not in own]
+            text = refusal_message(manifest, verdict, enabling=enabling)
         raise HTTPException(
             status_code=422,
             detail=await detail_for(verdict, guild_id, facts=facts, message=text),
         )
     return verdict
+
+
+# -- A clear that switches a feature off (2026-12-21, owner ruling) -----------------------
+
+
+def required_clear_patch(manifest: Manifest, before: Optional[Mapping[str, Any]],
+                         after: Optional[Mapping[str, Any]], *,
+                         off_value: Any = False) -> Tuple[Dict[str, Any], List[str]]:
+    """The switches a save must also turn off because it clears a setting they need
+    (the core's ``required_clears``, for a ``Required(clear_turns_off=True)``; TheCodex's
+    Whitelist Role, owner ruling "clear it and turn the system off"), and what to tell
+    the admin.
+
+    ``before`` / ``after``: the resolved values (dotted path -> value) as stored and as
+    they stand once the save lands, the ``Required`` settings and their switches among
+    them. Returns ``(patch, notices)``: each switch path to switch off mapped to
+    ``off_value`` (False: a dashboard stores its switches as booleans), for the bot to
+    add to the same write, and one plain-words notice per cleared setting
+    (``REQUIRED_CLEARED_TEXT``) for the save's answer. Written with the save, the switch
+    saved off closes its incidents through ``clear_incidents_after_save`` as any switch
+    saved off does. ``({}, [])`` for a manifest with no such declaration, so a bot that
+    calls this without declaring one saves exactly as before."""
+    patch: Dict[str, Any] = {}
+    notices: List[str] = []
+    for cleared in required_clears(manifest, before, after):
+        for path in cleared.switches:
+            patch[path] = off_value
+        notices.append(cleared.text(bold=False))
+    return patch, notices
+
+
+# -- Roles named outside the settings (2026-12-21) -----------------------------------------
+
+
+async def check_action_roles(manifest: Manifest, feature_key: str, role_ids: Iterable[Any],
+                             guild_id: Any, *, role_use: str = "assign",
+                             facts: Optional[StaticFacts] = None) -> Verdict:
+    """The runtime guard's own check (``evaluate_action``) of every role in ``role_ids``
+    as ``feature_key`` would use it, over one facts read, merged (each text once, in the
+    order given). For roles a feature acts on that live outside the guild config, such as
+    the role buttons of TheCodex's uploaded Info Board and Guide (``per_target``
+    features), so a save of that content is refused for exactly what the bot would be
+    refused when a member presses the button: for "assign", Manage Roles, @everyone, an
+    integration-managed role, a role at or above the bot's top role and a dangerous role,
+    and the role list, the bot's permissions or its place unreadable (fails CLOSED). A
+    role id that is not in the server is skipped (the caller keeps its own check). No
+    role ids: an empty verdict and nothing is read."""
+    ids = list(dict.fromkeys(str(r) for r in role_ids if r not in (None, "")))
+    manifest.ensure_valid()
+    if not ids:
+        return Verdict()
+    if facts is None:
+        chain = manifest.chain(feature_key)
+        facts = await dashboard_facts(guild_id, need_roles=True,
+                                      need_channels=any(f.channels for f in chain))
+    return Verdict.merge(*(evaluate_action(manifest, feature_key, facts, role_id=rid,
+                                           role_use=role_use) for rid in ids))
+
+
+async def enforce_action_roles(manifest: Manifest, feature_key: str, role_ids: Iterable[Any],
+                               guild_id: Any, *, role_use: str = "assign",
+                               message: Any = None) -> Verdict:
+    """``check_action_roles``, then ONE 422 with the full detail (every problem, each text
+    once, the Grant permissions link for what is missing server-wide) when anything is
+    refused. Returns the verdict otherwise. ``message`` as ``enforce_settings``'s."""
+    ids = list(dict.fromkeys(str(r) for r in role_ids if r not in (None, "")))
+    if not ids:
+        return Verdict()
+    chain = manifest.ensure_valid().chain(feature_key)
+    facts = await dashboard_facts(guild_id, need_roles=True,
+                                  need_channels=any(f.channels for f in chain))
+    verdict = await check_action_roles(manifest, feature_key, ids, guild_id,
+                                       role_use=role_use, facts=facts)
+    if not verdict.ok:
+        text = message(verdict) if callable(message) else message
+        if text is None:
+            text = refusal_message(manifest, verdict)
+        raise HTTPException(
+            status_code=422,
+            detail=await detail_for(verdict, guild_id, facts=facts, message=text),
+        )
+    return verdict
+
+
+# -- Incidents a save closes (2026-12-21, owner ruling "no drift") -----------------------
+
+
+def incidents_cleared_by_save(manifest: Manifest, before: Any,
+                              patch: Mapping[str, Any]) -> List[str]:
+    """The features whose runtime incidents a settings save that went through closes, in
+    the order the patch names them, each once (the panel's after-save rules, from the
+    manifest):
+
+    - a role or channel setting whose ids CHANGED (``ids_changed``, as sets: a reorder,
+      or an int against its string, is no change): ``Manifest.incidents_cleared_by_setting``
+      (channels by owner ruling R2, 2026-12-21);
+    - a switch saved off: ``Manifest.incidents_cleared_by_switch`` (minus
+      ``keep_incident_when_off``).
+
+    ``before`` is the guild config document as stored (nested; None for none), read with
+    ``read_path``; ``patch`` maps each dotted path the save wrote to its new value."""
+    manifest.ensure_valid()
+    keys: List[str] = []
+    for path, value in (patch or {}).items():
+        path = str(path)
+        found = list(manifest.incidents_cleared_by_switch(path, value))
+        setting_features = manifest.incidents_cleared_by_setting(path)
+        if setting_features and ids_changed(read_path(before, path), value, manifest.ids_mode(path)):
+            found += setting_features
+        for key in found:
+            if key not in keys:
+                keys.append(key)
+    return keys
+
+
+async def clear_incidents_after_save(manifest: Manifest, guild_id: Any, *, before: Any,
+                                     patch: Mapping[str, Any],
+                                     incidents_collection: Callable[[], Any]) -> List[str]:
+    """Close the incidents ``incidents_cleared_by_save`` names, after a save that went
+    through: a ``per_target`` feature every target's record at once (one ``delete_many``
+    by server and feature, ``PermissionIncidents.clear_every_target``), any other its one
+    record (one ``delete_one`` by ``_id``, ``PermissionIncidents.clear``).
+
+    ``incidents_collection()`` returns the dashboard's incidents collection: the raw async
+    pymongo collection or the engine ``CollectionManager`` (as ``make_permission_router``
+    takes it). A collection that cannot be had or a write that fails is logged by type only
+    and never fails the save (``PermissionIncidents`` never raises). Returns the feature
+    keys a clear was attempted for."""
+    keys = incidents_cleared_by_save(manifest, before, patch)
+    if not keys:
+        return []
+    gid = str(guild_id)
+    try:
+        store = PermissionIncidents(incidents_collection())
+    except Exception as exc:
+        logger.warning("Permission incidents collection unavailable for a clear (%s) guild=%s",
+                       type(exc).__name__, gid)
+        return []
+    for key in keys:
+        if manifest.is_per_target(key):
+            await store.clear_every_target(gid, key)
+        else:
+            await store.clear(gid, key)
+    return keys
+
+
+async def clear_absent_target_incidents(manifest: Manifest, guild_id: Any, feature_key: str,
+                                        present: Iterable[Any], *,
+                                        incidents_collection: Callable[[], Any]) -> bool:
+    """After a save that went through (2026-12-21, B12, opt-in): close the incidents of a
+    ``per_target`` feature's targets the saved content no longer has (the role buttons a
+    guide or board save dropped), as the panel's page does when drawn. ``present`` is
+    every target the saved content still has; one ``delete_many``
+    (``PermissionIncidents.clear_targets_except``). A feature that is not ``per_target``
+    is left alone (False). Never raises and never fails the save."""
+    try:
+        if not manifest.is_per_target(feature_key):
+            return False
+    except Exception:
+        return False
+    gid = str(guild_id)
+    try:
+        store = PermissionIncidents(incidents_collection())
+    except Exception as exc:
+        logger.warning("Permission incidents collection unavailable for a clear (%s) guild=%s",
+                       type(exc).__name__, gid)
+        return False
+    return await store.clear_targets_except(gid, feature_key, list(present or ()))
 
 
 # -- Open incidents ---------------------------------------------------------------------
@@ -577,7 +962,10 @@ def _record_target(record: Mapping[str, Any]) -> Optional[str]:
 
 def make_permission_router(*, guild_admin: Callable[..., Any],
                            incidents_collection: Callable[[], Any],
-                           manifest_getter: Callable[[], Manifest]) -> APIRouter:
+                           manifest_getter: Callable[[], Manifest],
+                           record_grant_urls: bool = False,
+                           present_targets: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+                           ) -> APIRouter:
     """``GET /guilds/{guild_id}/permission-incidents``, gated by the bot's admin READ gate.
 
     ``guild_admin`` is the bot's dependency that takes the ``guild_id`` path parameter and
@@ -602,7 +990,20 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
     button hands out) also carries ``target`` (the role id, text) and ``target_name``
     (the role's name, None when the role is gone or the role list cannot be read), so a
     dashboard can show each target on its own. Every other record has neither key. The
-    route still only reads: a gone target's record stays until the panel closes it."""
+    route still only reads: a gone target's record stays until the panel closes it.
+
+    ``record_grant_urls=True`` (2026-12-21, opt-in; False answers exactly as before) also
+    gives every record its own ``grant_url``: the bot's role plus only the names THAT
+    record still lacks server-wide (None when it lacks none, or when the role or the
+    client id cannot be had), so a page showing some of the records (a settings section)
+    offers no grant that only another record needs.
+
+    ``present_targets`` (2026-12-21, B12, opt-in; None answers exactly as before): an async
+    ``(guild_id, feature_key) -> ids or None`` naming the targets the bot's content still
+    has (the role buttons of the stored guide or board). A target's record whose target is
+    not among them is LEFT OUT of the answer (never deleted: the route only reads), asked
+    once per feature per request and only when such a record is there. None, or a reader
+    that fails (logged by type), leaves every record in."""
     router = APIRouter(tags=["permissions"])
 
     @router.get("/guilds/{guild_id}/permission-incidents")
@@ -624,14 +1025,30 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
         # the same role list the bot's permissions come from (no extra request).
         targeted = any(isinstance(r, Mapping) and _record_target(r) is not None for r in records)
         facts = await dashboard_facts(gid, need_roles=targeted, need_channels=False)
+        client_id: Optional[str] = None
+        if record_grant_urls and records and facts.self_role is not None:
+            client_id = await _client_id()
         entries: List[Dict[str, Any]] = []
         lacking: List[str] = []
+        present: Dict[str, Optional[set]] = {}
         for record in records:
             if not isinstance(record, Mapping):
                 continue
             key = str(record.get("feature") or "")
             if not key:
                 continue
+            aimed = _record_target(record)
+            if present_targets is not None and aimed is not None:
+                if key not in present:
+                    try:
+                        ids = await present_targets(gid, key)
+                        present[key] = None if ids is None else {str(i) for i in ids}
+                    except Exception as exc:
+                        logger.warning("Present targets unreadable (%s) guild=%s feature=%s",
+                                       type(exc).__name__, gid, key)
+                        present[key] = None
+                if present[key] is not None and aimed not in present[key]:
+                    continue
             missing = _names(record.get("missing"))
             still = _lacking_now(facts.server, missing)
             lacking += still
@@ -644,6 +1061,10 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
                 "count": _as_int(record.get("count")) or 0,
                 "fixable_by_grant": bool(still),
             }
+            if record_grant_urls:
+                # This record's own link (2026-12-21): only what IT still lacks.
+                entry["grant_url"] = (grant_url(client_id, gid, facts.self_role, still)
+                                      if still and client_id else None)
             target = _record_target(record)
             if target is not None:
                 role = facts.roles.get(target) if facts.roles_known else None
@@ -654,29 +1075,120 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
 
         link = None
         if lacking and facts.self_role is not None:
-            link = grant_url(await _client_id(), gid, facts.self_role, lacking)
+            if client_id is None:
+                client_id = await _client_id()
+            link = grant_url(client_id, gid, facts.self_role, lacking)
         return {"incidents": entries, "grant_url": link}
 
     return router
 
 
+# -- Warnings (round D2a, 2026-12-22: TheCodex's and TheHost's copies moved here) ----------
+
+
+async def warnings_detail(guild_id: Any, *verdicts: Verdict) -> Optional[Dict[str, Any]]:
+    """The warnings of a save that went through, as the engine's detail (each text once,
+    with a Grant permissions link for what a grant fixes), or None when there are none.
+    ``verdicts`` are what the save's checks returned (``enforce_settings``), merged. The
+    panel shows the same warnings after a save ("Saved With a Warning")."""
+    warnings = Verdict.merge(*verdicts).warnings
+    if not warnings:
+        return None
+    return await detail_for(Verdict(warnings=warnings), guild_id)
+
+
+def add_permission_warnings_route(router: APIRouter, *,
+                                  manifest_getter: Callable[[], Manifest],
+                                  values_for: Callable[[str], Awaitable[Mapping[str, Any]]],
+                                  current_user: Callable[..., Any],
+                                  read_gate: Callable[[dict, str], Awaitable[Any]],
+                                  parse_guild_id: Callable[[str], Any] = lambda g: str(int(g)),
+                                  ) -> Callable[..., Awaitable[dict]]:
+    """Register ``GET /guilds/{guild_id}/permission-warnings?features=`` on the bot's own
+    ``router`` (a plain route there, in the place the call is made, so the app's route list
+    and its order are what a hand-written route gave) and return its endpoint, which the
+    bot keeps under the name ``get_permission_warnings``.
+
+    The route answers what the bot will do less
+    well in the features named (comma-separated manifest keys) that are ON, as the panel's
+    warnings block shows them while a feature is on (an unpingable ping role, an optional
+    permission missing). Answers ``{"warnings": detail | None}``: the engine's detail with
+    warnings only, each text once, and a Grant permissions link for what a grant fixes. A
+    key the manifest does not hold is ignored; nothing named (or nothing on) answers None
+    without reading the settings or Discord.
+
+    - ``current_user``: the bot's session dependency (401 otherwise).
+    - ``read_gate(session, guild_id)``: the bot's READ gate (cached panel access), awaited
+      first, raising its own 403.
+    - ``parse_guild_id``: the path id as the bot reads it (its own 400 for a bad id).
+    - ``values_for(guild_id)``: the server's settings resolved as the bot resolves them
+      (``permission_save.permission_values`` over what is stored).
+    - ``manifest_getter()``: the bot's ``MANIFEST``.
+
+    The Discord read is sized to what the features' chains need (``dashboard_facts``)."""
+
+    @router.get("/guilds/{guild_id}/permission-warnings")
+    async def get_permission_warnings(
+        guild_id: str,
+        features: str = "",
+        session: dict = Depends(current_user),
+    ) -> dict:
+        await read_gate(session, guild_id)
+        gid = str(parse_guild_id(guild_id))
+        manifest = manifest_getter()
+        keys = [k for k in dict.fromkeys(f.strip() for f in features.split(","))
+                if k in manifest.features]
+        if not keys:
+            return {"warnings": None}
+        values = await values_for(gid)
+        on = [k for k in keys if manifest.feature(k).is_on(values)]
+        if not on:
+            return {"warnings": None}
+        chain = [item for key in on for item in manifest.chain(key)]
+        facts = await dashboard_facts(
+            gid,
+            need_roles=any(item.roles for item in chain),
+            need_channels=any(item.channels for item in chain),
+        )
+        verdicts = [await check_feature(manifest, key, values, gid, facts=facts) for key in on]
+        warnings = Verdict.merge(*verdicts).warnings
+        if not warnings:
+            return {"warnings": None}
+        return {"warnings": await detail_for(Verdict(warnings=warnings), gid, facts=facts)}
+
+    return get_permission_warnings
+
+
 __all__ = [
+    "ACCESS_ROLE_MESSAGE",
+    "ENABLE_MESSAGE",
     "GRANT_LINK_SENTENCE",
     "INCIDENTS_READ_LIMIT",
     "PROBLEM_MESSAGE",
     "SettingCheck",
     "SwitchCheck",
     "WARNING_MESSAGE",
+    "add_permission_warnings_route",
+    "check_action_roles",
     "check_feature",
     "check_settings",
+    "clear_incidents_after_save",
     "dashboard_facts",
     "detail_for",
+    "enforce_action_roles",
     "enforce_feature",
     "enforce_setting",
     "enforce_settings",
+    "incidents_cleared_by_save",
     "make_permission_router",
+    "nothing_to_check",
     "own_problem",
     "permission_problem_detail",
     "raise_for_verdict",
+    "refusal_message",
+    "required_clear_patch",
     "stored_values",
+    "switch_checks",
+    "switch_paths",
+    "warnings_detail",
 ]

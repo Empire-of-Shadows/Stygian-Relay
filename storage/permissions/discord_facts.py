@@ -206,7 +206,11 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                     (every saved channel, say), where one target's success must not clear the
                     incident another target recorded. The caller then clears it once
                     (``incidents.clear(guild.id, feature_key)``), only after every target
-                    succeeded. A refusal is recorded either way.
+                    succeeded. A refusal is recorded either way. With
+                    ``role_use="remove"`` (2026-12-21, B2) a refused removal's record
+                    carries ``removal_of`` (the role's id), and a removal that works with
+                    ``clear_on_success=False`` still closes a record a refused removal of
+                    the SAME role opened (``clear(..., removal_of=)``), never another one.
         target:     (2026-12-21) for a ``per_target`` feature, the target the incident
                     is kept under (``incident_target``: this, else the ``role``); its
                     record, and only its record, is written and cleared. Ignored for
@@ -226,6 +230,9 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
     channel_id = getattr(channel, "id", channel)
     role_id = getattr(role, "id", role)
     keyed = _with_target(incident_target(manifest, feature_key, target, role_id))
+    # A removal's record names the role it was taking away (2026-12-21, B2), so a later
+    # successful removal of that role can close it, and only it.
+    removing = removal_keyword(role_use, role_id)
 
     def _check() -> Verdict:
         return evaluate_action(manifest, feature_key, GuildFacts(guild), channel_id=channel_id,
@@ -242,7 +249,8 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
         missing = tuple(verdict.missing())
         if incidents is not None:
             await incidents.record(guild.id, feature_key, missing, where, text=verdict.text(),
-                                   server_scope=incident_server_scope(verdict), **keyed)
+                                   server_scope=incident_server_scope(verdict), **keyed,
+                                   **removing)
         return GuardResult(ok=False, verdict=verdict, missing=missing)
 
     try:
@@ -265,9 +273,24 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
             # A refusal the re-check cannot explain is not known to be server-wide.
             await incidents.record(guild.id, feature_key, missing, where, text=text,
                                    server_scope=(not after.ok) and incident_server_scope(after),
-                                   **keyed)
+                                   **keyed, **removing)
         return GuardResult(ok=False, verdict=after, forbidden=True, missing=missing)
 
-    if incidents is not None and clear_on_success:
-        await incidents.clear(guild.id, feature_key, **keyed)
+    if incidents is not None:
+        if clear_on_success:
+            await incidents.clear(guild.id, feature_key, **keyed)
+        elif removing:
+            # A removal that worked closes only what a refused removal of the same role
+            # opened (2026-12-21, B2); an add's incident stays (owner ruling).
+            await incidents.clear(guild.id, feature_key, **keyed, **removing)
     return GuardResult(ok=True, result=result, verdict=verdict)
+
+
+def removal_keyword(role_use: str, role: Any) -> dict:
+    """The ``removal_of=`` keyword for a store call about a role REMOVAL (2026-12-21):
+    the role's id as text; empty for any other call, so the store call is made exactly
+    as before."""
+    if role_use != "remove" or role is None:
+        return {}
+    text = str(getattr(role, "id", role)).strip()
+    return {"removal_of": text} if text else {}

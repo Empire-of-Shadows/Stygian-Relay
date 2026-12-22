@@ -35,10 +35,11 @@ What each call does:
   guard ran (a moderator-role rule, a feature's own role check), so the admin sees that
   refusal too. It never makes a Discord call and never raises.
 - ``GuardRefused``: for a call site whose failure path is an exception.
-- ``clear_incidents`` / ``clear_role_incidents`` / ``clear_switched_off_incidents``
+- ``clear_incidents`` / ``clear_setting_incidents`` / ``clear_switched_off_incidents``
   (2026-12-21): close incidents after a settings save, through the same per-key write
-  ordering, for a changed role setting and a switch saved off; the features come from the
-  manifest (``Manifest.incidents_cleared_by_role`` / ``incidents_cleared_by_switch``).
+  ordering, for a changed role or channel setting and a switch saved off; the features
+  come from the manifest (``Manifest.incidents_cleared_by_setting`` /
+  ``incidents_cleared_by_switch``).
   The admin engine calls them after its own saves, a bespoke flow through
   ``admin.flow.PanelFlow``. Never raise.
 - Targets (2026-12-21): a ``per_target`` feature keeps one incident per target, the role
@@ -80,6 +81,7 @@ from .discord_facts import (
     _with_target,
     incident_server_scope,
     incident_target,
+    removal_keyword,
     run_guarded,
 )
 from .evaluate import evaluate, evaluate_action
@@ -275,7 +277,7 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
                   channel: Any = None, role: Any = None, role_use: str = "assign",
                   where: str = "", channel_setting: Optional[str] = None,
                   clear_on_success: bool = True, defer_incidents: bool = False,
-                  target: Any = None) -> GuardResult:
+                  target: Any = None, record_incidents: bool = True) -> GuardResult:
     """Run one elevated Discord call for ``feature_key`` under the permission guard.
 
     The arguments are ``run_guarded``'s (see its docstring), with the bot's manifest and
@@ -285,7 +287,11 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
     incident record or clear in the background (the module docstring), for a call made
     under a lock that must never wait for the database; the Discord call itself is made
     here as always. ``target`` (2026-12-21): for a ``per_target`` feature, the target its
-    incident is kept under (default: the ``role``); ignored for any other feature."""
+    incident is kept under (default: the ``role``); ignored for any other feature.
+    ``record_incidents=False`` (2026-12-21, B2; default True, as before): the call is
+    checked and made as always, but nothing is recorded or cleared, for upkeep a
+    switched-off feature still does (TheCodex's hourly whitelist role cleanup while the
+    Whitelist System is off), so an off feature's page never shows a live notice."""
     manifest = _manifest()
     if manifest is None:
         try:
@@ -296,8 +302,9 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
             return GuardResult(ok=False, forbidden=True)
         return GuardResult(ok=True, result=result)
     keyed = {} if target is None else {"target": target}
+    store = _ordered(_incidents(), defer_incidents) if record_incidents else None
     return await run_guarded(
-        _ordered(_incidents(), defer_incidents), manifest, guild, feature_key, action,
+        store, manifest, guild, feature_key, action,
         channel=channel, role=role, role_use=role_use, where=where,
         channel_setting=channel_setting, clear_on_success=clear_on_success, **keyed,
     )
@@ -385,27 +392,29 @@ async def clear_incidents(guild: Any, feature_keys: Iterable[str], *, store: Any
     return done
 
 
-async def clear_role_incidents(guild: Any, setting: str, before: Any, after: Any, *,
-                               manifest: Any = None, store: Any = None,
-                               defer_incidents: bool = False) -> list:
-    """A CHANGED role setting closes its features' incidents (2026-12-21, owner ruling,
-    promoted from TheHost's ``_forget_role_incident`` and TheCodex's
-    ``role_incidents.py``): the role that failed is no longer configured, so nothing would
-    ever give it again, and the bot's next call judges the new one.
+async def clear_setting_incidents(guild: Any, setting: str, before: Any, after: Any, *,
+                                  manifest: Any = None, store: Any = None,
+                                  defer_incidents: bool = False) -> list:
+    """A CHANGED role or channel setting closes its features' incidents (2026-12-21,
+    owner rulings; promoted from TheHost's ``_forget_role_incident`` and TheCodex's
+    ``role_incidents.py``, and widened to channels by ruling R2): the role or channel
+    that failed is no longer configured, so nothing would ever act on it again, and the
+    bot's next call judges the new one.
 
     Call only after the save went through. ``before`` / ``after`` are the stored and the
     saved value (one id, a list, None); compared as sets of ids (``ids_changed``), so a
     reorder or the same id as text and as a number clears nothing. The features are
-    ``manifest.incidents_cleared_by_role(setting)``: those whose ``RoleNeed`` reads it,
-    plus those naming it in ``cleared_by``. ``manifest`` defaults to the bot's seam
-    manifest, ``store`` to its seam store. Returns the keys cleared; never raises."""
+    ``manifest.incidents_cleared_by_setting(setting)``: those whose ``RoleNeed`` or
+    ``ChannelNeed`` reads it, plus those naming it in ``cleared_by``. ``manifest``
+    defaults to the bot's seam manifest, ``store`` to its seam store. Returns the keys
+    cleared; never raises."""
     try:
         manifest = manifest if manifest is not None else _manifest()
         if manifest is None or not ids_changed(before, after, manifest.ids_mode(setting)):
             return []
-        keys = manifest.incidents_cleared_by_role(setting)
+        keys = manifest.incidents_cleared_by_setting(setting)
     except Exception:
-        logger.warning(f"Could not read the features of role setting {setting}", exc_info=True)
+        logger.warning(f"Could not read the features of setting {setting}", exc_info=True)
         return []
     return await clear_incidents(guild, keys, store=store, defer_incidents=defer_incidents,
                                  manifest=manifest)
@@ -468,6 +477,7 @@ async def note_refusal(guild: Any, feature_key: str, *, role: Any = None, channe
             text=verdict.text(), server_scope=incident_server_scope(verdict),
             **_with_target(incident_target(manifest, feature_key, target,
                                            getattr(role, "id", role))),
+            **removal_keyword(role_use, role),
         )
         return True
     except Exception:

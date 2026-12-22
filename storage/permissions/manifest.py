@@ -82,11 +82,12 @@ class Refusal:
     literal brace as ``{{`` or ``}}``. ``title`` is the notice title a panel shows for it
     ("" keeps the caller's own title).
 
-    Said alone and last: a save whose setting has any other problem shows only those, and
-    the declared refusal appears once nothing else is refused, which is the order the
-    older bot-owned checks had (their declared permissions first, the conditional need
-    after). The problem keeps the need's missing names, so the Grant permissions link
-    covers it when the bot lacks them server-wide.
+    Said last, beside every other problem (owner ruling 2026-12-21, "list both"): a save
+    whose setting has other problems shows those first and then the declared refusal,
+    which is the order the older bot-owned checks had (their declared permissions first,
+    the conditional need after); a permission another paragraph already names for the
+    same channel is left out of it. The problem keeps the need's missing names, so the
+    Grant permissions link covers it when the bot lacks them server-wide.
     """
 
     text: str
@@ -134,6 +135,13 @@ class Required:
     ``text`` is a ``str.format`` template with ``{feature}`` (the feature's label) and
     ``{label}``; "" uses the engine's ``evaluate.REQUIRED_TEXT``. Write a literal brace
     as ``{{`` or ``}}``.
+
+    ``clear_turns_off`` (2026-12-21, owner ruling "clear it and turn the system off";
+    default False, the older behaviour): clearing ``setting`` while one of ``switches``
+    is on (stored on, and left on by the same save) also switches that switch off, in
+    the same save, and the admin is told (``evaluate.required_clears``,
+    ``REQUIRED_CLEARED_TEXT``). The panel does it after a picker's Clear, a dashboard
+    through ``required_clear_patch``. Without it a Clear leaves the switch as it is.
     """
 
     setting: str
@@ -141,6 +149,7 @@ class Required:
     switches: tuple[str, ...]
     ids: IdsMode = "value"
     text: str = ""
+    clear_turns_off: bool = False
 
 
 @dataclass(frozen=True)
@@ -182,8 +191,9 @@ class Feature:
     - ``runtime_only``: only the runtime guard checks this feature. No switch going on
       checks it (``switch_check_features``) and no picker save of another feature's
       setting does (``evaluate_setting``), for a need the manifest cannot express exactly
-      (a need that applies only while a setting is left empty). No bot uses it since
-      TheCodex's Whitelist Role Creation was retired (2026-12-21).
+      (a need that applies only while a setting is left empty), or for an OPTIONAL
+      action with its own incident that must never refuse a save (TheHost's Uno Voice
+      Channel, 2026-12-21, R4: Connect and Speak stay warnings on Uno itself).
     - ``cleared_by``: settings whose change closes this feature's runtime incident, beside
       the role settings its own ``RoleNeed``s read (``Manifest.incidents_cleared_by_role``).
     - ``keep_incident_when_off``: switching the feature off does NOT close its incident
@@ -197,6 +207,22 @@ class Feature:
       Board and Guide role buttons), where one role working says nothing about another.
     - ``required`` (2026-12-21): settings a switch needs before it may go on
       (``Required``), refused by ``evaluate_required``.
+    - ``checked_by_switch`` (2026-12-21, default True: the older behaviour): False keeps
+      the feature out of ``Manifest.switch_check_features``, so no switch going on
+      checks it, while a picker save of a setting it reads still counts it (unlike
+      ``runtime_only``). For a feature its switch's own check has never covered:
+      TheHost's Counting Channel Lock and counting role features (the Counting
+      toggle's own lock and unlock and the role changes run under the runtime guard)
+      and its House Panel (posting the panel is a separate panel action), so the
+      dashboard reading ``switch_check_features`` checks exactly what each panel
+      toggle checks.
+    - ``recheck_closes`` (2026-12-21, owner ruling R3; default True: the older
+      behaviour): False means a panel page's re-check never closes the feature's
+      incident, even once the bot holds what it names, for a one-shot action nothing
+      runs again on its own until the runtime succeeds (TheHost's Game Channel Cleanup,
+      whose stuck channel only the startup sweep removes). A feature with a retry (the
+      admin binding ``PERMISSION_RETRIES``) is closed only when that retry worked,
+      whatever this says.
     """
 
     key: str
@@ -213,6 +239,8 @@ class Feature:
     keep_incident_when_off: bool = False
     per_target: bool = False
     required: tuple[Required, ...] = ()
+    checked_by_switch: bool = True
+    recheck_closes: bool = True
 
     def is_on(self, values: Mapping[str, Any]) -> bool:
         """True when every ``when`` switch is on in ``values`` (always, without switches)."""
@@ -305,6 +333,10 @@ class Manifest:
                     problems.append(f"{where} {name}: an empty or non-text path")
             if not isinstance(feature.per_target, bool):
                 problems.append(f"{where}: per_target must be True or False")
+            if not isinstance(feature.checked_by_switch, bool):
+                problems.append(f"{where}: checked_by_switch must be True or False")
+            if not isinstance(feature.recheck_closes, bool):
+                problems.append(f"{where}: recheck_closes must be True or False")
             problems += _required_problems(where, feature)
             for need in feature.roles:
                 if not need.setting:
@@ -419,12 +451,13 @@ class Manifest:
     def switch_check_features(self, path: str) -> list[str]:
         """Every feature switching ``path`` on starts, in manifest order: each feature with
         a ``when`` switch at ``path``, and each naming it in ``rechecked_by``. A
-        ``runtime_only`` feature is left out. Whether each one then needs anything is
+        ``runtime_only`` feature is left out, and so is one declaring
+        ``checked_by_switch=False``. Whether each one then needs anything is
         ``evaluate``'s answer: a feature whose other switches are off needs nothing (the
         three New Members extensions while New Members Processing is off)."""
         keys: list[str] = []
         for key, feature in self.features.items():
-            if feature.runtime_only:
+            if feature.runtime_only or not feature.checked_by_switch:
                 continue
             if any(s.path == path for s in feature.when) or path in feature.rechecked_by:
                 keys.append(key)
@@ -458,6 +491,25 @@ class Manifest:
             if any(need.setting == setting for need in feature.roles) or setting in feature.cleared_by:
                 keys.append(key)
         return keys
+
+    def incidents_cleared_by_channel(self, setting: str) -> list[str]:
+        """The features whose runtime incident closes when the channel(s) stored at
+        ``setting`` change, in manifest order: each feature with a ``ChannelNeed`` reading
+        ``setting``, and each naming it in ``cleared_by`` (2026-12-21, owner ruling R2,
+        the same rule as a changed role): the channel that failed is no longer
+        configured, so nothing would ever post there again."""
+        keys: list[str] = []
+        for key, feature in self.features.items():
+            if any(need.setting == setting for need in feature.channels) or setting in feature.cleared_by:
+                keys.append(key)
+        return keys
+
+    def incidents_cleared_by_setting(self, setting: str) -> list[str]:
+        """``incidents_cleared_by_role`` then ``incidents_cleared_by_channel`` for one
+        setting, each feature once, in manifest order (2026-12-21): what a save that
+        CHANGED the ids stored at ``setting`` closes, whether they are roles or channels."""
+        keys = set(self.incidents_cleared_by_role(setting)) | set(self.incidents_cleared_by_channel(setting))
+        return [key for key in self.features if key in keys]
 
     def ids_mode(self, setting: str) -> str:
         """Where the ids sit in the value stored at ``setting``: the ``ids`` of the first
@@ -512,6 +564,8 @@ def _required_problems(where: str, feature: Any) -> list[str]:
             problems.append(f"{at}: no label")
         if item.ids not in ID_MODES:
             problems.append(f"{at}: unknown ids mode {item.ids!r}")
+        if not isinstance(item.clear_turns_off, bool):
+            problems.append(f"{at}: clear_turns_off must be True or False")
         if isinstance(item.switches, str) or not item.switches:
             problems.append(f"{at}: switches must be a non-empty tuple of switch paths")
         else:
