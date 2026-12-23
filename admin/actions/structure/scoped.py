@@ -33,8 +33,8 @@ the checked path below. A call with none of them runs exactly the code it always
   that confirmed (already deferred, so the runner must not answer it). The result dict:
 
       ok       True when the work went through. Anything else (False, missing, a result
-               that is not a dict) is a failure: logged, the failure notice shown, nothing
-               audited, no success claimed.
+               that is not a dict) is a failure: logged, the failure notice shown, audited
+               as not completed, no success claimed.
       message  optional text: the success notice body (unless ``success_text`` is given),
                or on failure the failure notice body.
       audit    optional value recorded as the audit entry's new value; without it the
@@ -46,7 +46,11 @@ the checked path below. A call with none of them runs exactly the code it always
   typed form, and on the typed form's own submit, which the engine's form also re-checks for
   panel access (``PanelInputModal.on_submit``). A refusal answers privately and runs nothing.
 - ``audit_action=``: after the work went through, ``cog._audit`` records one entry with this
-  action (for example ``"delete"``), through the panel's normal audit path.
+  action (for example ``"delete"``), through the panel's normal audit path. A run that
+  raised or reported a failure is recorded too, with the same action and the new value
+  ``INCOMPLETE_AUDIT_VALUE``, because it may have changed part of the data before it
+  stopped. A refusal, a wrong typed text and "Not Configured" ran nothing and record
+  nothing.
 
 The checked path also binds its confirm screen to the panel session, invalidates the bot's
 per-server caches (``cog._invalidate_guild_caches``) after every attempt, failed ones too
@@ -161,6 +165,10 @@ def _typed_modal(label, expected, on_pass, gate=None):
 # has given no verdict and must be reported as a failure.
 _ANSWERED = object()
 
+# The audit entry's new value for a run that raised or reported a failure: it may have
+# changed or deleted part of the data before it stopped.
+INCOMPLETE_AUDIT_VALUE = "did not complete: some data may have been changed or deleted"
+
 
 async def _redraw_after_run(cog, ci, guild, ctx: ActionContext, *, fallback="Closed."):
     """``_back_to_parent`` for an interaction the run has already deferred: the parent page
@@ -191,6 +199,16 @@ def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner
             cog._invalidate_guild_caches(guild.id)
         except Exception:
             logger.exception("cache invalidation after %s failed in guild %s", label, guild.id)
+
+    async def _audit_incomplete(ci):
+        # A run that failed may still have changed or deleted some of the data, so the
+        # attempt is on the audit trail too, marked as not completed.
+        if audit_action is None:
+            return
+        await cog._audit(
+            ci, guild.id, node_ref[0], old_value=None, new_value=INCOMPLETE_AUDIT_VALUE,
+            action=audit_action, parent_node=ctx.parent_node,
+        )
 
     async def _work(ci):
         """The run's work. Returns the result (the runner's, as it gave it), or
@@ -226,8 +244,11 @@ def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner
         try:
             result = await _work(ci)
         except Exception:
-            logger.exception("%s failed in guild %s", label, guild.id)
+            logger.exception(
+                "%s failed in guild %s (run by user %s)", label, guild.id, ci.user.id,
+            )
             _invalidate()
+            await _audit_incomplete(ci)
             await _fail(ci, failure_body)
             return
         if result is _ANSWERED:
@@ -235,7 +256,11 @@ def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner
         _invalidate()
 
         if not isinstance(result, dict) or result.get("ok") is not True:
-            logger.error("%s did not complete in guild %s: %r", label, guild.id, result)
+            logger.error(
+                "%s did not complete in guild %s (run by user %s): %r",
+                label, guild.id, ci.user.id, result,
+            )
+            await _audit_incomplete(ci)
             body = result.get("message") if isinstance(result, dict) else None
             await _fail(ci, body or failure_body)
             return
