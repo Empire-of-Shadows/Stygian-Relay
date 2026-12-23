@@ -18,7 +18,7 @@ declare different perms per node without editing this module.
 import importlib
 import logging
 from collections.abc import Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
 
 import discord
@@ -2423,24 +2423,66 @@ async def _reduction_kind(child: PanelNode, guild_id: int) -> Optional[str]:
     return None
 
 
-async def reducible_child_keys(node: PanelNode, guild_id: int, lock=None) -> dict[str, str]:
+async def reducible_child_keys(node: PanelNode, guild_id: int, lock=None, *,
+                               skip: Iterable[str] = ()) -> dict[str, str]:
     """``{child key: "off" | "clear" | "remove"}`` for the children ``node``'s ACTIVE lock
     covers that still hold something to take back (``_reduction_kind``, round E3,
     2026-12-22). Those open while the feature is off: their way out (switch it off, clear
     it, remove entries) is never refused, and setting anything new is refused at the save
     (``lock_save_refusal``). Empty for a node without ``permission_lock``, and while the
-    switch is on."""
+    switch is on. ``skip`` (round F1, 2026-12-23): child keys that are not read at all
+    (children hidden while the feature is off)."""
     lock = lock if lock is not None else await active_lock(node, guild_id)
     if lock is None:
         return {}
+    skipped = set(skip or ())
     found: dict[str, str] = {}
     for key, child in node.children.items():
-        if not lock_covers_child(lock, child):
+        if key in skipped or not lock_covers_child(lock, child):
             continue
         kind = await _reduction_kind(child, guild_id)
         if kind is not None:
             found[key] = kind
     return found
+
+
+@dataclass(frozen=True)
+class LockPage:
+    """What one draw of a menu page needs about its ``permission_lock``, read once
+    (``lock_page_for``; round F1, 2026-12-23: the page used to read every covered child
+    three times per draw). ``lock`` is the ACTIVE lock (None while the master switch is on,
+    unreadable or undeclared: then everything else is empty); ``hidden`` the child keys
+    hidden while the feature is off, in the menu's order (only for a bot that opted in with
+    ``PERMISSION_LOCK_HIDES``); ``locked`` the covered children with nothing to take back
+    (``locked_child_keys``); ``descriptions`` the dropdown words per covered child
+    (``lock_descriptions``). A hidden child is in neither ``locked`` nor ``descriptions``,
+    and nothing of it was read."""
+
+    lock: Any = None
+    hidden: tuple = ()
+    locked: frozenset = frozenset()
+    descriptions: Mapping = field(default_factory=dict)
+
+
+#: The page of a menu without an active lock.
+NO_LOCK_PAGE = LockPage()
+
+
+async def _lock_state(node: PanelNode, lock, guild_id: int, hidden: tuple = ()) -> LockPage:
+    """``LockPage`` for ``node`` under its active ``lock``: each covered child that is not
+    ``hidden`` is read once (``reducible_child_keys``) and drawn locked or with its way out
+    (round E3)."""
+    open_keys = await reducible_child_keys(node, guild_id, lock, skip=hidden)
+    locked: set[str] = set()
+    found: dict[str, str] = {}
+    for key, child in node.children.items():
+        if key in hidden or not lock_covers_child(lock, child):
+            continue
+        if key not in open_keys:
+            locked.add(key)
+        template = REDUCIBLE_OPTION_TEXTS[open_keys[key]] if key in open_keys else LOCKED_OPTION_TEXT
+        found[key] = template.format(label=lock.label)
+    return LockPage(lock=lock, hidden=tuple(hidden), locked=frozenset(locked), descriptions=found)
 
 
 async def locked_child_keys(node: PanelNode, guild_id: int) -> set[str]:
@@ -2450,9 +2492,7 @@ async def locked_child_keys(node: PanelNode, guild_id: int) -> set[str]:
     lock = await active_lock(node, guild_id)
     if lock is None:
         return set()
-    open_keys = await reducible_child_keys(node, guild_id, lock)
-    return {key for key, child in node.children.items()
-            if lock_covers_child(lock, child) and key not in open_keys}
+    return set((await _lock_state(node, lock, guild_id)).locked)
 
 
 async def lock_descriptions(node: PanelNode, guild_id: int) -> dict[str, str]:
@@ -2464,14 +2504,7 @@ async def lock_descriptions(node: PanelNode, guild_id: int) -> dict[str, str]:
     lock = await active_lock(node, guild_id)
     if lock is None:
         return {}
-    open_keys = await reducible_child_keys(node, guild_id, lock)
-    found: dict[str, str] = {}
-    for key, child in node.children.items():
-        if not lock_covers_child(lock, child):
-            continue
-        template = REDUCIBLE_OPTION_TEXTS[open_keys[key]] if key in open_keys else LOCKED_OPTION_TEXT
-        found[key] = template.format(label=lock.label)
-    return found
+    return dict((await _lock_state(node, lock, guild_id)).descriptions)
 
 
 async def lock_reason_for(node: PanelNode, child_key: str, guild_id: int) -> Optional[str]:
@@ -2675,6 +2708,312 @@ async def readiness_note(cog, node: PanelNode, guild: discord.Guild,
     notices += await pending_notices(node, guild)
     if notices:
         note["permission_notices"] = notices
+    return note
+
+
+# -- Round F1: settings hidden while their feature is off (2026-12-23) --------
+#
+# Owner rulings 2026-12-23: until a feature is enabled, its settings are hidden instead of
+# drawn locked. Switched on, every option and menu is exactly as before: pressing Enable
+# rebuilds the page with its settings. The other entries of that page (View Status, a
+# test, a browse list, a sub-menu) are hidden too. Problems are never hidden: a SAVED
+# setting that is the reason the master switch cannot be switched on (round E3's
+# ``ReadyCause``) stays visible and reachable, so it can be cleared or switched off; a
+# sub-menu holding one stays visible and, its own lock hiding the rest, shows only that
+# setting. Saving does not change: ``lock_save_refusal`` and every write backstop stay.
+#
+# Opt-in: ``PERMISSION_LOCK_HIDES = True`` in the bot's ``admin/settings/bindings.py``
+# (plus a manifest, ``PERMISSION_VALUES`` and the core) and ``PanelNode.permission_lock``
+# on the menu. Without the binding nothing below reads anything, and every page is drawn
+# exactly as before.
+
+
+def lock_hides_enabled() -> bool:
+    """True when the bot opted in with ``PERMISSION_LOCK_HIDES = True`` and has a manifest,
+    ``PERMISSION_VALUES`` and the core. Anything but True is off. Never raises."""
+    if _seam_binding("PERMISSION_LOCK_HIDES") is not True:
+        return False
+    return (permission_manifest() is not None and _seam_binding("PERMISSION_VALUES") is not None
+            and permission_core() is not None)
+
+
+async def _ready_cause_settings(switch: str, guild: discord.Guild) -> frozenset:
+    """The SAVED settings that keep ``switch`` from being ready (round E3's causes,
+    ``switch_ready_judgement``). Empty when it is ready, when the bot did not opt in to
+    readiness, or when no judgement could be made (no judgement, no causes)."""
+    judged = await switch_ready_judgement(switch, guild)
+    if judged is None or judged[0].ok:
+        return frozenset()
+    return frozenset(cause.setting for cause in judged[2] or ())
+
+
+def _holds_cause(child: PanelNode, causes: frozenset) -> bool:
+    """Whether ``child`` is a cause (its ``permission_setting`` or ``permission_switch`` is
+    one of ``causes``), or is a menu with a descendant that is one."""
+    if not causes:
+        return False
+    for path in (getattr(child, "permission_setting", None), getattr(child, "permission_switch", None)):
+        if path and path in causes:
+            return True
+    if child.kind == "menu":
+        return any(_holds_cause(sub, causes) for sub in (child.children or {}).values())
+    return False
+
+
+def _hidden_keys(node: PanelNode, lock, causes: frozenset) -> tuple:
+    """Every child of ``node`` while ``lock`` is active, in order, except the child holding
+    the lock's master switch (``permission_switch``; hiding it would leave no way to switch
+    the feature on) and a child that is, or holds, a cause (``_holds_cause``)."""
+    return tuple(key for key, child in node.children.items()
+                 if getattr(child, "permission_switch", None) != lock.switch
+                 and not _holds_cause(child, causes))
+
+
+async def hidden_child_keys(node: PanelNode, guild: discord.Guild) -> tuple:
+    """The keys of ``node``'s children hidden now (round F1, 2026-12-23): empty unless the
+    bot opted in (``lock_hides_enabled``) and ``node``'s lock is active (``active_lock``:
+    its master switch readable and off; an unreadable switch hides nothing); otherwise every
+    child except the master switch's and the causes (``_hidden_keys``). Nothing is read for
+    a bot that did not opt in."""
+    if not lock_hides_enabled():
+        return ()
+    lock = await active_lock(node, guild.id)
+    if lock is None:
+        return ()
+    return _hidden_keys(node, lock, await _ready_cause_settings(lock.switch, guild))
+
+
+async def lock_page_for(node: PanelNode, guild: discord.Guild) -> LockPage:
+    """Everything one draw of ``node`` needs about its ``permission_lock``, read once:
+    the active lock, the children hidden while the feature is off (opted-in bots), and,
+    for the covered children left visible, which are locked and their dropdown words. Each
+    such child's stored value is read once per draw (round F1 fixes the three reads per
+    draw of round E3); a hidden child is not read at all. ``NO_LOCK_PAGE`` without an
+    active lock."""
+    lock = await active_lock(node, guild.id)
+    if lock is None:
+        return NO_LOCK_PAGE
+    hidden: tuple = ()
+    if lock_hides_enabled():
+        hidden = _hidden_keys(node, lock, await _ready_cause_settings(lock.switch, guild))
+    return await _lock_state(node, lock, guild.id, hidden)
+
+
+async def lock_closes_child(node: PanelNode, child_key: str, guild: discord.Guild) -> bool:
+    """Whether ``node``'s ``permission_lock`` keeps ``child_key`` from being drawn open now,
+    for a gate before an inline picker is drawn open without a fresh pick: hidden (round
+    F1, opted-in bots) or locked (covered with nothing to take back, as
+    ``locked_child_keys`` answers). Reads only that child's stored value. False without an
+    active lock."""
+    child = node.children.get(child_key)
+    lock = await active_lock(node, guild.id) if child is not None else None
+    if lock is None:
+        return False
+    if lock_hides_enabled() and child_key in _hidden_keys(
+            node, lock, await _ready_cause_settings(lock.switch, guild)):
+        return True
+    if not lock_covers_child(lock, child):
+        return False
+    return await _reduction_kind(child, guild.id) is None
+
+
+async def hidden_pick_text(node: PanelNode, child_key: str, guild: discord.Guild) -> Optional[str]:
+    """The lock text (label in bold) when ``child_key`` of ``node`` is hidden now, else
+    None: a pick from a page drawn before the feature was switched off is refused like a
+    locked one. Nothing is read for a bot that did not opt in."""
+    if not lock_hides_enabled() or child_key not in node.children:
+        return None
+    lock = await active_lock(node, guild.id)
+    if lock is None:
+        return None
+    if child_key not in _hidden_keys(node, lock, await _ready_cause_settings(lock.switch, guild)):
+        return None
+    return lock.message(bold=True)
+
+
+async def setting_hidden(setting: str, guild: discord.Guild) -> bool:
+    """Whether a bespoke flow hides the controls of manifest ``setting`` now
+    (``PanelFlow.setting_hidden``): the bot opted in, a ``SettingsLock`` covers the
+    setting, its master switch is readable and off, and the setting is not a cause of that
+    switch not being ready. False otherwise (a switch that cannot be read hides nothing;
+    the write handlers still refuse through ``setting_lock_text(fail_closed=True)``)."""
+    if not lock_hides_enabled():
+        return False
+    manifest = permission_manifest()
+    finder = getattr(manifest, "lock_for", None)
+    lock = finder(setting) if finder is not None else None
+    if lock is None:
+        return False
+    on = await _switch_is_on(lock.switch, guild.id)
+    if on is None or on:
+        return False
+    return setting not in await _ready_cause_settings(lock.switch, guild)
+
+
+# -- Round F2: what a saved setting needs is shown once the feature is on (2026-12-23) --
+
+
+def saved_never_blocks() -> bool:
+    """True when the bot's manifest declares ``saved_never_blocks`` (round F2, owner
+    ruling "a saved setting should never prevent enabling of a feature"); False without a
+    manifest or the declaration."""
+    return getattr(permission_manifest(), "saved_never_blocks", False) is True
+
+
+async def feature_switch_on_verdict(feature_key: str, path: str, guild: discord.Guild,
+                                    value=True):
+    """The verdict of switching ``path`` on for ``feature_key`` (``PanelFlow.
+    switch_on_verdict``): the core's ``evaluate`` over the stored values with ``path`` at
+    ``value``, exactly ``feature_verdict(overrides={path: value})``; for a manifest declaring
+    ``saved_never_blocks`` (round F2, 2026-12-23) without what a saved setting causes
+    (core ``without_saved_causes``), so only the switch's own needs refuse it. None when
+    the bot has no manifest or a read failed (logged)."""
+    state = await _feature_state(feature_key, guild)
+    if state is None:
+        return None
+    try:
+        values = dict(state.values)
+        values[path] = value
+        verdict = state.core.evaluate(state.manifest, feature_key, values, state.facts)
+        if getattr(state.manifest, "saved_never_blocks", False) is True:
+            verdict = state.core.without_saved_causes(state.manifest, path, feature_key,
+                                                      verdict, values)
+        return verdict
+    except Exception:
+        logger.exception("Switch-on check of %s failed in guild %s", feature_key, guild.id)
+        return None
+
+
+async def switched_on_option_notes(cog, node: PanelNode, guild: discord.Guild, note: dict,
+                                   hidden: Optional[set] = None) -> dict:
+    """``note`` with one "Missing permissions" block per on/off option child
+    (``permission_switch``) that is ON as stored and whose features the bot cannot honour
+    as stored (every feature ``Manifest.switch_check_features`` lists for it that is on,
+    merged), for a manifest declaring ``saved_never_blocks`` (round F2, 2026-12-23):
+    switching it on no longer waited for a saved setting (TheCodex's Auto-Delete Threads
+    and the Announcement Channel), so the page says so before anything runs, with the
+    Grant link. A problem the page already says (its feature note, an incident, an earlier
+    option) is not repeated. A child in ``hidden`` is skipped. ``note`` unchanged
+    otherwise, and when a read fails (logged)."""
+    if not saved_never_blocks():
+        return note
+    core = permission_core()
+    manifest = permission_manifest()
+    reader = _seam_binding("PERMISSION_VALUES")
+    if core is None or reader is None:
+        return note
+    blocks: list[tuple[str, Optional[str]]] = []
+    try:
+        facts = None
+        for key, child in (node.children or {}).items():
+            path = getattr(child, "permission_switch", None)
+            if not path or child.kind != "option_select" or key in (hidden or set()):
+                continue
+            if await _switch_is_on(path, guild.id) is not True:
+                continue
+            facts = facts if facts is not None else guild_facts(guild)
+            if facts is None:
+                return note
+            keys = manifest.ensure_valid().switch_check_features(path)
+            paths = list(dict.fromkeys(p for k in keys for item in manifest.chain(k)
+                                       for p in item.settings()))
+            values = dict(await reader(guild.id, [path, *paths]) or {})
+            verdict = core.Verdict.merge(*(core.evaluate(manifest, k, values, facts) for k in keys))
+            said = " ".join([str(note.get("permission_warning") or ""),
+                             *(block[0] for block in note.get("permission_notices") or ()),
+                             *(block[0] for block in blocks)])
+            problems = [p for p in verdict.problems if p.text not in said]
+            if not problems:
+                continue
+            verdict = core.Verdict(problems=problems)
+            text = verdict.text()
+            url = _verdict_link(verdict, guild, cog_client_id(cog), facts)
+            if url is not None:
+                text = with_grant_sentence(text)
+            blocks.append((f"**{FEATURE_INCIDENT_TITLE}**\n\n**{child.label}** is on, but the bot "
+                           f"cannot do it yet. {text}", url))
+    except Exception:
+        logger.exception("Switched-on notes of menu %s failed in guild %s",
+                         getattr(node, "key", "?"), guild.id)
+        return note
+    if not blocks:
+        return note
+    note = dict(note)
+    note["permission_notices"] = [*(note.get("permission_notices") or []), *blocks]
+    return note
+
+
+async def switch_page_note(cog, node: PanelNode, guild: discord.Guild,
+                           toggle_state: Optional[bool], note: dict) -> dict:
+    """``note`` with what the features a menu's switch started still lack, for a toggled
+    menu (``menu_toggle_path``: its ``permission_feature``'s switch, or its own
+    ``permission_switch`` as TheCodex's New Members), while it is on, for a manifest
+    declaring ``saved_never_blocks`` (round F2, 2026-12-23). Enable no longer waits for a
+    saved setting, so the page says what each switched-on sub-switch and each set channel
+    or role needs before anything runs: every feature ``Manifest.switch_check_features
+    (path)`` lists that is on as stored (but the menu's own feature, whose note the page
+    already draws), evaluated over the stored values and merged (each text once). A
+    problem the page already says is not repeated. Problems are the page's "Missing
+    permissions" note with the grant sentence and link (after an older note, as a block of
+    its own); warnings a "Permission warnings" block; an open incident block repeating a
+    problem's text is dropped. ``note`` unchanged otherwise, and when a read fails
+    (logged): a page is never lost to it."""
+    if toggle_state is not True or node.toggle_set is None or not saved_never_blocks():
+        return note
+    path = menu_toggle_path(node)
+    if not path:
+        return note
+    own = node_feature(node)
+    core = permission_core()
+    manifest = permission_manifest()
+    reader = _seam_binding("PERMISSION_VALUES")
+    if core is None or reader is None:
+        return note
+    try:
+        facts = guild_facts(guild)
+        if facts is None:
+            return note
+        keys = [key for key in manifest.ensure_valid().switch_check_features(path) if key != own]
+        if not keys:
+            return note
+        paths = list(dict.fromkeys(p for key in keys for item in manifest.chain(key)
+                                   for p in item.settings()))
+        values = dict(await reader(guild.id, [path, *paths]) or {})
+        verdict = core.Verdict.merge(*(core.evaluate(manifest, key, values, facts) for key in keys))
+    except Exception:
+        logger.exception("Switch page note of %s failed in guild %s", path, guild.id)
+        return note
+    said = str(note.get("permission_warning") or "")
+    verdict = core.Verdict(problems=tuple(p for p in verdict.problems if p.text not in said),
+                           warnings=tuple(p for p in verdict.warnings if p.text not in said))
+    if verdict.ok and not verdict.warnings:
+        return note
+    note = dict(note)
+    client_id = cog_client_id(cog)
+    texts = {p.text for p in verdict.problems}
+    notices = [block for block in note.get("permission_notices") or ()
+               if not any(text and text in block[0] for text in texts)]
+    added: list[tuple[str, Optional[str]]] = []
+    if not verdict.ok:
+        text = verdict.text()
+        url = _verdict_link(verdict, guild, client_id, facts)
+        if url is not None:
+            text = with_grant_sentence(text)
+        if note.get("permission_warning") is None:
+            note["permission_warning"] = text
+            if url is not None:
+                note["permission_grant_url"] = url
+        else:
+            added.append((f"**{FEATURE_INCIDENT_TITLE}**\n\n{text}", url))
+    if verdict.warnings:
+        warnings_only = core.Verdict(problems=verdict.warnings)
+        body = warnings_only.text()
+        url = _verdict_link(warnings_only, guild, client_id, facts)
+        if url:
+            body = with_grant_sentence(body)
+        added.append((f"**{FEATURE_WARNINGS_TITLE}**\n\n{body}", url))
+    if added or notices or note.get("permission_notices"):
+        note["permission_notices"] = [*added, *notices]
     return note
 
 

@@ -86,6 +86,8 @@ from .evaluate import (
     switch_path_settings,
     switch_ready_causes,
     switch_ready_settings,
+    switched_on_path,
+    without_saved_causes,
     ReadyCause,
     READY_CAUSE_TEXTS,
 )
@@ -156,6 +158,8 @@ __all__ = [
     "switch_path_settings",
     "switch_ready_causes",
     "switch_ready_settings",
+    "switched_on_path",
+    "without_saved_causes",
     "ReadyCause",
     "READY_CAUSE_TEXTS",
     "PermissionIncidents",

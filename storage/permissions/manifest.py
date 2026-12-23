@@ -359,11 +359,23 @@ class Manifest:
 
     ``locks`` (2026-12-22, round E1; default empty: nothing is ever locked): the
     ``SettingsLock`` declarations, settings that cannot change while a master switch is off.
+
+    ``saved_never_blocks`` (2026-12-23, round F2, owner ruling "a saved setting should never
+    prevent enabling of a feature"; default False: switches are judged as before): when
+    True, judging a switch going on (``evaluate_switch_ready``, so readiness, the press
+    through ``evaluate_switch_path_on``, and ``evaluate_switch_on``) leaves out every
+    problem a SAVED setting causes, exactly what ``switch_ready_causes`` would name: a set
+    channel or role, a sub-switch saved on, an ``on_while_set`` setting. Only the switch's
+    own needs (its feature's server permissions, a sub-switch's own needs when it is the
+    one going on) still hold it back. The problems a saved setting has are then the
+    feature's to show on its page once it is on. A picker save (``evaluate_setting``) is
+    unchanged.
     """
 
     install: frozenset[str]
     features: Mapping[str, Feature] = field(default_factory=dict)
     locks: tuple[SettingsLock, ...] = ()
+    saved_never_blocks: bool = False
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "install", frozenset(self.install))

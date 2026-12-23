@@ -120,6 +120,9 @@ interface LockedSettingsProps {
    *  cleared while locked, one button each, outside the disabled controls. Only what is
    *  on or set in the draft belongs here. */
   reductions?: LockedReduction[];
+  /** Round F2 (2026-12-23, opt-in): while locked, draw nothing at all, not the lock line,
+   *  not the reductions. Absent or false: drawn as before. */
+  hides?: boolean;
   children: ReactNode;
 }
 
@@ -134,9 +137,18 @@ interface LockedSettingsProps {
  * in `reductions` gets a button above the disabled controls ("Switch Auto-Kick New
  * Accounts off", "Clear Greeting Channel"). That is how a server whose saved setting keeps
  * the master switch from going on gets out without first switching it on.
+ *
+ * Round F2 (2026-12-23, owner rulings "until settings are enabled, hide their settings"
+ * and "a saved setting should never prevent enabling of a feature"), opt-in through
+ * `hides`: while locked the section draws nothing, so the page shows only the feature's
+ * switch; switching it on draws every child as before. Nothing saved can keep that switch
+ * from going on (the manifest's `saved_never_blocks`), so no way out is needed while it
+ * is off: a setting that needs attention is shown on the page once the feature is on. The
+ * save's refusals do not change.
  */
-export function LockedSettings({ locked, label, reductions, children }: LockedSettingsProps) {
+export function LockedSettings({ locked, label, reductions, hides, children }: LockedSettingsProps) {
   if (!locked) return <>{children}</>;
+  if (hides) return null;
   const ways = reductions ?? [];
   return (
     <div className="eos-locked-settings__wrap">

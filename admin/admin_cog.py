@@ -62,9 +62,13 @@ from .permission_checks import (
     feature_save_refusal,
     feature_switch_on_refusal,
     grant_permissions_url,
+    hidden_pick_text,
     join_permission_problems,
     LOCKED_TITLE,
+    lock_closes_child,
     lock_descriptions,
+    lock_page_for,
+    NO_LOCK_PAGE,
     lock_reason_for,
     lock_save_refusal,
     locked_child_keys,
@@ -83,6 +87,8 @@ from .permission_checks import (
     switch_path,
     switch_path_after_save,
     switch_path_refusal,
+    switch_page_note,
+    switched_on_option_notes,
     with_grant_sentence,
 )
 from .actions.discord_objects.create import (
@@ -286,7 +292,7 @@ class _InlinePickerPage:
         if self.open is not None:
             key, owner = self.open
             try:
-                if key not in await self.cog._compute_locked_keys(self.menu, self.guild.id):
+                if not await self.cog._child_closed(self.menu, key, self.guild):
                     return await self.build_view(key, await owner())
             except Exception:
                 logger.exception("Could not redraw the open inline picker %s", key)
@@ -685,9 +691,9 @@ class AdminCog(commands.Cog):
     ) -> None:
         """Send a new message 2 (followup) showing a category menu."""
 
-        summary_map = await self._gather_summaries(category_node, guild.id)
-        locked_keys = await self._compute_locked_keys(category_node, guild.id)
-        _current_locked = [locked_keys]
+        # The page's lock, summaries and locked keys are read once per draw, below the
+        # single-picker opening (round F1, 2026-12-23; that opening draws its own page).
+        _current_locked: list = [set()]
 
         toggle_state = None
         if category_node.toggle_get:
@@ -702,8 +708,10 @@ class AdminCog(commands.Cog):
                 logger.debug(f"Could not refresh overview after save: {e}")
 
         async def _build_category_view(active_key: str | None = None, active_items: list | None = None):
-            new_summary = await self._gather_summaries(category_node, guild.id)
-            new_locked = await self._compute_locked_keys(category_node, guild.id)
+            # Round F1 (2026-12-23): the lock is read once for the whole draw.
+            lock_page = await self._lock_page(category_node, guild)
+            new_summary = await self._gather_summaries(category_node, guild.id, skip=lock_page.hidden)
+            new_locked = await self._compute_locked_keys(category_node, guild.id, lock_page=lock_page)
             _current_locked[0] = new_locked
             new_toggle = await category_node.toggle_get(guild.id) if category_node.toggle_get else None
             return build_menu_view(
@@ -715,7 +723,7 @@ class AdminCog(commands.Cog):
                 guild=guild,
                 is_premium=await self._is_premium(guild.id),
                 description_override=await self._resolve_async_description(category_node, guild),
-                **await self._permission_note(category_node, guild, new_toggle),
+                **await self._permission_note(category_node, guild, new_toggle, lock_page=lock_page),
                 active_key=active_key,
                 active_items=active_items,
             )
@@ -743,6 +751,18 @@ class AdminCog(commands.Cog):
             # un-answered here (a refusal below still answers first, in redraw).
             if child.kind not in _ANSWERS_ITSELF_KINDS:
                 await self._ack(child_interaction, child_key)
+
+            # Round F1 (2026-12-23, opt-in): a child hidden while its feature is off,
+            # picked from a page drawn before it was switched off, is refused like a
+            # locked one (redraw, then the lock's words).
+            hidden_reason = await self._hidden_pick_reason(category_node, child_key, guild)
+            if hidden_reason is not None:
+                await self._ack(child_interaction, f"{child_key} (hidden)")
+                await _redraw_category(child_interaction)
+                await child_interaction.followup.send(
+                    view=build_notice_layout(LOCKED_TITLE, hidden_reason), ephemeral=True,
+                )
+                return
 
             # Lock check (both outcomes redraw this page, so answer first)
             if child_key in _current_locked[0]:
@@ -868,6 +888,10 @@ class AdminCog(commands.Cog):
                 logger.debug(f"Could not track category msg2: {http_exc}")
             return
 
+        lock_page = await self._lock_page(category_node, guild)
+        summary_map = await self._gather_summaries(category_node, guild.id, skip=lock_page.hidden)
+        locked_keys = await self._compute_locked_keys(category_node, guild.id, lock_page=lock_page)
+        _current_locked[0] = locked_keys
         layout = build_menu_view(
             category_node, summary_map, on_child_select, on_back, locked_keys,
             toggle_state=toggle_state,
@@ -877,7 +901,7 @@ class AdminCog(commands.Cog):
             guild=guild,
             is_premium=await self._is_premium(guild.id),
             description_override=await self._resolve_async_description(category_node, guild),
-            **await self._permission_note(category_node, guild, toggle_state),
+            **await self._permission_note(category_node, guild, toggle_state, lock_page=lock_page),
         )
         # Send as new followup (message 2)
         session.register_view(layout)
@@ -1053,9 +1077,9 @@ class AdminCog(commands.Cog):
         feature toggle. Inline edits refresh both this view and the parent
         overview via `refresh_parent`.
         """
-        summary_map = await self._gather_summaries(node, guild.id)
-        locked_keys = await self._compute_locked_keys(node, guild.id)
-        _current_locked = [locked_keys]
+        # The page's lock, summaries and locked keys are read once per draw, below the
+        # single-picker opening (round F1, 2026-12-23; that opening draws its own page).
+        _current_locked: list = [set()]
 
         toggle_state = None
         if node.toggle_get:
@@ -1080,8 +1104,10 @@ class AdminCog(commands.Cog):
                 return None
 
         async def _build_current_view(active_key: str | None = None, active_items: list | None = None):
-            new_summary = await self._gather_summaries(node, guild.id)
-            new_locked = await self._compute_locked_keys(node, guild.id)
+            # Round F1 (2026-12-23): the lock is read once for the whole draw.
+            lock_page = await self._lock_page(node, guild)
+            new_summary = await self._gather_summaries(node, guild.id, skip=lock_page.hidden)
+            new_locked = await self._compute_locked_keys(node, guild.id, lock_page=lock_page)
             _current_locked[0] = new_locked
             new_toggle = await node.toggle_get(guild.id) if node.toggle_get else None
             return build_menu_view(
@@ -1093,7 +1119,7 @@ class AdminCog(commands.Cog):
                 is_premium=await self._is_premium(guild.id),
                 breadcrumb=breadcrumb,
                 description_override=await _resolve_menu_description(),
-                **await self._permission_note(node, guild, new_toggle),
+                **await self._permission_note(node, guild, new_toggle, lock_page=lock_page),
                 active_key=active_key,
                 active_items=active_items,
             )
@@ -1121,6 +1147,18 @@ class AdminCog(commands.Cog):
             # on_child_select in _show_category_on_msg2).
             if child.kind not in _ANSWERS_ITSELF_KINDS:
                 await self._ack(sel_interaction, child_key)
+
+            # Round F1 (2026-12-23, opt-in): a child hidden while its feature is off,
+            # picked from a page drawn before it was switched off, is refused like a
+            # locked one (redraw, then the lock's words).
+            hidden_reason = await self._hidden_pick_reason(node, child_key, guild)
+            if hidden_reason is not None:
+                await self._ack(sel_interaction, f"{child_key} (hidden)")
+                await _redraw_menu(sel_interaction)
+                await sel_interaction.followup.send(
+                    view=build_notice_layout(LOCKED_TITLE, hidden_reason), ephemeral=True,
+                )
+                return
 
             # Lock check (both outcomes redraw this page, so answer first)
             if child_key in _current_locked[0]:
@@ -1248,6 +1286,10 @@ class AdminCog(commands.Cog):
         ):
             return
 
+        lock_page = await self._lock_page(node, guild)
+        summary_map = await self._gather_summaries(node, guild.id, skip=lock_page.hidden)
+        locked_keys = await self._compute_locked_keys(node, guild.id, lock_page=lock_page)
+        _current_locked[0] = locked_keys
         layout = build_menu_view(
             node, summary_map, on_select, on_cancel, locked_keys,
             toggle_state=toggle_state,
@@ -1258,7 +1300,7 @@ class AdminCog(commands.Cog):
             is_premium=await self._is_premium(guild.id),
             breadcrumb=breadcrumb,
             description_override=await _resolve_menu_description(),
-            **await self._permission_note(node, guild, toggle_state),
+            **await self._permission_note(node, guild, toggle_state, lock_page=lock_page),
         )
         if session:
             session.register_view(layout)
@@ -1298,7 +1340,7 @@ class AdminCog(commands.Cog):
         """
         if not menu.inline_pickers or child.kind not in PICKER_KINDS:
             return False
-        if child_key in await self._compute_locked_keys(menu, guild.id):
+        if await self._child_closed(menu, child_key, guild):
             return False
         if child.pre_check is not None and await child.pre_check(interaction, guild.id) is not None:
             return False
@@ -3475,10 +3517,15 @@ class AdminCog(commands.Cog):
                 states[key] = None
         return states
 
-    async def _gather_summaries(self, node: PanelNode, guild_id: int) -> dict[str, list]:
-        """Fetch current values for all children of a menu node."""
+    async def _gather_summaries(self, node: PanelNode, guild_id: int, *,
+                                skip=()) -> dict[str, list]:
+        """Fetch current values for all children of a menu node. ``skip`` (round F1,
+        2026-12-23): child keys not read at all (hidden while their feature is off; the
+        page does not draw them)."""
         summary_map: dict[str, list] = {}
         for key, child in node.children.items():
+            if key in skip:
+                continue
             # Custom overview summary: precompute the text and carry it through
             # the summary map behind a sentinel _child_summary renders verbatim.
             if child.summary_builder:
@@ -3580,17 +3627,53 @@ class AdminCog(commands.Cog):
             return 0
         return 0
 
-    async def _compute_locked_keys(self, node: PanelNode, guild_id: int) -> set[str]:
+    async def _compute_locked_keys(self, node: PanelNode, guild_id: int, *,
+                                   lock_page=None) -> set[str]:
         """Compute which children of a menu node should be locked: the node's own
         ``locked_children``, plus (round E1, 2026-12-22, opt-in) the children its
         ``permission_lock`` covers while that master switch is off
-        (``locked_child_keys``; nothing is read for a node without the field)."""
+        (``locked_child_keys``; nothing is read for a node without the field).
+        ``lock_page`` (round F1, 2026-12-23): the draw's ``lock_page_for`` answer, so
+        the lock is not read again (its ``locked`` leaves out hidden children)."""
         locked: set[str] = set()
         if node.locked_children:
             locked = set(await node.locked_children(guild_id))
         if getattr(node, "permission_lock", None):
-            locked |= await locked_child_keys(node, guild_id)
+            if lock_page is not None:
+                locked |= set(lock_page.locked)
+            else:
+                locked |= await locked_child_keys(node, guild_id)
         return locked
+
+    async def _lock_page(self, node: PanelNode, guild: discord.Guild):
+        """The draw's ``LockPage`` for ``node`` (``lock_page_for``, round F1, 2026-12-23),
+        or ``NO_LOCK_PAGE`` for a node without ``permission_lock`` (nothing read)."""
+        if not getattr(node, "permission_lock", None):
+            return NO_LOCK_PAGE
+        return await lock_page_for(node, guild)
+
+    async def _child_closed(self, menu: PanelNode, child_key: str, guild: discord.Guild) -> bool:
+        """Whether ``child_key`` may not be drawn open on ``menu`` now (a gate before an
+        inline picker is drawn open without a fresh pick): locked by the menu's older
+        ``locked_children``, or by its ``permission_lock`` (locked, or hidden while the
+        feature is off: ``lock_closes_child``, which reads only that child). The same
+        answer as ``child_key in _compute_locked_keys(...)`` for a bot that does not
+        hide (round F1, 2026-12-23)."""
+        if menu.locked_children and child_key in set(await menu.locked_children(guild.id)):
+            return True
+        if getattr(menu, "permission_lock", None):
+            return await lock_closes_child(menu, child_key, guild)
+        return False
+
+    @staticmethod
+    async def _hidden_pick_reason(node: PanelNode, child_key: str, guild: discord.Guild) -> str | None:
+        """The lock text when ``child_key`` is hidden on ``node`` now (round F1,
+        2026-12-23, opt-in ``PERMISSION_LOCK_HIDES``): a pick from a page drawn before
+        the feature was switched off. None otherwise; nothing is read for a node without
+        ``permission_lock`` or a bot that did not opt in."""
+        if not getattr(node, "permission_lock", None):
+            return None
+        return await hidden_pick_text(node, child_key, guild)
 
     @staticmethod
     async def _lock_reason(node: PanelNode, child_key: str, guild_id: int) -> str:
@@ -3750,7 +3833,8 @@ class AdminCog(commands.Cog):
         return join_permission_problems(problems) or None
 
     async def _permission_note(
-        self, node: PanelNode, guild: discord.Guild, toggle_state: bool | None,
+        self, node: PanelNode, guild: discord.Guild, toggle_state: bool | None, *,
+        lock_page=None,
     ) -> dict:
         """The ``build_menu_view`` keywords for a menu page's "Missing permissions"
         note: ``permission_warning`` (``_permission_warning``), plus the grant
@@ -3766,23 +3850,37 @@ class AdminCog(commands.Cog):
         ``permission_incident_features`` keeps the older note and gets those
         features' open incidents as ``permission_notices``
         (``related_incident_notices``, 2026-12-21); without the field nothing more
-        is read or drawn."""
+        is read or drawn.
+
+        Round F1 (2026-12-23, opt-in ``PERMISSION_LOCK_HIDES``): ``hidden_keys``, the
+        children hidden while the feature is off (only when one is), and no lock words or
+        per-option readiness note for a hidden child. ``lock_page`` is the draw's
+        ``lock_page_for`` answer; without it the lock is read here, once."""
         # Through the class: callers (and tests) may pass a stand-in for ``self``.
         note = await AdminCog._older_permission_note(self, node, guild, toggle_state)
+        # Round F2 (2026-12-23, a manifest declaring ``saved_never_blocks``): a toggled
+        # menu without a feature of its own says, once on, what its switched-on parts
+        # still lack (``switch_page_note``). Nothing for any other menu or bot.
+        note = await switch_page_note(self, node, guild, toggle_state, note)
         # Round E1 (2026-12-22, opt-in): readiness before the press and pending notes
         # (``PERMISSION_READINESS``), and the lock's own dropdown words
         # (``permission_lock``). Without either the note is exactly the older one.
         # Round E3: the words are per child the lock covers (``lock_descriptions``), so
         # a child locked by the older ``locked_children`` keeps its own, and one that
-        # can still be switched off or cleared says so.
+        # can still be switched off or cleared says so. Round F1: read once
+        # (``lock_page_for``) for the words, the locked keys and the hidden keys.
         if getattr(node, "permission_lock", None):
-            descriptions = await lock_descriptions(node, guild.id)
-            if descriptions:
-                note["lock_descriptions"] = descriptions
-            locked = await locked_child_keys(node, guild.id)
+            page = lock_page if lock_page is not None else await lock_page_for(node, guild)
+            if page.descriptions:
+                note["lock_descriptions"] = dict(page.descriptions)
+            if page.hidden:
+                note["hidden_keys"] = list(page.hidden)
+            locked = set(page.locked) | set(page.hidden)
         else:
             locked = set()
         note = await readiness_note(self, node, guild, toggle_state, note, locked=locked)
+        # Round F2: an on/off option switched on says what the bot still lacks for it.
+        note = await switched_on_option_notes(self, node, guild, note, hidden=locked)
         # Round E3: a toggle whose switch a lock covers is greyed out while off and
         # locked, with the lock line under the page (the press is refused the same way).
         if toggle_state is False and node.toggle_set is not None:

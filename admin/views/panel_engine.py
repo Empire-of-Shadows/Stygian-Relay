@@ -18,7 +18,7 @@ import uuid
 
 import discord
 from dataclasses import dataclass, field
-from typing import Callable, Awaitable, Optional
+from typing import Callable, Awaitable, Collection, Optional
 
 from .base import (
     AdminLayoutBuilder,
@@ -450,6 +450,12 @@ class PanelNode:
     #   Needs the bot's manifest, ``PERMISSION_VALUES`` and the core; without them, or
     #   None, nothing is locked by it. On an ``action`` node, ``permission_switch`` may
     #   name the switch its flow holds, so a locking menu leaves it reachable.
+    #   Round F1 (2026-12-23, owner rulings; opt-in with ``PERMISSION_LOCK_HIDES = True``
+    #   in the bot's bindings): while the switch is off the children are HIDDEN instead
+    #   of drawn locked, every kind (settings, View Status, tests, lists, sub-menus),
+    #   except the child holding the master switch and a child that is, or a sub-menu
+    #   that holds, a saved setting keeping the master switch from being ready (round
+    #   E3's causes), which stays visible with its round E3 line. Saving is unchanged.
     # permission_pending: (menu) manifest features whose ``Pending`` notes ("Pick a
     #   Greeting Channel: no greeting is posted until one is set.") this page shows while
     #   they are on, besides its own ``permission_feature``'s, which a bot opted in with
@@ -725,6 +731,7 @@ def build_menu_view(
     permission_notices: list[tuple[str, str | None]] | None = None,
     toggle_disabled: bool = False,
     lock_descriptions: dict[str, str] | None = None,
+    hidden_keys: Collection[str] | None = None,
 ) -> discord.ui.LayoutView:
     """Build an overview menu view for a PanelNode with kind="menu".
 
@@ -781,9 +788,20 @@ def build_menu_view(
                          one left open. Any other locked child keeps "Locked -
                          configure prerequisite first". None (the default) changes
                          nothing.
+        hidden_keys:     (round F1, 2026-12-23) child keys left off the page while
+                         their feature is off: in neither the summary lines nor the
+                         dropdown. With no child left to show, the page draws no
+                         editable block and no dropdown (Discord refuses a select
+                         with no options); the description, the notes and the
+                         button row (Enable, Done, extra buttons) still draw, on a
+                         ``section_layout`` page too. None or empty (the default)
+                         draws every child, exactly as before.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
+    _hidden = set(hidden_keys or ())
+    children = ({key: child for key, child in node.children.items() if key not in _hidden}
+                if _hidden else node.children)
 
     # Header with optional toggle status
     node_label = _effective_label(node, is_premium)
@@ -865,15 +883,16 @@ def build_menu_view(
 
     # section_layout (opt-in): the button row under the category dropdown, and the
     # open setting's items in a block of their own below. Off: the page as it was.
-    section_layout = bool(getattr(node, "section_layout", False)) and bool(node.children)
+    section_layout = bool(getattr(node, "section_layout", False)) and bool(children)
     open_block: list[discord.ui.Item] = []
 
     # Editable block: admin-settable child summaries.
     # Each line shows the current value of a configurable child the user can edit.
     # Children with no value summary (actions) render as a plain label - a
     # trailing colon with nothing after it reads as an unfilled placeholder.
+    # ``children`` is every child, or the ones not hidden (round F1).
     child_lines = []
-    for key, child in node.children.items():
+    for key, child in children.items():
         prefix = "\U0001f512 " if key in _locked else ""
         child_label = _effective_label(child, is_premium)
         summary = _child_summary(child, summary_map.get(key, []), guild)
@@ -882,7 +901,7 @@ def build_menu_view(
         else:
             child_lines.append(f"- **{prefix}{child_label}**")
 
-    if child_lines or node.children:
+    if child_lines or children:
         # Visual separator between read-only context and editable summaries.
         if desc_text:
             builder.add_separator()
@@ -890,12 +909,12 @@ def build_menu_view(
         editable_items: list[discord.ui.Item] = []
         if child_lines:
             editable_items.append(discord.ui.TextDisplay("\n".join(child_lines)))
-        if node.children:
+        if children:
             editable_items.append(discord.ui.TextDisplay(
                 "Select a category below to configure it."
             ))
             options = []
-            for key, child in node.children.items():
+            for key, child in children.items():
                 child_label = _effective_label(child, is_premium)
                 options.append(discord.SelectOption(
                     label=f"\U0001f512 {child_label}" if key in _locked else child_label,

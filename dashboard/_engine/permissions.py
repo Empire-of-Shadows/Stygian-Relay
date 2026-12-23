@@ -113,6 +113,8 @@ from storage.permissions import (
     read_path,
     required_clears,
     switch_ready_causes,
+    switched_on_path,
+    without_saved_causes,
 )
 
 logger = logging.getLogger("dashboard.permissions")
@@ -644,11 +646,19 @@ async def check_settings(manifest: Manifest, guild_id: Any, *,
         evaluate_setting(manifest, setting, values, facts, feature_key=feature_key)
         for setting, values, feature_key in setting_checks
     ]
+    # Round F2 (2026-12-23): a manifest declaring ``saved_never_blocks`` never refuses a
+    # switch for what a saved setting causes (the panel's ``evaluate_switch_path_on`` agrees);
+    # those problems come back as the verdict's warnings, so the save answers them as its
+    # ``permission_warnings``. Unchanged for any other manifest.
     for feature_key, values, old_values in switch_list:
         if manifest.feature(feature_key).when:
-            verdicts.append(evaluate_switch_on(manifest, feature_key, old_values, values, facts))
+            verdicts.append(evaluate_switch_on(manifest, feature_key, old_values, values, facts,
+                                               saved_as_warnings=True))
         else:
-            verdicts.append(evaluate(manifest, feature_key, values, facts))
+            verdicts.append(without_saved_causes(
+                manifest, switched_on_path(manifest, feature_key, old_values, values),
+                feature_key, evaluate(manifest, feature_key, values, facts), values,
+                as_warnings=True))
     return Verdict.merge(*verdicts)
 
 

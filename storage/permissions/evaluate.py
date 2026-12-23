@@ -813,14 +813,16 @@ def _collect_feature(manifest: Manifest, feature_key: str, values: Optional[Mapp
 def evaluate_switch_on(manifest: Manifest, feature_key: str,
                        old_values: Optional[Mapping[str, Any]],
                        new_values: Optional[Mapping[str, Any]], facts: Facts, *,
-                       include_requires: bool = True) -> Verdict:
+                       include_requires: bool = True, saved_as_warnings: bool = False) -> Verdict:
     """``evaluate`` only when this save switches the feature ON, else an empty verdict.
 
     The ``switch_on_validator`` rule: a feature already on, staying off, or being switched
     off is never refused, so an unrelated change is never blocked by an old problem.
     ``new_values`` holds what is being saved; it is laid over ``old_values`` (what is
     stored) for the check. A feature with no ``when`` switch is always on and so is never
-    "being switched on": empty verdict.
+    "being switched on": empty verdict. A manifest declaring ``saved_never_blocks``
+    (round F2) keeps only the problems no saved setting causes (``_saved_cause``);
+    ``saved_as_warnings`` hands those back as warnings instead of dropping them.
     """
     manifest.ensure_valid()
     old = dict(old_values or {})
@@ -829,7 +831,45 @@ def evaluate_switch_on(manifest: Manifest, feature_key: str,
     feature = manifest.feature(feature_key)
     if not feature.when or not feature.is_on(merged) or feature.is_on(old):
         return Verdict()
-    return evaluate(manifest, feature_key, merged, facts, include_requires=include_requires)
+    verdict = evaluate(manifest, feature_key, merged, facts, include_requires=include_requires)
+    # Round F2 (2026-12-23): with ``saved_never_blocks`` only the needs of the switch going
+    # on hold it back; what a saved setting causes is shown on its page once it is on.
+    return without_saved_causes(manifest, switched_on_path(manifest, feature_key, old, merged),
+                                feature_key, verdict, merged, as_warnings=saved_as_warnings)
+
+
+def switched_on_path(manifest: Manifest, feature_key: str, old_values: Optional[Mapping[str, Any]],
+                     new_values: Optional[Mapping[str, Any]]) -> Optional[str]:
+    """The switch whose going on starts ``feature_key`` in one save (round F2, 2026-12-23):
+    the last of its ``when`` switches off in ``old_values`` and on in ``new_values``, else
+    the first ``rechecked_by`` path that goes off to on, else None. The last, because a
+    save that switches a master and its sub-switch on together switches the sub-switch on
+    itself, which is judged on its own needs."""
+    old = old_values or {}
+    new = new_values or {}
+    feature = manifest.feature(feature_key)
+    flipped = [s.path for s in feature.when if s.is_on(new.get(s.path)) and not s.is_on(old.get(s.path))]
+    if flipped:
+        return flipped[-1]
+    for path in feature.rechecked_by:
+        switch = manifest.path_switch(path)
+        if switch.is_on(new.get(path)) and not switch.is_on(old.get(path)):
+            return path
+    return None
+
+
+def without_saved_causes(manifest: Manifest, path: Optional[str], feature_key: str,
+                         verdict: Verdict, values: Optional[Mapping[str, Any]], *,
+                         as_warnings: bool = False) -> Verdict:
+    """``verdict`` (a check of the switch at ``path`` going on, for ``feature_key``) without
+    what a saved setting causes, for a manifest declaring ``saved_never_blocks`` (round F2,
+    2026-12-23); ``verdict`` unchanged otherwise, and when ``path`` is None. For a caller
+    judging a ``rechecked_by`` feature whole (the dashboard's ``check_settings``).
+    ``as_warnings``: what is left out is kept as warnings (``_without_saved_causes``)."""
+    if path is None:
+        return verdict
+    return _without_saved_causes(manifest, path, manifest.feature(feature_key), verdict,
+                                 dict(values or {}), as_warnings=as_warnings)
 
 
 def evaluate_switch_path_on(manifest: Manifest, path: str,
@@ -916,7 +956,12 @@ def evaluate_switch_ready(manifest: Manifest, path: str, values: Optional[Mappin
     The press agrees with it (round E3, 2026-12-22): ``evaluate_switch_path_on`` is this
     judgement gated on off to on, so a switch whose readiness note says it cannot be
     switched on is refused at the press for the same reasons, and one that is ready is
-    never refused for a permission."""
+    never refused for a permission.
+
+    Round F2 (2026-12-23, owner ruling "a saved setting should never prevent enabling of a
+    feature"): a manifest declaring ``saved_never_blocks`` judges only the switch's own
+    needs; every problem ``switch_ready_causes`` would name a saved setting for is left
+    out, so its causes are empty too."""
     return Verdict.merge(*(verdict for _key, verdict in _ready_parts(manifest, path, values, facts)))
 
 
@@ -936,7 +981,8 @@ def _ready_parts(manifest: Manifest, path: str, values: Optional[Mapping[str, An
             judged = dict(merged)
             for own in feature.when:
                 judged[own.path] = own.on[0]
-        parts.append((key, evaluate(manifest, key, judged, facts)))
+        verdict = evaluate(manifest, key, judged, facts)
+        parts.append((key, _without_saved_causes(manifest, path, feature, verdict, merged)))
     return parts
 
 
@@ -1000,21 +1046,50 @@ def switch_ready_causes(manifest: Manifest, path: str, values: Optional[Mapping[
     for key, verdict in _ready_parts(manifest, path, values, facts):
         feature = manifest.feature(key)
         for problem in verdict.problems:
-            setting = problem.setting
-            if setting and setting != path and has_value(values.get(setting)):
-                causes.setdefault(setting, ReadyCause(setting, _need_label(manifest, setting), "clear"))
-                continue
-            if setting:
-                continue
-            own = feature.when[-1] if feature.when else None
-            if own is not None and own.path != path and own.is_on(values.get(own.path)):
-                causes.setdefault(own.path, ReadyCause(own.path, feature.label, "switch_off"))
-                continue
-            for owner in feature.on_while_set:
-                if has_value(values.get(owner)):
-                    causes.setdefault(owner, ReadyCause(owner, feature.label, "clear"))
-                    break
+            cause = _saved_cause(manifest, path, feature, problem, values)
+            if cause is not None:
+                causes.setdefault(cause.setting, cause)
     return list(causes.values())
+
+
+def _saved_cause(manifest: Manifest, path: str, feature: Feature, problem: Problem,
+                 values: Mapping[str, Any]) -> Optional[ReadyCause]:
+    """The saved setting behind one problem of ``feature`` when the switch at ``path`` goes
+    on (``switch_ready_causes``' rule, one problem at a time), or None when only a grant
+    fixes it (the switch's own needs)."""
+    setting = problem.setting
+    if setting and setting != path and has_value(values.get(setting)):
+        return ReadyCause(setting, _need_label(manifest, setting), "clear")
+    if setting:
+        return None
+    own = feature.when[-1] if feature.when else None
+    if own is not None and own.path != path and own.is_on(values.get(own.path)):
+        return ReadyCause(own.path, feature.label, "switch_off")
+    for owner in feature.on_while_set:
+        if has_value(values.get(owner)):
+            return ReadyCause(owner, feature.label, "clear")
+    return None
+
+
+def _without_saved_causes(manifest: Manifest, path: str, feature: Feature, verdict: Verdict,
+                          values: Mapping[str, Any], *, as_warnings: bool = False) -> Verdict:
+    """``verdict`` without the problems and warnings a saved setting causes
+    (``_saved_cause``), for a manifest declaring ``saved_never_blocks`` (round F2,
+    2026-12-23); ``verdict`` itself otherwise. ``as_warnings``: the problems left out are
+    kept as warnings instead (first), with every warning, so a save that switches the
+    feature on can answer them (the dashboard's ``permission_warnings``)."""
+    if not manifest.saved_never_blocks:
+        return verdict
+    keep = [p for p in verdict.problems if _saved_cause(manifest, path, feature, p, values) is None]
+    if len(keep) == len(verdict.problems) and as_warnings:
+        return verdict
+    if as_warnings:
+        dropped = [p for p in verdict.problems if p not in keep]
+        return _build(keep, [*dropped, *verdict.warnings])
+    warn = [w for w in verdict.warnings if _saved_cause(manifest, path, feature, w, values) is None]
+    if len(keep) == len(verdict.problems) and len(warn) == len(verdict.warnings):
+        return verdict
+    return _build(keep, warn)
 
 
 def switch_ready_settings(manifest: Manifest, path: str) -> list[str]:

@@ -52,14 +52,18 @@ import discord
 from .auth import ensure_panel_access
 from .permission_checks import (
     FEATURE_INCIDENT_TITLE,
+    FEATURE_WARNINGS_TITLE,
     PENDING_TITLE,
     clear_setting_change_incidents,
     clear_switch_off_incidents,
     cog_client_id,
     feature_pending_texts,
+    feature_switch_on_verdict,
     feature_verdict,
     grant_permissions_url,
     permission_grant_links_enabled,
+    saved_never_blocks,
+    setting_hidden,
     setting_lock_text,
     switch_ready_block,
     verdict_grant_link,
@@ -190,6 +194,15 @@ class PanelFlow:
         (logged); a caller treats None as "nothing to refuse"."""
         return await feature_verdict(feature_key, self.guild, overrides=overrides)
 
+    async def switch_on_verdict(self, feature_key: str, path: str, value=True):
+        """The verdict of switching the manifest switch at ``path`` on for ``feature_key``
+        (round F2, 2026-12-23): ``verdict_for(feature_key, overrides={path: value})``, and for
+        a manifest declaring ``saved_never_blocks`` only the switch's own needs, since a
+        saved setting never prevents enabling (``feature_switch_on_verdict``); what a saved
+        setting lacks is then shown on the screen once the feature is on
+        (``readiness_notices``). None when the check could not run."""
+        return await feature_switch_on_verdict(feature_key, path, self.guild, value)
+
     def notice_for(self, verdict, *, title: str = REFUSAL_TITLE, lead: Optional[str] = None) -> discord.ui.LayoutView:
         """The notice for a verdict: its text (its problems, or its warnings when
         nothing is refused), after ``lead`` when given, plus the grant sentence and a
@@ -258,6 +271,16 @@ class PanelFlow:
         a handler refuses the write (``fail_closed=True`` there)."""
         return await setting_lock_text(setting, self.guild.id, fail_closed=fail_closed)
 
+    async def setting_hidden(self, setting: str) -> bool:
+        """Round F1 (2026-12-23, opt-in ``PERMISSION_LOCK_HIDES``): whether a screen leaves
+        out the picker and setting controls of manifest ``setting`` now, because its
+        feature is off (``permission_checks.setting_hidden``: a ``SettingsLock`` covers it,
+        its master switch is readable and off, and it is not a saved setting keeping that
+        switch from being ready, which stays so it can be cleared). The Enable button and
+        the notes still draw. ``lock_text`` is unchanged: the write handlers keep refusing
+        through it (``fail_closed=True``). False for a bot that did not opt in."""
+        return await setting_hidden(setting, self.guild)
+
     async def pending_texts(self, feature_key: str) -> list[str]:
         """What the switched-on feature still waits for (its manifest ``Pending`` notes),
         empty when nothing or when the bot did not opt in."""
@@ -277,7 +300,12 @@ class PanelFlow:
 
         ``(False, [])`` for a bot that did not opt in with ``PERMISSION_READINESS``. Draw
         the blocks with ``views.base.notice_blocks``. The press itself is still refused as
-        before (``verdict_for`` / ``refuse``)."""
+        before (``verdict_for`` / ``refuse``).
+
+        Round F2 (2026-12-23, a manifest declaring ``saved_never_blocks``): while the
+        switch is ON, what ``feature_key`` lacks as stored comes first, a "Missing
+        permissions" block with its Grant link and a "Permission warnings" block, because
+        Enable no longer waited for a saved setting. Nothing more for any other bot."""
         blocks: list[tuple[str, Optional[str]]] = []
         disabled = False
         if not is_on:
@@ -285,6 +313,17 @@ class PanelFlow:
             if ready is not None:
                 disabled = True
                 blocks.append((f"**{FEATURE_INCIDENT_TITLE}**\n\n{ready[0]}", ready[1]))
+        elif feature_key and saved_never_blocks():
+            verdict = await self.verdict_for(feature_key)
+            if verdict is not None and not verdict.ok:
+                url = self.grant_link_for(verdict)
+                text = with_grant_sentence(verdict.text()) if url else verdict.text()
+                blocks.append((f"**{FEATURE_INCIDENT_TITLE}**\n\n{text}", url))
+            if verdict is not None and verdict.warnings:
+                warnings_only = type(verdict)(problems=verdict.warnings)
+                url = self.grant_link_for(warnings_only)
+                text = with_grant_sentence(warnings_only.text()) if url else warnings_only.text()
+                blocks.append((f"**{FEATURE_WARNINGS_TITLE}**\n\n{text}", url))
         if feature_key:
             blocks += [(f"**{PENDING_TITLE}**\n\n{text}", None)
                        for text in dict.fromkeys(await self.pending_texts(feature_key))]
