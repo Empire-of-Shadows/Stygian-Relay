@@ -14,6 +14,8 @@ Centralizes the role-based access logic every bot shares:
   ``bindings.resolve_panel_role`` delegates here instead of hand-rolling get_panel_role.
 - ``manage_guild_pre_check`` - a reusable ``pre_check`` for the panel-access role-picker node
   so only Manage-Server members can change who has panel access.
+- ``manage_guild_pre_check_saying`` - the same Manage Server gate for any other node, refusing
+  with a sentence the caller supplies.
 - ``still_has_panel_access`` / ``ensure_panel_access`` - the re-check every press and form
   submit in an OPEN panel runs (2026-12-19). ``/admin panel`` checks access once, when it
   opens; without these a member who lost the role or Manage Server could keep saving from a
@@ -71,6 +73,25 @@ async def manage_guild_pre_check(interaction, guild_id: int):
         "Manage Server Required",
         "Only members with the **Manage Server** permission can change who has panel access.",
     )
+
+
+def manage_guild_pre_check_saying(sentence: str):
+    """Build a ``pre_check`` that allows only members with Manage Server, refusing with
+    ``sentence`` under the same "Manage Server Required" title (added 2026-12-22).
+
+    ``manage_guild_pre_check`` above words its refusal for the panel-access picker; this
+    lets any other node (a server data wipe, say) use the same gate with words that fit
+    it. Panel access through a role is not enough: only the Discord permission passes.
+    """
+    async def _pre_check(interaction, guild_id: int):
+        user = getattr(interaction, "user", None)
+        perms = getattr(user, "guild_permissions", None)
+        if perms is not None and perms.manage_guild:
+            return None
+        from .views.base import build_notice_layout
+        return build_notice_layout("Manage Server Required", sentence)
+
+    return _pre_check
 
 
 async def still_has_panel_access(interaction) -> bool:

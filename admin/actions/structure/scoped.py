@@ -21,20 +21,56 @@ note of known sub-actions right above the action that uses them, e.g.:
 ``before``/``after`` run inside the same deferred interaction; if ``after`` returns a dict it
 is merged into the result passed to ``success_text``. ``typed_confirm`` gates the action
 behind a typed-match modal (generalizes Ecom's verify_*_deletion_confirmation).
+
+Checked path (2026-12-22, opt-in; first used by TheCodex's "Delete Server Data").
+``scoped_guild_action`` takes three more arguments, and a call that passes any of them runs
+the checked path below. A call with none of them runs exactly the code it always ran.
+
+- ``runner=``: an async callable the bot supplies IN PLACE OF ``specs`` when its data cannot
+  be written as flat collection specs (nested unsets, compound-id filters, id joins). Give
+  exactly one of ``specs`` / ``runner``; ``before`` / ``after`` hook a ``specs`` wipe only.
+  Signature ``await runner(guild, interaction) -> dict``, where ``interaction`` is the one
+  that confirmed (already deferred, so the runner must not answer it). The result dict:
+
+      ok       True when the work went through. Anything else (False, missing, a result
+               that is not a dict) is a failure: logged, the failure notice shown, nothing
+               audited, no success claimed.
+      message  optional text: the success notice body (unless ``success_text`` is given),
+               or on failure the failure notice body.
+      audit    optional value recorded as the audit entry's new value; without it the
+               entry records the rest of the dict (every key but ``ok`` and ``message``).
+
+  A runner that raises is a failure too, logged with its traceback.
+- ``pre_check=``: handed to the ``PanelNode`` (so the engine checks it when the entry is
+  picked) and checked again on the confirming press, on the Confirm button that opens the
+  typed form, and on the typed form's own submit, which the engine's form also re-checks for
+  panel access (``PanelInputModal.on_submit``). A refusal answers privately and runs nothing.
+- ``audit_action=``: after the work went through, ``cog._audit`` records one entry with this
+  action (for example ``"delete"``), through the panel's normal audit path.
+
+The checked path also binds its confirm screen to the panel session, invalidates the bot's
+per-server caches (``cog._invalidate_guild_caches``) after every attempt, failed ones too
+since a run that stopped part way may have changed some data, redraws through the deferred
+interaction (a top-level entry with no parent page closes in place), then sends the result
+as a private followup.
 """
 
 from __future__ import annotations
 
-from typing import Callable, Optional, Sequence, Union
+import logging
+from typing import Awaitable, Callable, Optional, Sequence, Union
 
 import discord
 
+from ...auth import ensure_panel_access
 from ...views.panel_engine import PanelNode, ActionContext, PanelInputModal, build_confirm_view
 from ...views.base import (
     AdminLayoutBuilder, readonly_container, editable_container, notice_container,
     build_notice_layout, build_failure_notice_layout, cid,
 )
 from ..collections.scoped import mutate_scoped
+
+logger = logging.getLogger("AdminActions.scoped")
 
 
 async def _back_to_parent(cog, ci, guild, ctx: ActionContext, *, fallback="Closed."):
@@ -91,9 +127,14 @@ def _make_runner(cog, guild, ctx, *, key, label, specs, scope, require,
     return _run
 
 
-def _typed_modal(label, expected, on_pass):
-    """A PanelInputModal that only calls ``on_pass`` when the typed text matches ``expected``."""
+def _typed_modal(label, expected, on_pass, gate=None):
+    """A PanelInputModal that only calls ``on_pass`` when the typed text matches ``expected``.
+
+    ``gate`` (checked path only): ``async (interaction) -> bool`` run on the submit first;
+    False means it has answered with a refusal and nothing else runs."""
     async def _submit(mi: discord.Interaction, raw: str):
+        if gate is not None and not await gate(mi):
+            return
         if raw.strip() != str(expected):
             await mi.response.send_message(
                 view=build_notice_layout("Does Not Match", "Confirmation text did not match. Cancelled."),
@@ -113,8 +154,204 @@ def _typed_modal(label, expected, on_pass):
     )
 
 
+# ── Checked path (runner= / pre_check= / audit_action=; see the module docstring) ──
+
+# What the checked path's work returns when it has already answered the admin itself
+# (the specs wipe's "Not Configured"). A sentinel, not None: a runner that returns None
+# has given no verdict and must be reported as a failure.
+_ANSWERED = object()
+
+
+async def _redraw_after_run(cog, ci, guild, ctx: ActionContext, *, fallback="Closed."):
+    """``_back_to_parent`` for an interaction the run has already deferred: the parent page
+    is redrawn through ``edit_original_response`` (``_navigate_to`` with ``edit=True`` on an
+    answered interaction), and a top-level entry with no parent page closes in place."""
+    if ctx.parent_node is not None:
+        await cog._navigate_to(
+            ci, ctx.parent_node, guild, parent_node=ctx.grandparent_node,
+            edit=True, refresh_parent=ctx.refresh_parent, session=ctx.session,
+        )
+    else:
+        await cog._send_or_edit(ci, AdminLayoutBuilder().add_text(fallback).build(), True)
+
+
+def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner, scope,
+                         require, before, after, success_text, audit_action):
+    """The checked path's ``run(interaction)``: cooldown, defer, the work (``runner`` or the
+    ``specs`` wipe), then on success caches, audit, redraw and the private result notice."""
+    failure_body = f"Could not complete **{label}**."
+
+    async def _fail(ci, body):
+        await ci.followup.send(view=build_failure_notice_layout("Failed", body), ephemeral=True)
+
+    def _invalidate():
+        # After every attempt, not only a success: a run that failed part way may still
+        # have changed some of the data.
+        try:
+            cog._invalidate_guild_caches(guild.id)
+        except Exception:
+            logger.exception("cache invalidation after %s failed in guild %s", label, guild.id)
+
+    async def _work(ci):
+        """The run's work. Returns the result (the runner's, as it gave it), or
+        ``_ANSWERED`` when the specs wipe has already answered ("Not Configured")."""
+        if runner is not None:
+            return await runner(guild, ci)
+        if before is not None:
+            await before(guild)
+        try:
+            result = await mutate_scoped(specs, scope, require=require)
+        except ValueError:
+            logger.warning("%s is missing required settings in guild %s", label, guild.id)
+            await ci.followup.send(
+                view=build_notice_layout("Not Configured", f"**{label}** is missing required settings."),
+                ephemeral=True,
+            )
+            return _ANSWERED
+        if after is not None:
+            extra = await after(guild, result)
+            if isinstance(extra, dict):
+                result = {**result, **extra}
+        return {"ok": True, **result}
+
+    async def _run(ci: discord.Interaction):
+        if not cog._check_cooldown(ci.user.id, key, guild.id):
+            await ci.response.send_message(
+                view=build_notice_layout("Slow Down", "Please wait a moment before trying again."),
+                ephemeral=True,
+            )
+            return
+        await ci.response.defer(ephemeral=True)
+
+        try:
+            result = await _work(ci)
+        except Exception:
+            logger.exception("%s failed in guild %s", label, guild.id)
+            _invalidate()
+            await _fail(ci, failure_body)
+            return
+        if result is _ANSWERED:
+            return
+        _invalidate()
+
+        if not isinstance(result, dict) or result.get("ok") is not True:
+            logger.error("%s did not complete in guild %s: %r", label, guild.id, result)
+            body = result.get("message") if isinstance(result, dict) else None
+            await _fail(ci, body or failure_body)
+            return
+
+        if audit_action is not None:
+            if "audit" in result:
+                audit_value = result["audit"]
+            else:
+                audit_value = {k: v for k, v in result.items() if k not in ("ok", "message")}
+            await cog._audit(
+                ci, guild.id, node_ref[0], old_value=None, new_value=audit_value,
+                action=audit_action, parent_node=ctx.parent_node,
+            )
+        # The work went through; a failed redraw must not hide that from the admin.
+        try:
+            await _redraw_after_run(cog, ci, guild, ctx)
+            if ctx.refresh_parent:
+                await ctx.refresh_parent()
+        except Exception:
+            logger.exception("redraw after %s failed in guild %s", label, guild.id)
+        if success_text is not None:
+            msg = success_text(result)
+        elif result.get("message"):
+            msg = result["message"]
+        elif runner is None:
+            msg = f"Affected {result.get('documents_affected', 0)} document(s)."
+        else:
+            msg = "Done."
+        await ci.followup.send(view=build_notice_layout(label, msg), ephemeral=True)
+
+    return _run
+
+
+def _checked_on_run(node_ref, *, key, label, specs, runner, confirm_text, typed_confirm,
+                    before, after, require, success_text, pre_check, audit_action):
+    """``on_run`` for the checked path: the same confirm screens as the plain path, bound to
+    the panel session, with ``pre_check`` re-run on every press that can lead to the work."""
+    async def _on_run(cog, interaction, guild, ctx: ActionContext):
+        async def _gate(ci) -> bool:
+            if pre_check is None:
+                return True
+            denied = await pre_check(ci, guild.id)
+            if denied is None:
+                return True
+            logger.info(
+                "%s refused for user %s in guild %s by its pre_check",
+                label, getattr(getattr(ci, "user", None), "id", None), guild.id,
+            )
+            if ci.response.is_done():
+                await ci.followup.send(view=denied, ephemeral=True)
+            else:
+                await ci.response.send_message(view=denied, ephemeral=True)
+            return False
+
+        async def _allowed(ci, where) -> bool:
+            # With a session the press already passed the session's check (author lock
+            # and panel access); without one, access is checked here.
+            if ctx.session is None and not await ensure_panel_access(ci, where=where):
+                return False
+            return await _gate(ci)
+
+        scope = {"guild_id": guild.id}
+        run = _make_checked_runner(
+            cog, guild, ctx, node_ref, key=key, label=label, specs=specs, runner=runner,
+            scope=scope, require=require, before=before, after=after,
+            success_text=success_text, audit_action=audit_action,
+        )
+
+        if typed_confirm is not None:
+            expected = typed_confirm(guild)
+            builder = AdminLayoutBuilder()
+            builder.add_header(f"## {label}?")
+            builder.add_item(notice_container(discord.ui.TextDisplay(
+                (confirm_text or f"This will run **{label}**.")
+                + f"\n\nType `{expected}` to confirm."
+            )))
+            btn = discord.ui.Button(label="Confirm…", style=discord.ButtonStyle.danger,
+                                    custom_id=cid("scoped", "typed", key))
+
+            async def _open(bi):
+                if not await _allowed(bi, f"open {key} form"):
+                    return
+                await bi.response.send_modal(_typed_modal(label, expected, run, gate=_gate))
+
+            btn.callback = _open
+            row = discord.ui.ActionRow(); row.add_item(btn)
+            builder.add_item(editable_container(row))
+
+            async def _back(ci):
+                await _back_to_parent(cog, ci, guild, ctx)
+            back_btn = discord.ui.Button(label=ctx.back_label or "Back",
+                                         style=discord.ButtonStyle.secondary,
+                                         custom_id=cid("scoped", "back", key))
+            back_btn.callback = _back
+            brow = discord.ui.ActionRow(); brow.add_item(back_btn)
+            builder.add_item(brow)
+            layout = builder.build()
+        else:
+            async def _confirm(ci):
+                if not await _allowed(ci, f"confirm {key}"):
+                    return
+                await run(ci)
+
+            async def _cancel(ci):
+                await _back_to_parent(cog, ci, guild, ctx, fallback="Cancelled.")
+            layout = build_confirm_view(
+                f"{label}?", confirm_text or f"Run **{label}**?", _confirm, _cancel,
+                confirm_label=label, key=key,
+            )
+        await cog._send_or_edit(interaction, cog._rebind_session_view(ctx.session, layout), ctx.edit)
+
+    return _on_run
+
+
 def scoped_guild_action(
-    key, *, label, specs: Sequence[dict],
+    key, *, label, specs: Optional[Sequence[dict]] = None,
     confirm_text: Optional[str] = None,
     typed_confirm: Optional[Callable] = None,
     before: Optional[Callable] = None,
@@ -122,13 +359,40 @@ def scoped_guild_action(
     require=("guild_id",),
     description="", success_text: Optional[Callable] = None,
     premium_label=None,
+    runner: Optional[Callable[[discord.Guild, discord.Interaction], Awaitable[dict]]] = None,
+    pre_check: Optional[Callable] = None,
+    audit_action: Optional[str] = None,
 ) -> PanelNode:
     """Guild-scoped reset/delete: optional confirm/typed-confirm, then mutate ``specs`` over
     ``{"guild_id": gid}`` with ``before``/``after`` sub-action hooks.
 
     See module docstring for the sub-action convention.
     ``typed_confirm(guild) -> str`` enables a typed-match gate; ``success_text(result) -> str``.
+
+    ``runner`` / ``pre_check`` / ``audit_action`` (opt-in) switch to the checked path, see
+    the module docstring. Exactly one of ``specs`` / ``runner`` must be given.
     """
+    if (specs is None) == (runner is None):
+        raise ValueError(f"scoped_guild_action {key!r}: give exactly one of specs= or runner=")
+    if runner is not None and (before is not None or after is not None):
+        raise ValueError(
+            f"scoped_guild_action {key!r}: before=/after= hook a specs= wipe; a runner= does its own work"
+        )
+    if runner is not None or pre_check is not None or audit_action is not None:
+        node_ref: list = [None]
+        node = PanelNode(
+            key=key, label=label, kind="action", description=description,
+            on_run=_checked_on_run(
+                node_ref, key=key, label=label, specs=specs, runner=runner,
+                confirm_text=confirm_text, typed_confirm=typed_confirm,
+                before=before, after=after, require=require, success_text=success_text,
+                pre_check=pre_check, audit_action=audit_action,
+            ),
+            premium_label=premium_label, pre_check=pre_check,
+        )
+        node_ref[0] = node
+        return node
+
     async def _on_run(cog, interaction, guild, ctx: ActionContext):
         scope = {"guild_id": guild.id}
         run = _make_runner(
