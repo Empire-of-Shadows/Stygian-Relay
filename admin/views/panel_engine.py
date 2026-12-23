@@ -280,6 +280,14 @@ class PanelNode:
     # the dashboard category Select; "feature" renders below.
     category_group: str = "main"
 
+    # Declared dividers of the ROOT menu's category Select (2026-12-23, opt-in; set by
+    # ``admin_engine.layout.apply_layout`` from the bot's ``storage/settings/layout.py``).
+    # Ordered ``(group, label)`` pairs: a "── <label> ──" line is drawn before the first
+    # child of each run of children whose ``category_group`` is that group. Empty (the
+    # default): the old rule, one "── Feature Configurations ──" line where "main" turns
+    # into "feature", drawn exactly as before.
+    dividers: tuple[tuple[str, str], ...] = ()
+
     # Audit section override. Audit entries normally take their section from the
     # parent menu's key, falling back to the leaf's own key when it sits at the
     # root. Set this when a leaf is promoted to the root (a wrapper menu with one
@@ -506,6 +514,21 @@ class ActionContext:
 # -- Helpers -------------------------------------------------------------------
 
 DASHBOARD_FEATURE_SEPARATOR_VALUE = "__feature_sep__"
+#: The value of a declared divider line other than the "feature" one (``PanelNode.dividers``).
+DIVIDER_VALUE_PREFIX = "__sep__:"
+
+
+def divider_value(group: str) -> str:
+    """The select value of the divider drawn above ``group``. The "feature" group keeps
+    the value the old Feature Configurations line always had."""
+    if group == "feature":
+        return DASHBOARD_FEATURE_SEPARATOR_VALUE
+    return f"{DIVIDER_VALUE_PREFIX}{group}"
+
+
+def is_divider_value(value: str) -> bool:
+    """True for the value of any divider line of the category Select."""
+    return value == DASHBOARD_FEATURE_SEPARATOR_VALUE or value.startswith(DIVIDER_VALUE_PREFIX)
 
 
 def _effective_label(node: "PanelNode", is_premium: bool) -> str:
@@ -1686,12 +1709,21 @@ def build_overview_view(
 
     # Category select dropdown - inject a disabled-style "── Feature
     # Configurations ──" divider between main and feature groups per
-    # ADMIN_PANEL_STANDARD.md §1 / §7.
+    # ADMIN_PANEL_STANDARD.md §1 / §7. A root with declared ``dividers`` draws one
+    # line per declared group instead, where a run of that group starts.
     options: list[discord.SelectOption] = []
     prev_group: str | None = None
+    declared = dict(getattr(root_node, "dividers", ()) or ())
     for key, child in root_node.children.items():
         group = getattr(child, "category_group", "main")
-        if group == "feature" and prev_group == "main":
+        if declared:
+            if group != prev_group and group in declared:
+                options.append(discord.SelectOption(
+                    label=f"── {declared[group]} ──",
+                    value=divider_value(group),
+                    description="(divider - not selectable)",
+                ))
+        elif group == "feature" and prev_group == "main":
             options.append(discord.SelectOption(
                 label="── Feature Configurations ──",
                 value=DASHBOARD_FEATURE_SEPARATOR_VALUE,
@@ -1717,7 +1749,7 @@ def build_overview_view(
     async def _select_cb(interaction: discord.Interaction):
         from .base import build_notice_layout
         chosen = interaction.data["values"][0]
-        if chosen == DASHBOARD_FEATURE_SEPARATOR_VALUE:
+        if is_divider_value(chosen):
             await interaction.response.send_message(
                 view=build_notice_layout(
                     "Pick a category",

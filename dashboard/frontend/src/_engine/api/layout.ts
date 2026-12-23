@@ -1,0 +1,176 @@
+/* VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by:
+     python EmpireSystems/tools/sync_dashboard_engine.py --check */
+/**
+ * A bot's settings layout, as its dashboard draws it (round G1b, 2026-12-23).
+ *
+ * The bot's backend sends `dashboard_engine/backend/layout.py` `layout_payload(...)`: the
+ * ONE declaration of the order and the names its Discord admin panel and this dashboard
+ * share (owner rulings 2026-12-23), filtered to what the dashboard draws, with the settings
+ * locks every stored value sits under. `LayoutRail` and `LayoutForm` draw it; the bot
+ * supplies only the fields themselves (renderers keyed by item key).
+ *
+ * Opt-in: a dashboard that imports none of this is unchanged.
+ */
+
+/** One stored value: its dotted config path, its label, and the master switch paths whose
+ *  lock covers it, outermost first (drawn only while every one of them is on). */
+export interface LayoutPart {
+  path: string;
+  label: string;
+  locks: string[];
+}
+
+/** An item (a setting, switch, group, action, status or link) in its parent's order. */
+export interface LayoutNode {
+  key: string;
+  label: string;
+  kind: string;
+  /** The locks the item itself is drawn under (its first part's, else its group's). */
+  locks: string[];
+  /** A group's own master switch (its label is the bot's to draw: "Enabled"). */
+  switch: LayoutPart | null;
+  parts: LayoutPart[];
+  items: LayoutNode[];
+}
+
+/** A top-level entry: one rail entry. `group` is the divider above it ("main" first). */
+export interface LayoutFeature extends LayoutNode {
+  type: "feature";
+  group: string;
+}
+
+/** A heading between top-level entries. */
+export interface LayoutDivider {
+  type: "divider";
+  key: string;
+  label: string;
+}
+
+export type LayoutEntry = LayoutFeature | LayoutDivider;
+
+export interface SettingsLayout {
+  side: string;
+  entries: LayoutEntry[];
+  /** Master switch path -> the lock's label ("Would You Rather"). */
+  locks: Record<string, string>;
+}
+
+/** The group of the entries above the first divider (`storage.layout.MAIN_GROUP`). */
+export const MAIN_GROUP = "main";
+
+function isObject(v: unknown): v is Record<string, unknown> {
+  return typeof v === "object" && v !== null && !Array.isArray(v);
+}
+
+function asStrings(v: unknown): string[] {
+  return Array.isArray(v) ? v.filter((s): s is string => typeof s === "string") : [];
+}
+
+function asPart(v: unknown): LayoutPart | null {
+  if (!isObject(v) || typeof v.path !== "string" || !v.path) return null;
+  return { path: v.path, label: typeof v.label === "string" ? v.label : "", locks: asStrings(v.locks) };
+}
+
+function asNode(v: unknown): LayoutNode | null {
+  if (!isObject(v) || typeof v.key !== "string" || !v.key || typeof v.label !== "string") return null;
+  return {
+    key: v.key,
+    label: v.label,
+    kind: typeof v.kind === "string" ? v.kind : "setting",
+    locks: asStrings(v.locks),
+    switch: v.switch == null ? null : asPart(v.switch),
+    parts: Array.isArray(v.parts) ? v.parts.map(asPart).filter((p): p is LayoutPart => p !== null) : [],
+    items: Array.isArray(v.items) ? v.items.map(asNode).filter((n): n is LayoutNode => n !== null) : [],
+  };
+}
+
+/**
+ * The layout from a backend answer, or null when it is not one. Malformed entries, parts
+ * and items are dropped rather than trusted, so a bad answer draws less, never throws.
+ */
+export function asSettingsLayout(raw: unknown): SettingsLayout | null {
+  if (!isObject(raw) || !Array.isArray(raw.entries)) return null;
+  const entries: LayoutEntry[] = [];
+  for (const e of raw.entries) {
+    if (!isObject(e)) continue;
+    if (e.type === "divider") {
+      if (typeof e.key === "string" && typeof e.label === "string") {
+        entries.push({ type: "divider", key: e.key, label: e.label });
+      }
+      continue;
+    }
+    if (e.type !== "feature") continue;
+    const node = asNode(e);
+    if (node) entries.push({ ...node, type: "feature", group: typeof e.group === "string" ? e.group : MAIN_GROUP });
+  }
+  const locks: Record<string, string> = {};
+  if (isObject(raw.locks)) {
+    for (const [k, v] of Object.entries(raw.locks)) if (typeof v === "string") locks[k] = v;
+  }
+  return { side: typeof raw.side === "string" ? raw.side : "", entries, locks };
+}
+
+/** Every feature, in order. */
+export function layoutFeatures(layout: SettingsLayout): LayoutFeature[] {
+  return layout.entries.filter((e): e is LayoutFeature => e.type === "feature");
+}
+
+/** The feature with `key`, or undefined. */
+export function findFeature(layout: SettingsLayout, key: string | null | undefined): LayoutFeature | undefined {
+  return layoutFeatures(layout).find((f) => f.key === key);
+}
+
+/** Every node under (and including) `node`, depth first, in order. */
+export function walkNodes(node: LayoutNode): LayoutNode[] {
+  return [node, ...node.items.flatMap(walkNodes)];
+}
+
+/**
+ * The stored paths a rail entry saves, in order: each switch, then each part, depth first.
+ * A link's parts are left out (a link leads to the page that saves them).
+ */
+export function savedPaths(feature: LayoutNode): string[] {
+  const out: string[] = [];
+  for (const node of walkNodes(feature)) {
+    if (node.switch) out.push(node.switch.path);
+    if (node.kind === "link") continue;
+    for (const part of node.parts) out.push(part.path);
+  }
+  return Array.from(new Set(out));
+}
+
+/** Every label under a feature (its own, every item's and every part's), for a search. */
+export function layoutLabels(feature: LayoutNode): string[] {
+  const out: string[] = [];
+  for (const node of walkNodes(feature)) {
+    out.push(node.label);
+    for (const part of node.parts) if (part.label) out.push(part.label);
+  }
+  return Array.from(new Set(out));
+}
+
+/**
+ * The renderer keys a feature asks for, in drawing order: the feature itself and every
+ * group (an optional intro), each switch (by its path), a part a feature or group stores
+ * itself (by its path), and every other item (by its key). A bot's test compares these
+ * with its renderers so a field is never left undrawn.
+ */
+export function rendererKeys(feature: LayoutNode): { key: string; optional: boolean }[] {
+  const out: { key: string; optional: boolean }[] = [];
+  const visit = (node: LayoutNode, top: boolean) => {
+    const holder = top || node.kind === "group";
+    if (holder) {
+      out.push({ key: node.key, optional: true });
+      if (node.switch) out.push({ key: node.switch.path, optional: false });
+      for (const part of node.parts) out.push({ key: part.path, optional: false });
+      for (const child of node.items) visit(child, false);
+    } else {
+      out.push({ key: node.key, optional: false });
+    }
+  };
+  visit(feature, true);
+  return out;
+}
