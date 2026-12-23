@@ -85,6 +85,20 @@ def link_button_row(url: str, label: str = GRANT_PERMISSIONS_LABEL) -> discord.u
     return row
 
 
+def notice_blocks(blocks) -> list[discord.ui.Container]:
+    """One notice container per ``(text, link url or None)`` block, with a Grant permissions
+    link button when the url is set: the blocks a menu page draws as its
+    ``permission_notices``, for a bespoke flow screen that draws its own (round E1,
+    2026-12-22, ``PanelFlow.readiness_notices``). Empty for no blocks."""
+    out = []
+    for text, url in blocks or ():
+        if url:
+            out.append(notice_container(discord.ui.TextDisplay(text), link_button_row(url)))
+        else:
+            out.append(notice_container(discord.ui.TextDisplay(text)))
+    return out
+
+
 def build_notice_layout(
     title: str,
     body: str = "",

@@ -74,10 +74,10 @@ _MISSING = object()
 
 
 def permission_sections(manifest: Manifest) -> Tuple[str, ...]:
-    """Every config section a manifest setting or switch path sits in (the part before the
-    first dot), in manifest order, each once: what a dashboard resolves before a save and
-    snapshots as stored."""
-    paths = (*manifest.settings(), *switch_paths(manifest))
+    """Every config section a manifest setting, switch path or (round E1, 2026-12-22) lock
+    path sits in (the part before the first dot), in manifest order, each once: what a
+    dashboard resolves before a save and snapshots as stored."""
+    paths = (*manifest.settings(), *switch_paths(manifest), *manifest.lock_settings())
     return tuple(dict.fromkeys(path.partition(".")[0] for path in paths))
 
 
@@ -127,13 +127,18 @@ def permission_values(manifest: Manifest, sections: Any, *,
       the counting channels active under the premium gate);
     - anything else: the value as resolved, None when unset.
 
+    Round E1 (2026-12-22): the paths a manifest ``SettingsLock`` reads
+    (``Manifest.lock_settings``) are included too, so ``enforce_settings(switched=)`` can
+    judge a locked change; nothing more for a manifest without ``locks``.
+
     A section that is missing or not a dict reads every one of its paths as None."""
     switches = set(switch_paths(manifest))
     switch_defaults = switch_defaults or {}
     resolvers = resolvers or {}
     sections = sections if isinstance(sections, Mapping) else {}
     values: Dict[str, Any] = {}
-    for path in dict.fromkeys((*manifest.settings(), *switch_paths(manifest))):
+    for path in dict.fromkeys((*manifest.settings(), *switch_paths(manifest),
+                               *manifest.lock_settings())):
         name, _, key = path.partition(".")
         section = sections.get(name)
         if not isinstance(section, Mapping):

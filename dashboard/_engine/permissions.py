@@ -99,16 +99,20 @@ from storage.permissions import (
     Verdict,
     evaluate,
     evaluate_action,
+    evaluate_locks,
     evaluate_required,
     evaluate_setting,
     evaluate_switch_on,
+    evaluate_switch_ready,
     grant_url,
     has,
     ids_changed,
     is_known,
+    locked_changes,
     read_ids,
     read_path,
     required_clears,
+    switch_ready_causes,
 )
 
 logger = logging.getLogger("dashboard.permissions")
@@ -125,6 +129,10 @@ ACCESS_ROLE_MESSAGE = "Invalid Selection"
 #: switch-on check, or a ``Required`` setting left unset): the title the admin panel gives
 #: the same refusal (2026-12-21, "Cannot Enable" in ``admin_engine/permission_checks``).
 ENABLE_MESSAGE = "Cannot Enable"
+#: The 422 ``message`` when every problem is a locked setting changed while its feature is
+#: off (round E1, 2026-12-22, a manifest ``SettingsLock``): the title the admin panel gives
+#: the same refusal (``admin_engine/permission_checks.LOCKED_TITLE``).
+LOCKED_MESSAGE = "Setting Locked"
 #: The sentence above the Grant permissions button (the admin panel's
 #: ``permission_checks.GRANT_LINK_SENTENCE``; the frontend component carries the same words).
 GRANT_LINK_SENTENCE = (
@@ -528,6 +536,12 @@ def switch_checks(manifest: Manifest, before: Optional[Mapping[str, Any]],
     - a feature with ``when`` switches is checked when it goes from off to on
       (``evaluate_switch_on``'s rule), so a New Members extension while Processing stays
       off needs nothing;
+    - a feature whose OWN switch ``path`` is (the last of two or more ``when`` switches,
+      a sub-switch such as Auto-Kick New Accounts) is checked on its own needs even while
+      its master stays off, with its earlier switches read as on (round E3, 2026-12-22,
+      the panel's ``evaluate_switch_path_on`` and readiness agreeing: owner rule "a
+      switch is judged on its own needs even while its master is off"); its check then
+      carries those forced values;
     - a ``rechecked_by`` feature (no switch of its own) is evaluated whole;
     - left out when there is nothing to ask Discord (``nothing_to_check``), and, with
       ``judged`` (setting -> the value its setting check of the same save judges), when
@@ -536,7 +550,7 @@ def switch_checks(manifest: Manifest, before: Optional[Mapping[str, Any]],
     before = dict(before or {})
     after = dict(after or {})
     wanted = None if paths is None else set(paths)
-    found: List[str] = []
+    found: Dict[str, Mapping[str, Any]] = {}
     for path in switch_paths(manifest):
         if wanted is not None and path not in wanted:
             continue
@@ -547,16 +561,22 @@ def switch_checks(manifest: Manifest, before: Optional[Mapping[str, Any]],
             feature = manifest.feature(key)
             if key in found:
                 continue
-            if feature.when and (feature.is_on(before) or not feature.is_on(after)):
+            judged_after = after
+            if (len(feature.when) > 1 and feature.when[-1].path == path
+                    and not feature.is_on(after)):
+                # Round E3: a sub-switch going on while its master stays off.
+                judged_after = dict(after)
+                for own in feature.when:
+                    judged_after[own.path] = own.on[0]
+            if feature.when and (feature.is_on(before) or not feature.is_on(judged_after)):
                 continue
-            if nothing_to_check(manifest, key, after):
+            if nothing_to_check(manifest, key, judged_after):
                 continue
-            if judged and _covered_by_settings(manifest, key, after, judged):
+            if judged and _covered_by_settings(manifest, key, judged_after, judged):
                 continue
-            found.append(key)
+            found[key] = judged_after
     order = list(manifest.features)
-    found.sort(key=order.index)
-    return [(key, after, before) for key in found]
+    return [(key, found[key], before) for key in sorted(found, key=order.index)]
 
 
 def refusal_message(manifest: Manifest, verdict: Verdict, *,
@@ -681,13 +701,44 @@ async def enforce_settings(manifest: Manifest, guild_id: Any, *,
     going on while a ``Required`` setting is unset is refused (``evaluate_required``,
     listed after ``own_problems`` and before every permission problem, as the panel puts
     it in front). ``switch_paths_only`` limits both to those switch paths. Without
-    ``switched`` nothing of this runs, as before."""
+    ``switched`` nothing of this runs, as before.
+
+    With ``switched`` (round E1, 2026-12-22), a change to a setting a manifest
+    ``SettingsLock`` covers while its master switch is off as stored and after the save is
+    refused too (``evaluate_locks``, listed first, plain text, nothing to grant); a refusal
+    made only of those is titled ``LOCKED_MESSAGE``. ``before`` / ``after`` must then
+    hold the lock paths (``permission_save.permission_values`` includes them). A manifest
+    without ``locks`` refuses nothing more.
+
+    Round E3 (2026-12-22, "no dead ends"): the lock refuses setting or changing, never a
+    reduction (a sub-switch saved off, a setting cleared, entries removed), and only a
+    save that leaves the master switch ON may change its settings (the core's
+    ``locked_changes``). A change the lock refuses is not judged further: its setting
+    check is dropped and the switch checks and ``Required`` read it as stored, so the 422
+    never mixes the lock line with a permission problem or a grant link for a change the
+    admin cannot make anyway."""
     setting_checks = list(settings)
     switch_list = list(switches)
     required: Tuple[Problem, ...] = ()
+    locked: Tuple[Problem, ...] = ()
     manifest.ensure_valid()
     if switched is not None:
         before, after = dict(switched[0] or {}), dict(switched[1] or {})
+        # Round E1 (2026-12-22): a locked setting changed while its feature stays off
+        # (``SettingsLock``, the core's ``evaluate_locks``), listed first. Nothing for a
+        # manifest without ``locks``.
+        locked = evaluate_locks(manifest, before, after).problems
+        refused = [path for path, _lock in locked_changes(manifest, before, after)]
+        if refused:
+            # Round E3: what the lock refuses is read as stored by every other check.
+            def _refused(setting: str) -> bool:
+                return any(setting == p or setting.startswith(p + ".") or p.startswith(setting + ".")
+                           for p in refused)
+
+            after = dict(after)
+            for path in refused:
+                after[path] = before.get(path)
+            setting_checks = [check for check in setting_checks if not _refused(check[0])]
         judged = {setting: (values or {}).get(setting) for setting, values, _key in setting_checks}
         listed = {key for key, _values, _old in switch_list}
         switch_list += [check for check in switch_checks(
@@ -701,9 +752,12 @@ async def enforce_settings(manifest: Manifest, guild_id: Any, *,
                                       need_channels=need_channels)
     checked = await check_settings(manifest, guild_id, settings=setting_checks,
                                    switches=switch_list, facts=facts)
-    verdict = Verdict.merge(Verdict(problems=tuple(own_problems) + tuple(required)), checked)
+    verdict = Verdict.merge(
+        Verdict(problems=tuple(locked) + tuple(own_problems) + tuple(required)), checked)
     if not verdict.ok:
         text = message(verdict) if callable(message) else message
+        if text is None and locked and {p.text for p in verdict.problems} <= {p.text for p in locked}:
+            text = LOCKED_MESSAGE
         if text is None:
             # The texts only the switch checks and the Required settings found
             # (2026-12-21): a refusal made only of them is titled as the panel titles a
@@ -717,11 +771,21 @@ async def enforce_settings(manifest: Manifest, guild_id: Any, *,
                                             facts=facts)
                 own = {p.text for p in said.problems}
                 enabling += [p.text for p in switched_on.problems if p.text not in own]
-            text = refusal_message(manifest, verdict, enabling=enabling)
-        raise HTTPException(
-            status_code=422,
-            detail=await detail_for(verdict, guild_id, facts=facts, message=text),
-        )
+            # A lock problem never changes the title the save's other problems give.
+            lock_texts = {p.text for p in locked}
+            text = refusal_message(
+                manifest,
+                Verdict(problems=tuple(p for p in verdict.problems if p.text not in lock_texts),
+                        warnings=verdict.warnings),
+                enabling=enabling,
+            )
+        if facts is None and locked and {p.text for p in verdict.problems} <= {p.text for p in locked}:
+            # Only locks (round E1): nothing a grant fixes, so nothing is read from Discord.
+            detail = permission_problem_detail(verdict, guild_id=str(guild_id), client_id=None,
+                                               self_role_perms=None, message=text)
+        else:
+            detail = await detail_for(verdict, guild_id, facts=facts, message=text)
+        raise HTTPException(status_code=422, detail=detail)
     return verdict
 
 
@@ -1159,16 +1223,126 @@ def add_permission_warnings_route(router: APIRouter, *,
     return get_permission_warnings
 
 
+# -- Readiness before the press (round E1, 2026-12-22, owner ruling) ------------------------
+
+
+def readiness_answer(manifest: Manifest, values: Mapping[str, Any], facts: StaticFacts, *,
+                     guild_id: Any, client_id: Any) -> Dict[str, Any]:
+    """The readiness of every switch path of ``manifest`` (``switch_paths``), as
+    ``add_switch_readiness_route`` answers it: ``{"switches": {path: entry}}``, each entry
+    ``{"ready": bool, "problems": [...], "grant_url": str | None}``. ``ready`` is the
+    core's ``evaluate_switch_ready`` passing (permission needs only; a ``Required``
+    setting stays the save's refusal); ``problems`` are its problems in the panel's words
+    (``text``, ``missing``, ``fixable_by_grant``, ``setting``); ``grant_url`` is Discord's
+    authorize page for what a grant fixes, None when nothing is or the bot's role cannot be
+    read (``permission_problem_detail``). Pure: the reads are the caller's.
+
+    Round E3 (2026-12-22) adds to every entry:
+
+    - ``checked``: False when the check could not run (every problem of scope "unknown",
+      such as a role list Discord did not answer). Such an entry is ``ready: True`` (a
+      page never greys a switch out because the check could not run; the save's own
+      check stays the backstop and still fails closed) and carries the problems so the
+      page can say it could not check. True otherwise.
+    - ``causes``: the SAVED settings that keep the switch from being ready (the core's
+      ``switch_ready_causes``), each ``{setting, label, action, text}`` with ``action``
+      "switch_off" or "clear" and ``text`` the plain sentence, so the page names the
+      setting and offers its way out (a lock never refuses one). Empty when ready."""
+    switches: Dict[str, Any] = {}
+    for path in switch_paths(manifest):
+        verdict = evaluate_switch_ready(manifest, path, values, facts)
+        if verdict.ok:
+            switches[path] = {"ready": True, "checked": True, "problems": [], "grant_url": None,
+                              "causes": []}
+            continue
+        detail = permission_problem_detail(
+            Verdict(problems=verdict.problems), guild_id=str(guild_id), client_id=client_id,
+            self_role_perms=facts.self_role,
+        )
+        if all(p.scope == "unknown" for p in verdict.problems):
+            switches[path] = {"ready": True, "checked": False, "problems": detail["problems"],
+                              "grant_url": None, "causes": []}
+            continue
+        causes = [{"setting": c.setting, "label": c.label, "action": c.action,
+                   "text": c.text(bold=False)}
+                  for c in switch_ready_causes(manifest, path, values, facts)]
+        switches[path] = {"ready": False, "checked": True, "problems": detail["problems"],
+                          "grant_url": detail["grant_url"], "causes": causes}
+    return {"switches": switches}
+
+
+def add_switch_readiness_route(router: APIRouter, *,
+                               manifest_getter: Callable[[], Manifest],
+                               values_for: Callable[[str], Awaitable[Mapping[str, Any]]],
+                               current_user: Callable[..., Any],
+                               read_gate: Callable[[dict, str], Awaitable[Any]],
+                               parse_guild_id: Callable[[str], Any] = lambda g: str(int(g)),
+                               ) -> Callable[..., Awaitable[dict]]:
+    """Register ``GET /guilds/{guild_id}/switch-readiness`` on the bot's own ``router``
+    (round E1, 2026-12-22, opt-in; the shape and placement of
+    ``add_permission_warnings_route``) and return its endpoint, which the bot keeps under
+    the name ``get_switch_readiness``.
+
+    The route answers, before anyone presses a switch, whether the bot could honour each
+    switch of the manifest NOW (``readiness_answer``): judged "as if switched on" against
+    the stored settings, server-wide needs always, a channel or role need only when its
+    setting holds a value, a sub-switch on its own needs while its master switch is off. A
+    page greys out a switch that is off and not ready, with the problems and the Grant
+    permissions link beside it; a switch that is on is never greyed out. The settings
+    save keeps its own refusal as the server-side backstop.
+
+    - ``current_user``: the bot's session dependency (401 otherwise).
+    - ``read_gate(session, guild_id)``: the bot's READ gate (cached panel access), awaited
+      first, raising its own 403.
+    - ``parse_guild_id``: the path id as the bot reads it (its own 400 for a bad id).
+    - ``values_for(guild_id)``: the server's settings resolved as the bot resolves them
+      (``permission_save.permission_values`` over what is stored).
+    - ``manifest_getter()``: the bot's ``MANIFEST``.
+
+    Failures (``dashboard_facts``, which never raises for Discord): server permissions or
+    a channel that cannot be read fail OPEN (the switch shows ready, and the save's own
+    check still runs); a role list that cannot be read is answered ``checked: False``
+    (round E3, 2026-12-22: until then it failed closed and greyed the switch out with
+    nothing that re-read it), the switch not greyed out and its "could not check" words
+    given, while the save still refuses a role it cannot check. Nothing internal is
+    answered: texts, permission names, setting paths and Discord's authorize link only.
+    One Discord read for the whole answer, sized to what the manifest needs."""
+
+    @router.get("/guilds/{guild_id}/switch-readiness")
+    async def get_switch_readiness(
+        guild_id: str,
+        session: dict = Depends(current_user),
+    ) -> dict:
+        await read_gate(session, guild_id)
+        gid = str(parse_guild_id(guild_id))
+        manifest = manifest_getter()
+        manifest.ensure_valid()
+        if not switch_paths(manifest):
+            return {"switches": {}}
+        values = await values_for(gid)
+        features = list(manifest.features.values())
+        facts = await dashboard_facts(
+            gid,
+            need_roles=any(item.roles for item in features),
+            need_channels=any(item.channels for item in features),
+        )
+        return readiness_answer(manifest, values, facts, guild_id=gid, client_id=await _client_id())
+
+    return get_switch_readiness
+
+
 __all__ = [
     "ACCESS_ROLE_MESSAGE",
     "ENABLE_MESSAGE",
     "GRANT_LINK_SENTENCE",
+    "LOCKED_MESSAGE",
     "INCIDENTS_READ_LIMIT",
     "PROBLEM_MESSAGE",
     "SettingCheck",
     "SwitchCheck",
     "WARNING_MESSAGE",
     "add_permission_warnings_route",
+    "add_switch_readiness_route",
     "check_action_roles",
     "check_feature",
     "check_settings",
@@ -1185,6 +1359,7 @@ __all__ = [
     "own_problem",
     "permission_problem_detail",
     "raise_for_verdict",
+    "readiness_answer",
     "refusal_message",
     "required_clear_patch",
     "stored_values",

@@ -128,6 +128,11 @@ interface PermissionProblemProps<T> {
   /** Channel names for `<#id>` mentions in the texts. */
   channelNames?: ChannelNames;
   className?: string;
+  /** The notice's id, for a control that names it with `aria-describedby` (round E3). */
+  id?: string;
+  /** How the problems are announced: "alert" (the default, a refused save) or "status"
+   *  (round E3: a note that arrives with the page, read politely). */
+  announce?: "alert" | "status";
 }
 
 /**
@@ -149,6 +154,8 @@ export function PermissionProblem<T>({
   forget,
   channelNames,
   className,
+  id,
+  announce = "alert",
 }: PermissionProblemProps<T>) {
   const grantUrl =
     typeof detail.grant_url === "string" && detail.grant_url.startsWith(GRANT_URL_PREFIX)
@@ -156,9 +163,10 @@ export function PermissionProblem<T>({
       : null;
   const forgetNow = forget ?? (() => forgetGuildCache(guildId));
   return (
-    <div className={className ? `eos-permission-problem ${className}` : "eos-permission-problem"}>
+    <div id={id} className={className ? `eos-permission-problem ${className}` : "eos-permission-problem"}>
       {detail.problems.length > 0 ? (
-        <div className="alert danger eos-permission-problem__problems" role="alert">
+        <div className="alert danger eos-permission-problem__problems" role={announce}
+             aria-live={announce === "status" ? "polite" : undefined}>
           {detail.message ? <PermissionText text={detail.message} channelNames={channelNames} /> : null}
           <Items items={detail.problems} channelNames={channelNames} />
         </div>

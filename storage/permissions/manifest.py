@@ -153,6 +153,71 @@ class Required:
 
 
 @dataclass(frozen=True)
+class Pending:
+    """Something a switched-on feature still waits for (2026-12-22, round E1, owner ruling
+    "the bot ignores settings that are not set"): a feature switches on needing only what is
+    server-wide, and while it is on with none of ``settings`` holding a value it does
+    nothing, so the page says so in plain words (``evaluate.evaluate_pending``).
+
+    Set on a ``Feature`` as ``pending``. ``settings`` are dotted paths; the note applies
+    while EVERY one of them is unset, so "a review channel or a reviewer role" is one
+    ``Pending`` naming both. With ``ids="value"`` (the default) a setting is set when it
+    holds a value (``has_value``: an id, a text or an option alike, round E3, 2026-12-22);
+    with "keys" or "values" when that side of its mapping holds an id. ``text``
+    is what the admin reads, ``**bold**`` allowed (a dashboard drops the marks). Never a
+    refusal: nothing is ever refused for it.
+    """
+
+    settings: tuple[str, ...]
+    text: str
+    ids: IdsMode = "value"
+
+
+#: The words a locked setting is refused with (``SettingsLock.text``): ``{label}`` is the
+#: lock's label (the feature's master switch as the admin knows it).
+LOCKED_TEXT = "Switch {label} on first to change its settings."
+
+
+@dataclass(frozen=True)
+class SettingsLock:
+    """Settings that cannot be changed while a feature's master switch is off (2026-12-22,
+    round E1, owner ruling "to edit a feature's settings, that feature needs to be on
+    first").
+
+    Set on a ``Manifest`` as ``locks``. ``switch`` is the master switch's dotted path (a
+    ``when`` switch of some feature); ``label`` names it for an admin ("New Members
+    Processing"); ``settings`` are dotted paths, each covering itself and everything under
+    it (``drops.tracker_channels`` covers ``drops.tracker_channels.prime``). A save that
+    leaves ``switch`` off (keeps it off, or switches it off) may not set or change a
+    covered setting (``evaluate.evaluate_locks``), but it may always take one back: a
+    sub-switch saved off, a setting cleared, entries removed (round E3, 2026-12-22, "no
+    dead ends", ``evaluate.is_reduction``). Switching the master switch itself is always
+    possible, and a save that leaves it on may change its settings freely. ``text``
+    overrides ``LOCKED_TEXT`` (same ``{label}`` field).
+
+    Validation (round E3) refuses what the engine could not honour everywhere: a setting
+    that is a whole config section (no dot; a dashboard judges dotted settings only), and
+    a setting two locks cover (only one lock can answer for a setting).
+    """
+
+    switch: str
+    label: str
+    settings: tuple[str, ...]
+    text: str = ""
+
+    def covers(self, path: str) -> bool:
+        """True when ``path`` is one of ``settings`` or sits under one. Never the switch."""
+        if not path or path == self.switch:
+            return False
+        return any(path == s or path.startswith(s + ".") for s in self.settings)
+
+    def message(self, *, bold: bool = True) -> str:
+        """What the admin is told: the label in bold for the panel, plain for a page."""
+        mark = "**" if bold else ""
+        return (self.text or LOCKED_TEXT).format(label=f"{mark}{self.label}{mark}")
+
+
+@dataclass(frozen=True)
 class RoleNeed:
     """The role(s) stored at ``setting`` and how the bot uses them.
 
@@ -223,6 +288,22 @@ class Feature:
       whose stuck channel only the startup sweep removes). A feature with a retry (the
       admin binding ``PERMISSION_RETRIES``) is closed only when that retry worked,
       whatever this says.
+    - ``pending`` (2026-12-22, round E1; default empty: nothing is said): what the
+      feature still waits for while it is on (``Pending``, ``evaluate.evaluate_pending``).
+    - ``on_while_set`` (2026-12-22, round E2, owner ruling "settings within a feature have
+      no on or off: to use a setting the admin sets it, to stop it the admin clears it";
+      default empty: ``when`` alone decides, the older behaviour): dotted setting paths, of
+      which at least one must hold a value (``has_value``) for the feature to be on, beside
+      its ``when`` switches. For a feature that has no switch of its own and runs exactly
+      while its channel or role is set (TheCodex's Greeting Messages and Whitelist). It is
+      not a switch: it is never a ``when`` path, nothing switches it, readiness does not
+      judge it, and clearing it closes incidents only as a changed channel or role does.
+      Everything that asks ``is_on`` follows it: an off feature needs nothing
+      (``evaluate``), its page closes its incident, and a dashboard skips it.
+
+    The feature's OWN switch is the last of ``when`` (a sub-feature's comes after its
+    parent's): ``evaluate.evaluate_switch_ready`` judges that switch with the earlier ones
+    on, so a sub-switch is judged on its own needs while its master switch is off.
     """
 
     key: str
@@ -241,19 +322,30 @@ class Feature:
     required: tuple[Required, ...] = ()
     checked_by_switch: bool = True
     recheck_closes: bool = True
+    pending: tuple[Pending, ...] = ()
+    on_while_set: tuple[str, ...] = ()
 
     def is_on(self, values: Mapping[str, Any]) -> bool:
-        """True when every ``when`` switch is on in ``values`` (always, without switches)."""
-        return all(switch.is_on(values.get(switch.path)) for switch in self.when)
+        """True when every ``when`` switch is on in ``values`` (always, without switches)
+        and, for a feature declaring ``on_while_set`` (2026-12-22), at least one of those
+        settings holds a value (``has_value``)."""
+        if not all(switch.is_on(values.get(switch.path)) for switch in self.when):
+            return False
+        if self.on_while_set:
+            return any(has_value(values.get(path)) for path in self.on_while_set)
+        return True
 
     def settings(self) -> list[str]:
-        """The dotted paths this feature reads (its switches, channels, roles and
-        ``required`` settings), in declaration order, without duplicates. Not the
-        required features' paths."""
+        """The dotted paths this feature reads (its switches, channels, roles,
+        ``required`` settings, 2026-12-22 ``pending`` settings and ``on_while_set``
+        settings), in declaration order, without duplicates. Not the required features'
+        paths."""
         paths = [s.path for s in self.when]
         paths += [c.setting for c in self.channels]
         paths += [r.setting for r in self.roles]
         paths += [r.setting for r in self.required]
+        paths += [p for item in self.pending for p in item.settings]
+        paths += list(self.on_while_set)
         return list(dict.fromkeys(paths))
 
 
@@ -264,13 +356,18 @@ class Manifest:
     ``features`` may be given as a mapping keyed by feature key or as an iterable of
     ``Feature``; either way it is stored as a read-only mapping. Two features with one key
     in an iterable raise ``ManifestError`` at construction.
+
+    ``locks`` (2026-12-22, round E1; default empty: nothing is ever locked): the
+    ``SettingsLock`` declarations, settings that cannot change while a master switch is off.
     """
 
     install: frozenset[str]
     features: Mapping[str, Feature] = field(default_factory=dict)
+    locks: tuple[SettingsLock, ...] = ()
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "install", frozenset(self.install))
+        object.__setattr__(self, "locks", tuple(self.locks))
         features = self.features
         if isinstance(features, Mapping):
             built = dict(features)
@@ -338,6 +435,12 @@ class Manifest:
             if not isinstance(feature.recheck_closes, bool):
                 problems.append(f"{where}: recheck_closes must be True or False")
             problems += _required_problems(where, feature)
+            problems += _pending_problems(where, feature)
+            if isinstance(feature.on_while_set, str):
+                problems.append(f"{where} on_while_set: must be a tuple of paths, not the string "
+                                f"{feature.on_while_set!r}")
+            elif any(not isinstance(p, str) or not p for p in feature.on_while_set):
+                problems.append(f"{where} on_while_set: an empty or non-text path")
             for need in feature.roles:
                 if not need.setting:
                     problems.append(f"{where}: a role need with no setting")
@@ -348,6 +451,8 @@ class Manifest:
             for other in feature.requires:
                 if other not in self.features:
                     problems.append(f"{where}: requires unknown feature {other!r}")
+
+        problems += self._lock_problems()
 
         if not problems:
             cycle = self._find_cycle()
@@ -526,6 +631,93 @@ class Manifest:
         feature = self.features.get(key) if isinstance(key, str) else None
         return bool(getattr(feature, "per_target", False))
 
+    # -- settings locked while a master switch is off (2026-12-22, round E1) -----------
+
+    def lock_for(self, path: str) -> Optional[SettingsLock]:
+        """The first ``SettingsLock`` covering ``path`` (``SettingsLock.covers``), or None.
+        None for every path of a manifest that declares no ``locks``."""
+        for lock in self.locks:
+            if lock.covers(path):
+                return lock
+        return None
+
+    def lock_of_switch(self, switch: str) -> Optional[SettingsLock]:
+        """The ``SettingsLock`` whose master switch is ``switch``, or None."""
+        for lock in self.locks:
+            if lock.switch == switch:
+                return lock
+        return None
+
+    def lock_settings(self) -> list[str]:
+        """Every path the locks read (each lock's switch, then its settings), in
+        declaration order, without duplicates. Empty without ``locks``."""
+        paths: list[str] = []
+        for lock in self.locks:
+            paths.append(lock.switch)
+            paths += list(lock.settings)
+        return list(dict.fromkeys(paths))
+
+    def _lock_problems(self) -> list[str]:
+        """What is wrong with the ``locks`` declarations (empty when nothing)."""
+        problems: list[str] = []
+        if isinstance(self.locks, SettingsLock):
+            return ["locks: must be a tuple of SettingsLock, not one SettingsLock"]
+        switches = {s.path for f in self.features.values() if isinstance(f, Feature)
+                    for s in f.when if isinstance(s, Switch)}
+        seen: set[str] = set()
+        for lock in self.locks:
+            if not isinstance(lock, SettingsLock):
+                problems.append(f"locks: {lock!r} is not a SettingsLock")
+                continue
+            at = f"lock {lock.switch!r}"
+            if not isinstance(lock.switch, str) or not lock.switch:
+                problems.append("locks: a SettingsLock with no switch")
+                continue
+            if lock.switch not in switches:
+                problems.append(f"{at}: not a switch of any feature")
+            if lock.switch in seen:
+                problems.append(f"{at}: declared twice")
+            seen.add(lock.switch)
+            if not isinstance(lock.label, str) or not lock.label.strip():
+                problems.append(f"{at}: no label")
+            if isinstance(lock.settings, str) or not lock.settings:
+                problems.append(f"{at}: settings must be a non-empty tuple of paths")
+            elif any(not isinstance(p, str) or not p for p in lock.settings):
+                problems.append(f"{at}: an empty or non-text setting path")
+            elif any(p == lock.switch or lock.switch.startswith(p + ".") for p in lock.settings):
+                problems.append(f"{at}: its settings cover its own switch")
+            elif any("." not in p.strip(".") for p in lock.settings):
+                # Round E3 (2026-12-22): a whole section ("wyr") would lock the panel's
+                # pickers but never a dashboard save, which judges dotted settings only.
+                problems.append(f"{at}: a setting must be a dotted path (section.key), "
+                                f"not a whole section")
+            if lock.text:
+                try:
+                    lock.text.format(label="Feature")
+                except (KeyError, IndexError, ValueError) as exc:
+                    problems.append(f"{at}: text is not a template of ['label'] ({exc!r})")
+        problems += self._lock_overlaps()
+        return problems
+
+    def _lock_overlaps(self) -> list[str]:
+        """Settings two locks cover (round E3, 2026-12-22): ``lock_for`` answers with one
+        lock only, so a setting covered twice would follow the first and ignore the other."""
+        def _paths(lock) -> list[str]:
+            if not isinstance(lock, SettingsLock) or isinstance(lock.settings, str):
+                return []
+            return [p for p in lock.settings if isinstance(p, str) and p]
+
+        problems: list[str] = []
+        locks = list(self.locks)
+        for i, first in enumerate(locks):
+            for second in locks[i + 1:]:
+                for a in _paths(first):
+                    for b in _paths(second):
+                        if a == b or a.startswith(b + ".") or b.startswith(a + "."):
+                            problems.append(f"lock {first.switch!r} and lock {second.switch!r}: "
+                                            f"both cover {a if len(a) >= len(b) else b!r}")
+        return problems
+
 
 def ids_changed(before: Any, after: Any, ids_mode: str = "value") -> bool:
     """True when the ids stored in ``before`` and ``after`` differ as SETS (``read_ids``):
@@ -580,6 +772,26 @@ def _required_problems(where: str, feature: Any) -> list[str]:
     return problems
 
 
+def _pending_problems(where: str, feature: Any) -> list[str]:
+    """What is wrong with a feature's ``pending`` declarations (empty when nothing)."""
+    pending = feature.pending
+    if isinstance(pending, Pending):
+        return [f"{where} pending: must be a tuple of Pending, not one Pending"]
+    problems: list[str] = []
+    for item in pending:
+        if not isinstance(item, Pending):
+            problems.append(f"{where} pending: {item!r} is not a Pending")
+            continue
+        if isinstance(item.settings, str) or not item.settings or any(
+                not isinstance(p, str) or not p for p in item.settings):
+            problems.append(f"{where} pending: settings must be a non-empty tuple of paths")
+        if not isinstance(item.text, str) or not item.text.strip():
+            problems.append(f"{where} pending: a Pending with no text")
+        if item.ids not in ID_MODES:
+            problems.append(f"{where} pending: unknown ids mode {item.ids!r}")
+    return problems
+
+
 def _unknown(where: str, names: Iterable[str]) -> list[str]:
     if isinstance(names, str):
         return [f"{where}: permissions must be a tuple of names, not the string {names!r}"]
@@ -606,6 +818,32 @@ def read_path(doc: Any, path: str) -> Any:
         if current is None:
             return None
     return current
+
+
+def has_value(value: Any) -> bool:
+    """True when a stored setting holds a value (2026-12-22, ``Feature.on_while_set``).
+    Never raises.
+
+    - None, False and 0: no value;
+    - text: a value unless blank (only whitespace);
+    - a list, tuple, set or dict: a value when any element (a dict's values) has one, so
+      ``[]``, ``[None]`` and ``{"a": None}`` are unset;
+    - anything else (True, a nonzero number, an object): a value.
+    """
+    try:
+        if value is None or value is False:
+            return False
+        if isinstance(value, str):
+            return bool(value.strip())
+        if isinstance(value, Mapping):
+            return any(has_value(v) for v in value.values())
+        if isinstance(value, (list, tuple, set, frozenset)):
+            return any(has_value(v) for v in value)
+        if isinstance(value, (int, float)):
+            return value != 0
+        return True
+    except Exception:
+        return False
 
 
 def _as_id(raw: Any) -> Optional[str]:

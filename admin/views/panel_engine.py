@@ -422,10 +422,40 @@ class PanelNode:
     #   nothing), with the Grant permissions link; a save that leaves it off closes the
     #   incidents of the features it switched off. Needs no permission_feature. Without
     #   it (the default) nothing changes.
+    #   On a toggled ``menu`` WITHOUT a permission_feature (round E3, 2026-12-22,
+    #   opt-in): the menu's Enable / Disable sets that switch, and the press is judged
+    #   exactly like the option (``switch_path_refusal``: every feature it starts, and
+    #   the readiness note before the press with ``PERMISSION_READINESS``); Disable
+    #   closes the incidents of every feature it switched off. TheCodex's New Members
+    #   menu, whose Processing switch was an option until then.
     permission_feature: Optional[str] = None
     permission_setting: Optional[str] = None
     permission_incident_features: tuple[str, ...] = ()
     permission_switch: Optional[str] = None
+
+    # Round E1 (2026-12-22, owner rulings; opt-in, the defaults change nothing).
+    #
+    # permission_lock: (menu) the dotted path of a manifest master switch that has a
+    #   ``SettingsLock`` (``Manifest(locks=)``). While that switch is off, every child of
+    #   this menu that holds a setting is locked (the engine's lock icon, the lock text
+    #   when picked, and a picker save refused as a backstop): pickers, text inputs,
+    #   uploads, editors, and an ``action`` that ``counts_as_setting``. Round E3
+    #   (2026-12-22, "no dead ends"): a covered child that still holds something to take
+    #   back (an on/off option that is on, a stored value with a Clear, a map with
+    #   entries) stays OPEN with a "you can still switch it off / clear it" line, and
+    #   only setting something new is refused at its save. Never locked: a
+    #   child whose ``permission_switch`` is the master switch itself (the switch, or a
+    #   bespoke flow holding it), a ``menu`` child (navigation; a sub-menu names its own
+    #   ``permission_lock``), and every other ``action`` or list (status, tests, browsing).
+    #   Needs the bot's manifest, ``PERMISSION_VALUES`` and the core; without them, or
+    #   None, nothing is locked by it. On an ``action`` node, ``permission_switch`` may
+    #   name the switch its flow holds, so a locking menu leaves it reachable.
+    # permission_pending: (menu) manifest features whose ``Pending`` notes ("Pick a
+    #   Greeting Channel: no greeting is posted until one is set.") this page shows while
+    #   they are on, besides its own ``permission_feature``'s, which a bot opted in with
+    #   ``PERMISSION_READINESS`` always gets. Empty: only the page's own feature's.
+    permission_lock: Optional[str] = None
+    permission_pending: tuple[str, ...] = ()
 
 
 @dataclass
@@ -693,6 +723,8 @@ def build_menu_view(
     permission_warning: str | None = None,
     permission_grant_url: str | None = None,
     permission_notices: list[tuple[str, str | None]] | None = None,
+    toggle_disabled: bool = False,
+    lock_descriptions: dict[str, str] | None = None,
 ) -> discord.ui.LayoutView:
     """Build an overview menu view for a PanelNode with kind="menu".
 
@@ -736,6 +768,19 @@ def build_menu_view(
                          "Missing permissions" note as a notice block of its own,
                          with a Grant permissions link button when ``link_url`` is
                          set. None or empty (the default) draws nothing.
+        toggle_disabled: (round E1, 2026-12-22) True draws the Enable button
+                         disabled: the bot cannot honour the switch yet, and the
+                         page's "Missing permissions" note says why, before any
+                         press. Never applied to Disable (a switch that is on can
+                         always be switched off). False (the default) draws the
+                         button as before.
+        lock_descriptions: (round E3, 2026-12-22; round E1 had one text for every
+                         locked child) ``{child key: description}`` for the children
+                         a ``permission_lock`` covers: the lock's line for a locked
+                         child, a "you can still switch it off / clear it" line for
+                         one left open. Any other locked child keeps "Locked -
+                         configure prerequisite first". None (the default) changes
+                         nothing.
     """
     builder = AdminLayoutBuilder()
     _locked = locked_keys or set()
@@ -799,6 +844,7 @@ def build_menu_view(
                 label="Disable" if toggle_state else "Enable",
                 style=discord.ButtonStyle.danger if toggle_state else discord.ButtonStyle.success,
                 custom_id=cid("editor", "toggle", node.key),
+                disabled=bool(toggle_disabled) and not toggle_state,
             )
             toggle_btn.callback = on_toggle
             row.add_item(toggle_btn)
@@ -855,7 +901,9 @@ def build_menu_view(
                     label=f"\U0001f512 {child_label}" if key in _locked else child_label,
                     value=key,
                     description=(
-                        "Locked - configure prerequisite first"
+                        (lock_descriptions[key][:100])
+                        if lock_descriptions and key in lock_descriptions
+                        else ("Locked - configure prerequisite first"[:100])
                         if key in _locked
                         else _option_summary(child, summary_map.get(key, []), guild)
                     ),

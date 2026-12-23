@@ -63,9 +63,18 @@ from .permission_checks import (
     feature_switch_on_refusal,
     grant_permissions_url,
     join_permission_problems,
+    LOCKED_TITLE,
+    lock_descriptions,
+    lock_reason_for,
+    lock_save_refusal,
+    locked_child_keys,
+    menu_switch_refusal,
+    toggle_lock_refusal,
+    toggle_lock_text,
     needs_attention_text,
     node_feature,
     permission_grant_links_enabled,
+    readiness_note,
     related_incident_notices,
     required_clear_notice,
     required_clear_switch_offs,
@@ -547,10 +556,7 @@ class AdminCog(commands.Cog):
             if child_key in locked:
                 new_locked = await self._compute_locked_keys(MAIN_PANEL, guild.id)
                 if child_key in new_locked:
-                    reason = MAIN_PANEL.lock_reason or (
-                        "Required settings must be configured before "
-                        "accessing this option."
-                    )
+                    reason = await self._lock_reason(MAIN_PANEL, child_key, guild.id)
                     notice = build_notice_layout("Setting Locked", reason)
                     # Answer first: the refusal redraws message 1 in place.
                     await self._ack(sel_interaction, f"{child_key} (locked)")
@@ -743,10 +749,7 @@ class AdminCog(commands.Cog):
                 await self._ack(child_interaction, f"{child_key} (locked)")
                 new_locked = await self._compute_locked_keys(category_node, guild.id)
                 if child_key in new_locked:
-                    reason = category_node.lock_reason or (
-                        "Required settings must be configured before "
-                        "accessing this option."
-                    )
+                    reason = await self._lock_reason(category_node, child_key, guild.id)
                     notice = build_notice_layout("Setting Locked", reason)
                     await _redraw_category(child_interaction)
                     await child_interaction.followup.send(view=notice, ephemeral=True)
@@ -1124,10 +1127,7 @@ class AdminCog(commands.Cog):
                 await self._ack(sel_interaction, f"{child_key} (locked)")
                 new_locked = await self._compute_locked_keys(node, guild.id)
                 if child_key in new_locked:
-                    reason = node.lock_reason or (
-                        "Required settings must be configured before "
-                        "accessing this option."
-                    )
+                    reason = await self._lock_reason(node, child_key, guild.id)
                     notice = build_notice_layout("Setting Locked", reason)
                     await _redraw_menu(sel_interaction)
                     await sel_interaction.followup.send(view=notice, ephemeral=True)
@@ -1400,6 +1400,16 @@ class AdminCog(commands.Cog):
                     await _refuse(denied_view)
                     return
 
+            # Round E1 (2026-12-22, opt-in): a setting its menu's ``permission_lock``
+            # covers is refused while the master switch is off (a screen opened before
+            # the switch went off). Nothing is read for a menu without the field.
+            # Round E3: never a reduction (an option saved Off, fewer picks), so a
+            # setting saved earlier can always be taken back.
+            locked_view = await lock_save_refusal(node, parent_node, guild, list(values))
+            if locked_view is not None:
+                await _refuse(locked_view)
+                return
+
             # Premium value check
             if node.premium_values and not await self._is_premium(guild.id):
                 blocked = [v for v in values if str(v) in node.premium_values]
@@ -1558,6 +1568,12 @@ class AdminCog(commands.Cog):
                     if denied_view is not None:
                         await clear_interaction.followup.send(view=denied_view, ephemeral=True)
                         return
+                # The lock never refuses a Clear (round E3, "no dead ends"); the call
+                # keeps the backstop on this write path for any later rule.
+                locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
+                if locked_view is not None:
+                    await clear_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
                 old_vals = list(await node.get_values(guild.id)) if node.get_values else []
                 success = await node.clear_values(guild.id)
                 if success:
@@ -1675,6 +1691,12 @@ class AdminCog(commands.Cog):
                     if denied_view is not None:
                         await mi.response.send_message(view=denied_view, ephemeral=True)
                         return
+                # Round E3: a Create is a new value, refused while a lock holds, before
+                # anything is created (a form opened before the switch went off).
+                locked_view = await lock_save_refusal(node, parent_node, guild)
+                if locked_view is not None:
+                    await mi.response.send_message(view=locked_view, ephemeral=True)
+                    return
                 if not self._check_cooldown(mi.user.id, node.key, guild.id):
                     await mi.response.send_message(
                         view=_create_retry_layout(
@@ -1972,6 +1994,13 @@ class AdminCog(commands.Cog):
 
             old_vals = list(await node.get_values(guild.id)) if node.get_values else []
             cleared = not value and node.clear_values
+            # Round E3: the lock's backstop on this write path (an emptied field is a
+            # clear and always goes through; new text is refused while the lock holds).
+            locked_view = await lock_save_refusal(node, parent_node, guild, [value],
+                                                  clearing=bool(cleared))
+            if locked_view is not None:
+                await modal_interaction.followup.send(view=locked_view, ephemeral=True)
+                return
             try:
                 if cleared:
                     success = await node.clear_values(guild.id)
@@ -2044,6 +2073,11 @@ class AdminCog(commands.Cog):
                     )
                     return
                 await clear_interaction.response.defer(ephemeral=True)
+                # Round E3: a Clear is never refused by a lock (the backstop's rule A).
+                locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
+                if locked_view is not None:
+                    await clear_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
                 old_vals = list(await node.get_values(guild.id)) if node.get_values else []
                 success = await node.clear_values(guild.id)
                 if success:
@@ -2093,6 +2127,11 @@ class AdminCog(commands.Cog):
                 return
 
             await modal_interaction.response.defer(ephemeral=True)
+            # Round E3: the lock's backstop on this write path.
+            locked_view = await lock_save_refusal(node, parent_node, guild, [val1, val2])
+            if locked_view is not None:
+                await modal_interaction.followup.send(view=locked_view, ephemeral=True)
+                return
             old_vals = list(await node.get_values(guild.id)) if node.get_values else []
             success = await node.set_values(guild.id, [val1, val2])
             if success:
@@ -2160,6 +2199,13 @@ class AdminCog(commands.Cog):
                 )
                 return
             await modal_interaction.response.defer(ephemeral=True)
+
+            # Round E3: an upload is new content, refused while a lock holds (the
+            # backstop on this write path; a screen opened before the switch went off).
+            locked_view = await lock_save_refusal(node, parent_node, guild)
+            if locked_view is not None:
+                await modal_interaction.followup.send(view=locked_view, ephemeral=True)
+                return
 
             # Upload contract: the engine reads the attachment and hands set_values the
             # decoded UTF-8 text (str) -- never the raw discord.Attachment. When the node
@@ -2267,6 +2313,11 @@ class AdminCog(commands.Cog):
                     )
                     return
                 await clear_interaction.response.defer(ephemeral=True)
+                # Round E3: a Clear is never refused by a lock (the backstop's rule A).
+                locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
+                if locked_view is not None:
+                    await clear_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
                 success = await node.clear_values(guild.id)
                 if success:
                     self._invalidate_guild_caches(guild.id)
@@ -2492,6 +2543,13 @@ class AdminCog(commands.Cog):
                 )
                 return
             await resp_interaction.response.defer(ephemeral=True)
+
+            # Round E3: an added or edited entry is a change, refused while a lock holds
+            # (removing one never is, see on_remove).
+            locked_view = await lock_save_refusal(node, parent_node, guild)
+            if locked_view is not None:
+                await _refuse_entry(resp_interaction, ui_interaction, locked_view)
+                return
 
             current = await fetch_current()
             if (
@@ -2774,6 +2832,11 @@ class AdminCog(commands.Cog):
                 )
                 return
             await remove_interaction.response.defer(ephemeral=True)
+            # Round E3: removing an entry is a reduction, never refused by a lock.
+            locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
+            if locked_view is not None:
+                await remove_interaction.followup.send(view=locked_view, ephemeral=True)
+                return
             old_map = await fetch_current()
             success = await node.dict_remove_value(guild.id, target_key) if node.dict_remove_value else False
             if success:
@@ -3091,6 +3154,11 @@ class AdminCog(commands.Cog):
                 )
                 return
             await pick_interaction.response.defer(ephemeral=True)
+            # Round E3: the lock's backstop on this write path.
+            locked_view = await lock_save_refusal(node, parent_node, guild, [value])
+            if locked_view is not None:
+                await pick_interaction.followup.send(view=locked_view, ephemeral=True)
+                return
             old_vals = list(await node.get_values(guild.id)) if node.get_values else []
             save_crashed = False
             try:
@@ -3176,6 +3244,11 @@ class AdminCog(commands.Cog):
                     )
                     return
                 await modal_interaction.response.defer(ephemeral=True)
+                # Round E3: an emptied field is a clear, never refused by a lock.
+                locked_view = await lock_save_refusal(child, parent_menu, guild, clearing=True)
+                if locked_view is not None:
+                    await modal_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
                 old_vals = list(await child.get_values(guild.id)) if child.get_values else []
                 success = await child.clear_values(guild.id)
                 if success:
@@ -3207,6 +3280,12 @@ class AdminCog(commands.Cog):
                     )
                     return
                 await modal_interaction.response.defer(ephemeral=True)
+                # Round E3: the lock's backstop on this write path (a form opened while
+                # the feature was on and sent after it was switched off).
+                locked_view = await lock_save_refusal(child, parent_menu, guild, [value])
+                if locked_view is not None:
+                    await modal_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
                 old_vals = list(await child.get_values(guild.id)) if child.get_values else []
                 try:
                     success = await child.set_values(guild.id, [value])
@@ -3502,10 +3581,29 @@ class AdminCog(commands.Cog):
         return 0
 
     async def _compute_locked_keys(self, node: PanelNode, guild_id: int) -> set[str]:
-        """Compute which children of a menu node should be locked."""
+        """Compute which children of a menu node should be locked: the node's own
+        ``locked_children``, plus (round E1, 2026-12-22, opt-in) the children its
+        ``permission_lock`` covers while that master switch is off
+        (``locked_child_keys``; nothing is read for a node without the field)."""
+        locked: set[str] = set()
         if node.locked_children:
-            return await node.locked_children(guild_id)
-        return set()
+            locked = set(await node.locked_children(guild_id))
+        if getattr(node, "permission_lock", None):
+            locked |= await locked_child_keys(node, guild_id)
+        return locked
+
+    @staticmethod
+    async def _lock_reason(node: PanelNode, child_key: str, guild_id: int) -> str:
+        """The notice text for a locked child: its ``permission_lock`` text when that lock
+        covers it (round E1), else the node's ``lock_reason`` or the engine's default."""
+        if getattr(node, "permission_lock", None):
+            reason = await lock_reason_for(node, child_key, guild_id)
+            if reason:
+                return reason
+        return node.lock_reason or (
+            "Required settings must be configured before "
+            "accessing this option."
+        )
 
     # -- Helpers ---------------------------------------------------------------
 
@@ -3586,7 +3684,14 @@ class AdminCog(commands.Cog):
         A menu whose ``permission_feature`` the bot's permission manifest declares
         is checked through the manifest instead (``feature_switch_on_refusal``:
         the core's text and the Grant permissions link); its
-        ``enforce_permissions`` is then not read."""
+        ``enforce_permissions`` is then not read.
+
+        Round E3 (2026-12-22, opt-in, both read the manifest only): switching ON a
+        toggle whose switch a ``SettingsLock`` covers is refused "Setting Locked" while
+        that lock's master switch is off (``toggle_lock_refusal``, the dashboard's
+        rule; switching off is never refused), and a menu whose Enable sets its own
+        ``permission_switch`` (no feature) is judged as that switch's option was
+        (``menu_switch_refusal``)."""
         if node.toggle_guard is not None:
             try:
                 reason = await node.toggle_guard(guild.id, new_state)
@@ -3597,11 +3702,19 @@ class AdminCog(commands.Cog):
                 )
             if reason:
                 return build_notice_layout("Cannot Enable" if new_state else "Cannot Disable", reason)
+        if new_state:
+            locked = await toggle_lock_refusal(node, guild)
+            if locked is not None:
+                return locked
         feature = node_feature(node)
         if feature is not None:
             if not new_state:
                 return None
             return await feature_switch_on_refusal(self, node, feature, guild)
+        if new_state and getattr(node, "permission_switch", None) and node.kind == "menu":
+            refusal = await menu_switch_refusal(self, node, guild)
+            if refusal is not None:
+                return refusal
         if new_state and node.enforce_permissions:
             try:
                 problems = await feature_permission_problems(node, guild)
@@ -3654,6 +3767,37 @@ class AdminCog(commands.Cog):
         features' open incidents as ``permission_notices``
         (``related_incident_notices``, 2026-12-21); without the field nothing more
         is read or drawn."""
+        # Through the class: callers (and tests) may pass a stand-in for ``self``.
+        note = await AdminCog._older_permission_note(self, node, guild, toggle_state)
+        # Round E1 (2026-12-22, opt-in): readiness before the press and pending notes
+        # (``PERMISSION_READINESS``), and the lock's own dropdown words
+        # (``permission_lock``). Without either the note is exactly the older one.
+        # Round E3: the words are per child the lock covers (``lock_descriptions``), so
+        # a child locked by the older ``locked_children`` keeps its own, and one that
+        # can still be switched off or cleared says so.
+        if getattr(node, "permission_lock", None):
+            descriptions = await lock_descriptions(node, guild.id)
+            if descriptions:
+                note["lock_descriptions"] = descriptions
+            locked = await locked_child_keys(node, guild.id)
+        else:
+            locked = set()
+        note = await readiness_note(self, node, guild, toggle_state, note, locked=locked)
+        # Round E3: a toggle whose switch a lock covers is greyed out while off and
+        # locked, with the lock line under the page (the press is refused the same way).
+        if toggle_state is False and node.toggle_set is not None:
+            lock_text = await toggle_lock_text(node, guild.id)
+            if lock_text is not None:
+                note = dict(note)
+                note["toggle_disabled"] = True
+                note["permission_notices"] = [*(note.get("permission_notices") or []),
+                                              (f"**{LOCKED_TITLE}**\n\n{lock_text}", None)]
+        return note
+
+    async def _older_permission_note(
+        self, node: PanelNode, guild: discord.Guild, toggle_state: bool | None,
+    ) -> dict:
+        """The page note before round E1 (``_permission_note``'s first step)."""
         feature = node_feature(node)
         if feature is not None:
             return await feature_page_note(self, node, feature, guild, toggle_state)

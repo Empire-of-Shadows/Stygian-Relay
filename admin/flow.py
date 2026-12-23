@@ -51,12 +51,17 @@ import discord
 
 from .auth import ensure_panel_access
 from .permission_checks import (
+    FEATURE_INCIDENT_TITLE,
+    PENDING_TITLE,
     clear_setting_change_incidents,
     clear_switch_off_incidents,
     cog_client_id,
+    feature_pending_texts,
     feature_verdict,
     grant_permissions_url,
     permission_grant_links_enabled,
+    setting_lock_text,
+    switch_ready_block,
     verdict_grant_link,
     verdict_notice,
     with_grant_sentence,
@@ -237,6 +242,53 @@ class PanelFlow:
         ``keep_incident_when_off``), as an engine switch save does. Nothing when ``value``
         is on. Returns the keys; never raises."""
         return await clear_switch_off_incidents(self.guild, path, value)
+
+    # -- round E1: readiness, locks and pending notes (2026-12-22, opt-in) ------
+
+    async def ready_block(self, path: str) -> Optional[tuple[str, Optional[str]]]:
+        """``(text, grant link or None)`` when the manifest switch at ``path`` cannot be
+        switched on now, judged before the press (the core's ``evaluate_switch_ready``),
+        for a screen that greys out its Enable button and shows why. None when it can, or
+        when the bot did not opt in with ``PERMISSION_READINESS``."""
+        return await switch_ready_block(self.cog, path, self.guild)
+
+    async def lock_text(self, setting: str, *, fail_closed: bool = False) -> Optional[str]:
+        """The lock text when a manifest ``SettingsLock`` covers ``setting`` and its master
+        switch is off, else None (``setting_lock_text``): a screen disables its picker and
+        a handler refuses the write (``fail_closed=True`` there)."""
+        return await setting_lock_text(setting, self.guild.id, fail_closed=fail_closed)
+
+    async def pending_texts(self, feature_key: str) -> list[str]:
+        """What the switched-on feature still waits for (its manifest ``Pending`` notes),
+        empty when nothing or when the bot did not opt in."""
+        return await feature_pending_texts(feature_key, self.guild)
+
+    async def readiness_notices(self, path: str, *, is_on: bool,
+                                feature_key: Optional[str] = None,
+                                ) -> tuple[bool, list[tuple[str, Optional[str]]]]:
+        """``(enable_disabled, blocks)`` for a screen that draws its own Enable button and
+        notes (round E1, 2026-12-22), as a menu page draws them (``readiness_note``):
+
+        - while the switch at ``path`` is OFF and the bot cannot honour it
+          (``ready_block``), the Enable button is greyed out (True) and a "Missing
+          permissions" block carries the reason and its Grant permissions link;
+        - the ``Pending`` notes of ``feature_key`` (only while it is on), each a "Still to
+          set up" block.
+
+        ``(False, [])`` for a bot that did not opt in with ``PERMISSION_READINESS``. Draw
+        the blocks with ``views.base.notice_blocks``. The press itself is still refused as
+        before (``verdict_for`` / ``refuse``)."""
+        blocks: list[tuple[str, Optional[str]]] = []
+        disabled = False
+        if not is_on:
+            ready = await self.ready_block(path)
+            if ready is not None:
+                disabled = True
+                blocks.append((f"**{FEATURE_INCIDENT_TITLE}**\n\n{ready[0]}", ready[1]))
+        if feature_key:
+            blocks += [(f"**{PENDING_TITLE}**\n\n{text}", None)
+                       for text in dict.fromkeys(await self.pending_texts(feature_key))]
+        return disabled, blocks
 
     # -- write gating & bookkeeping -----------------------------------------
 

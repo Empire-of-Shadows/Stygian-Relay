@@ -228,3 +228,135 @@ export function incidentsDetail(response: PermissionIncidentsResponse | null | u
   if (problems.length === 0) return null;
   return { message: INCIDENTS_MESSAGE, problems, warnings: [], grant_url: asGrantUrl(response.grant_url) };
 }
+
+// -- Round E1 (2026-12-22): readiness before the press, locked settings -------------------
+
+/** One switch's readiness (`GET /api/guilds/{id}/switch-readiness`, engine
+ *  `add_switch_readiness_route`): whether the bot could honour it if it were switched on
+ *  now, and if not what it lacks, in the panel's words. */
+export interface SwitchReadinessEntry {
+  ready: boolean;
+  problems: PermissionProblemItem[];
+  /** Discord's authorize page granting what a grant fixes, or null. */
+  grant_url: string | null;
+  /** Round E3 (2026-12-22): false when the check could not run (an entry then reads
+   *  ready, and `problems` say what could not be checked). True when absent. */
+  checked: boolean;
+  /** Round E3: the SAVED settings that keep the switch from being ready, each with its
+   *  way out ("switch_off" or "clear"), which a lock never refuses. */
+  causes: ReadyCause[];
+}
+
+/** A saved setting that keeps a switch from being ready (engine `switch_ready_causes`). */
+export interface ReadyCause {
+  setting: string;
+  label: string;
+  action: "switch_off" | "clear";
+  /** The plain sentence for the admin. */
+  text: string;
+}
+
+/** The readiness answer: every switch path of the bot's manifest. */
+export interface SwitchReadinessResponse {
+  switches: Record<string, SwitchReadinessEntry>;
+}
+
+/** The heading over a switch that cannot be switched on yet. */
+export const NOT_READY_MESSAGE = "This cannot be switched on yet.";
+
+/** The heading over a switch whose check could not run (round E3): it is not greyed out,
+ *  and the save checks it again. */
+export const NOT_CHECKED_MESSAGE =
+  "The bot could not check this switch just now. Saving it checks again.";
+
+/** A way out of a locked section (round E3, "no dead ends"): what the button says. */
+export function reductionLabel(label: string, action: "switch_off" | "clear"): string {
+  return action === "switch_off" ? `Switch ${label} off` : `Clear ${label}`;
+}
+
+/** The one line over a feature's settings while the feature is off (the core's
+ *  `manifest.LOCKED_TEXT`, with the label plain). */
+export const LOCKED_TEXT = "Switch {label} on first to change its settings.";
+
+/** `LOCKED_TEXT` for one feature. */
+export function lockedText(label: string): string {
+  return LOCKED_TEXT.replace("{label}", label);
+}
+
+/**
+ * A readiness answer read defensively: entries that are not records, or whose `ready` is
+ * not a boolean, are dropped; a grant link that is not Discord's authorize page is dropped.
+ * Null when the value is not an answer at all.
+ */
+export function asSwitchReadiness(value: unknown): SwitchReadinessResponse | null {
+  if (!isRecord(value) || !isRecord(value.switches)) return null;
+  const switches: Record<string, SwitchReadinessEntry> = {};
+  for (const [path, raw] of Object.entries(value.switches)) {
+    if (!isRecord(raw) || typeof raw.ready !== "boolean") continue;
+    switches[path] = {
+      ready: raw.ready,
+      problems: asItems(raw.problems),
+      grant_url: asGrantUrl(raw.grant_url),
+      checked: raw.checked !== false,
+      causes: asCauses(raw.causes),
+    };
+  }
+  return { switches };
+}
+
+function asCauses(value: unknown): ReadyCause[] {
+  if (!Array.isArray(value)) return [];
+  const out: ReadyCause[] = [];
+  for (const raw of value) {
+    if (!isRecord(raw)) continue;
+    const action = raw.action === "switch_off" || raw.action === "clear" ? raw.action : null;
+    if (action === null || typeof raw.text !== "string" || typeof raw.setting !== "string") continue;
+    out.push({ setting: raw.setting, label: typeof raw.label === "string" ? raw.label : raw.setting,
+               action, text: raw.text });
+  }
+  return out;
+}
+
+/** True when `path` is known and ready, or not in the answer at all (nothing to hold back).
+ *  An entry whose check could not run (`checked: false`) reads ready (round E3). */
+export function switchReady(readiness: SwitchReadinessResponse | null | undefined, path: string): boolean {
+  const entry = readiness?.switches?.[path];
+  return !entry || entry.ready || entry.checked === false || entry.problems.length === 0;
+}
+
+/**
+ * Why the switch at `path` must stay greyed out, as a detail `PermissionProblem` shows, or
+ * null. Never for a switch that is ON (`isOn`): the admin must always be able to switch it
+ * off. Null too when the answer is missing or the switch is ready. Since round E3 the
+ * saved settings that cause it follow the problems, one line each, naming the setting
+ * and its way out.
+ */
+export function switchBlocked(
+  readiness: SwitchReadinessResponse | null | undefined,
+  path: string,
+  isOn: boolean,
+): PermissionDetail | null {
+  if (isOn || switchReady(readiness, path)) return null;
+  const entry = readiness!.switches[path];
+  const causes: PermissionProblemItem[] = (entry.causes ?? []).map((cause) => ({
+    text: cause.text, missing: [], fixable_by_grant: false, setting: cause.setting,
+  }));
+  return { message: NOT_READY_MESSAGE, problems: [...entry.problems, ...causes], warnings: [],
+           grant_url: entry.grant_url };
+}
+
+/**
+ * Round E3 (2026-12-22): the note for a switch whose check could not run, or null. The
+ * switch is not greyed out (a page never holds a switch back because the check could not
+ * run); the note says so, as a warning, with nothing to grant. Null for a switch that is
+ * ON, for one that was checked, and when there is no answer.
+ */
+export function switchUnchecked(
+  readiness: SwitchReadinessResponse | null | undefined,
+  path: string,
+  isOn: boolean,
+): PermissionDetail | null {
+  const entry = readiness?.switches?.[path];
+  if (isOn || !entry || entry.checked !== false) return null;
+  return { message: NOT_CHECKED_MESSAGE, problems: [], warnings: entry.problems, grant_url: null };
+}

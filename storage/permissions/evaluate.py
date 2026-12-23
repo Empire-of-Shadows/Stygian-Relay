@@ -38,7 +38,9 @@ from dataclasses import dataclass, field
 from typing import Any, Iterable, Literal, Mapping, Optional, Protocol, Sequence
 
 from .bits import bits_of, display, has, raw_has
-from .manifest import ChannelNeed, Feature, Manifest, RoleNeed, Switch, read_ids
+from .manifest import (
+    ChannelNeed, Feature, Manifest, RoleNeed, SettingsLock, Switch, has_value, read_ids,
+)
 
 #: "setting" (2026-12-21): a ``Required`` setting left unset (``evaluate_required``);
 #: no permission fixes it, an admin picking the setting does.
@@ -847,20 +849,23 @@ def evaluate_switch_path_on(manifest: Manifest, path: str,
         facts:      What Discord says about the server.
 
     Only off to on is checked (``evaluate_switch_on``'s rule): the switch read as
-    ``Manifest.path_switch(path)``, against what is stored. Then every feature the switch
-    starts is evaluated with ``path`` on and every other setting as stored, so a feature
-    whose other switches are off needs nothing; a ``rechecked_by`` feature with no
+    ``Manifest.path_switch(path)``, against what is stored. Then the switch is judged
+    exactly as readiness judges it before the press (``evaluate_switch_ready``, round E3,
+    2026-12-22, owner rule "a switch is judged on its own needs even while its master is
+    off"): every feature the switch starts is evaluated with ``path`` on; a feature whose
+    OWN switch ``path`` is (the last of its ``when``) is judged with its earlier switches
+    on too, so a sub-switch saved on while its master is off is refused for its own needs,
+    as its readiness note said; every other feature keeps its other switches as stored,
+    so one whose other switches are off needs nothing; a ``rechecked_by`` feature with no
     switch of its own is evaluated whole. The verdicts are merged in manifest order, each
-    text once (``Verdict.merge``). An empty verdict otherwise."""
+    text once (``Verdict.merge``). An empty verdict otherwise. For a feature with one
+    switch this is exactly the older check."""
     manifest.ensure_valid()
     switch = manifest.path_switch(path)
     old = dict(old_values or {})
     if not switch.is_on(new_value) or switch.is_on(old.get(path)):
         return Verdict()
-    merged = dict(old)
-    merged[path] = switch.on[0]
-    return Verdict.merge(*(evaluate(manifest, key, merged, facts)
-                           for key in manifest.switch_check_features(path)))
+    return evaluate_switch_ready(manifest, path, old, facts)
 
 
 def switch_path_settings(manifest: Manifest, path: str) -> list[str]:
@@ -875,6 +880,344 @@ def switch_path_settings(manifest: Manifest, path: str) -> list[str]:
     for feature in manifest.features.values():
         paths += [r.setting for r in feature.required if path in r.switches]
     return list(dict.fromkeys(paths))
+
+
+# -- Readiness, locks and pending notes (2026-12-22, round E1) --------------------------
+
+
+def evaluate_switch_ready(manifest: Manifest, path: str, values: Optional[Mapping[str, Any]],
+                          facts: Facts) -> Verdict:
+    """Whether the switch at ``path`` could be switched on NOW, judged before anyone presses
+    it (2026-12-22, round E1, owner ruling: an active system that grays out a switch the bot
+    cannot honour, with what is missing beside it).
+
+    Inputs:
+        manifest: The bot's manifest (validated once, on first use).
+        path:     A switch path (``when`` switch or ``rechecked_by`` path).
+        values:   dotted path -> stored value, for ``path`` and every setting of the
+                  features it starts (``switch_path_settings`` lists them).
+        facts:    What Discord says about the server.
+
+    Judged "as if switched on" whatever is stored, with the same evaluation a switch going
+    on gets (``evaluate``): every feature the switch starts
+    (``Manifest.switch_check_features``) is evaluated with ``path`` on. A feature whose
+    OWN switch ``path`` is (the last of its ``when``, the manifest convention) is judged
+    with its earlier switches on too, so a sub-switch is judged on its own needs while its
+    master switch is off (TheCodex's Auto-Kick on Kick Members while New Members Processing
+    is off); for any other feature the other switches stay as stored, so a master switch
+    needs only what its switched-on extensions need. Server-wide needs always count; a
+    channel, category or role need counts only when its setting holds a value (an unset
+    setting is not judged, as everywhere in the core).
+
+    Permission needs only: a ``Required`` setting is not part of it (that stays the refusal
+    at the press, ``evaluate_required``), since it is fixed on the same page by picking the
+    setting, not by a grant. The verdicts are merged in manifest order, each text once.
+
+    The press agrees with it (round E3, 2026-12-22): ``evaluate_switch_path_on`` is this
+    judgement gated on off to on, so a switch whose readiness note says it cannot be
+    switched on is refused at the press for the same reasons, and one that is ready is
+    never refused for a permission."""
+    return Verdict.merge(*(verdict for _key, verdict in _ready_parts(manifest, path, values, facts)))
+
+
+def _ready_parts(manifest: Manifest, path: str, values: Optional[Mapping[str, Any]],
+                 facts: Facts) -> list[tuple[str, Verdict]]:
+    """``evaluate_switch_ready``'s verdict per feature the switch starts, before they are
+    merged: ``(feature key, verdict)`` in manifest order."""
+    manifest.ensure_valid()
+    switch = manifest.path_switch(path)
+    merged = dict(values or {})
+    merged[path] = switch.on[0]
+    parts: list[tuple[str, Verdict]] = []
+    for key in manifest.switch_check_features(path):
+        feature = manifest.feature(key)
+        judged = merged
+        if feature.when and feature.when[-1].path == path:
+            judged = dict(merged)
+            for own in feature.when:
+                judged[own.path] = own.on[0]
+        parts.append((key, evaluate(manifest, key, judged, facts)))
+    return parts
+
+
+#: What the admin reads beside a switch that is not ready because of something already
+#: saved (round E3, 2026-12-22, "no dead ends"): ``{label}`` names the saved setting.
+READY_CAUSE_TEXTS = {
+    "switch_off": "This comes from {label}, which is switched on: switch it off, or fix the "
+                  "problem above.",
+    "clear": "This comes from the {label} that is set: clear it, or fix the problem above.",
+}
+
+
+@dataclass(frozen=True)
+class ReadyCause:
+    """A saved setting that keeps a switch from being ready (``switch_ready_causes``):
+    ``setting`` its dotted path, ``label`` what the admin knows it as, ``action``
+    "switch_off" (a sub-switch that is on) or "clear" (a channel, role or text that is
+    set). Either way out is always open while the feature is off: a lock never refuses a
+    reduction (``evaluate_locks``)."""
+
+    setting: str
+    label: str
+    action: str
+
+    def text(self, *, bold: bool = True) -> str:
+        """The sentence for the admin, the label in bold for the panel, plain for a page."""
+        mark = "**" if bold else ""
+        return READY_CAUSE_TEXTS[self.action].format(label=f"{mark}{self.label}{mark}")
+
+
+def _need_label(manifest: Manifest, setting: str) -> str:
+    """The label of the channel or role need reading ``setting``, else the setting path."""
+    for feature in manifest.features.values():
+        for need in (*feature.channels, *feature.roles):
+            if need.setting == setting and getattr(need, "label", ""):
+                return need.label
+    return setting
+
+
+def switch_ready_causes(manifest: Manifest, path: str, values: Optional[Mapping[str, Any]],
+                        facts: Facts) -> list[ReadyCause]:
+    """The SAVED settings that keep the switch at ``path`` from being ready (round E3,
+    2026-12-22, "no dead ends": a master switch greyed out because of a setting saved
+    earlier must say which setting, so the admin knows they may either grant what is
+    missing or take that setting back, which a lock always allows).
+
+    For each problem ``evaluate_switch_ready`` finds, per feature the switch starts:
+
+    - a problem about a channel or role setting that holds a value: "clear" that setting
+      (its need's label);
+    - a server-wide problem of a feature whose own switch is another switch that is
+      saved on (a sub-switch such as Auto-Kick New Accounts under New Members Processing):
+      "switch_off" that switch (the feature's label);
+    - a server-wide problem of a feature that is on while a setting is set
+      (``Feature.on_while_set``): "clear" the first such setting that holds a value.
+
+    A problem of the switch's own needs (its own server permissions) has no saved cause:
+    only a grant fixes it. In order, each setting once. Empty when the switch is ready."""
+    values = dict(values or {})
+    causes: dict[str, ReadyCause] = {}
+    for key, verdict in _ready_parts(manifest, path, values, facts):
+        feature = manifest.feature(key)
+        for problem in verdict.problems:
+            setting = problem.setting
+            if setting and setting != path and has_value(values.get(setting)):
+                causes.setdefault(setting, ReadyCause(setting, _need_label(manifest, setting), "clear"))
+                continue
+            if setting:
+                continue
+            own = feature.when[-1] if feature.when else None
+            if own is not None and own.path != path and own.is_on(values.get(own.path)):
+                causes.setdefault(own.path, ReadyCause(own.path, feature.label, "switch_off"))
+                continue
+            for owner in feature.on_while_set:
+                if has_value(values.get(owner)):
+                    causes.setdefault(owner, ReadyCause(owner, feature.label, "clear"))
+                    break
+    return list(causes.values())
+
+
+def switch_ready_settings(manifest: Manifest, path: str) -> list[str]:
+    """The dotted paths ``evaluate_switch_ready`` reads for ``path``: the path itself, then
+    every setting of the features it starts and what they require, each once."""
+    paths = [path]
+    for key in manifest.switch_check_features(path):
+        for item in manifest.chain(key):
+            paths += item.settings()
+    return list(dict.fromkeys(paths))
+
+
+def _empty(value: Any) -> bool:
+    return value is None or value == "" or (isinstance(value, (list, tuple, dict, set)) and not value)
+
+
+def _normalized(value: Any) -> Any:
+    """``value`` in a form two reads of one setting compare equal in: empty values are
+    None, a one-element list is its element (an option select's pick), ids are text
+    (an int and its string are one id), lists keep their order, mappings their keys."""
+    if isinstance(value, (list, tuple)) and len(value) == 1:
+        value = value[0]
+    if _empty(value):
+        return None
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float, str)):
+        return str(value)
+    if isinstance(value, Mapping):
+        out = {str(k): _normalized(v) for k, v in value.items()}
+        return {k: v for k, v in out.items() if v is not None} or None
+    if isinstance(value, (list, tuple, set)):
+        return [_normalized(v) for v in value]
+    return value
+
+
+def setting_changed(before: Any, after: Any) -> bool:
+    """True when a save changes a stored value (``_normalized`` forms differ): None, "",
+    [] and {} are one "unset", an int and its string are one id."""
+    return _normalized(before) != _normalized(after)
+
+
+def active_locks(manifest: Manifest, values: Optional[Mapping[str, Any]]) -> list[SettingsLock]:
+    """The ``SettingsLock``s in force: those whose master switch is off in ``values``
+    (dotted path -> value; ``Manifest.lock_settings`` lists what to read). Empty for a
+    manifest without ``locks``."""
+    values = values or {}
+    return [lock for lock in manifest.locks
+            if not manifest.path_switch(lock.switch).is_on(values.get(lock.switch))]
+
+
+def _cleared(value: Any) -> bool:
+    """True when ``value`` holds nothing a setting could act on: None, False, a blank or
+    whitespace string, or an empty list, tuple, set or dict (one whose members hold
+    nothing, ``has_value``). A number is never "cleared": 0 is a value of its own."""
+    if value is None or value is False:
+        return True
+    if isinstance(value, str):
+        return not value.strip()
+    if isinstance(value, (list, tuple, set, frozenset, Mapping)):
+        return not has_value(value)
+    return False
+
+
+def is_reduction(before: Any, after: Any, switch: Optional[Switch] = None) -> bool:
+    """True when saving ``after`` over ``before`` only takes something away (round E3,
+    2026-12-22, owner rulings, "no dead ends"): a lock never refuses one, feature on or off.
+
+    - ``switch`` given (the setting is an on/off switch, read as that ``Switch``): it was
+      on and is saved off;
+    - the setting is cleared (``after`` holds nothing: None, False, a blank string, an
+      empty list or mapping);
+    - entries are removed from a list (every id ``after`` keeps was in ``before``, and it
+      keeps fewer);
+    - entries of a mapping are cleared (every key ``after`` holds a value for was in
+      ``before`` with that same value).
+
+    Anything else that changes the value (a new id, other text, a number changed, a switch
+    turned on) is not a reduction. Never raises."""
+    try:
+        if switch is not None and switch.is_on(before) and not switch.is_on(after):
+            return True
+        if _cleared(after):
+            return True
+        old, new = _normalized(before), _normalized(after)
+        if isinstance(old, Mapping):
+            return isinstance(new, Mapping) and all(
+                k in old and old[k] == v for k, v in new.items())
+        old_items = old if isinstance(old, list) else ([old] if old is not None else [])
+        new_items = new if isinstance(new, list) else [new]
+        if isinstance(old, list) or isinstance(new, list):
+            return len(new_items) < len(old_items) and all(item in old_items for item in new_items)
+        return False
+    except Exception:
+        return False
+
+
+def _known_switch(manifest: Manifest, path: str) -> Optional[Switch]:
+    """The ``Switch`` at ``path`` when some feature has a ``when`` switch there, else None
+    (a plain setting, judged by ``is_reduction``'s other rules)."""
+    for feature in manifest.features.values():
+        for switch in feature.when:
+            if switch.path == path:
+                return switch
+    return None
+
+
+def locked_changes(manifest: Manifest, old_values: Optional[Mapping[str, Any]],
+                   new_values: Optional[Mapping[str, Any]]) -> list[tuple[str, SettingsLock]]:
+    """Every change a ``SettingsLock`` refuses in one save, ``(path, lock)`` in the order of
+    ``new_values`` (round E3, 2026-12-22; ``evaluate_locks`` words them, a dashboard judges
+    nothing further about them). The rules (owner rulings 2026-12-22):
+
+    - A. A lock refuses SETTING or CHANGING a covered value while its master switch is off.
+      It never refuses a REDUCTION (``is_reduction``: a sub-switch saved off, a setting
+      cleared, entries taken out of a list or mapping), so a setting saved earlier can
+      always be taken back and never holds the master switch hostage.
+    - B. Only a save that leaves the master switch ON (switching it on, or keeping it on)
+      may change its settings freely. A save that switches it OFF may carry reductions
+      only, like any save while it is off.
+
+    The master switch itself is never refused (a lock never covers its own switch)."""
+    manifest.ensure_valid()
+    if not manifest.locks:
+        return []
+    old = dict(old_values or {})
+    new = dict(new_values or {})
+    merged = dict(old)
+    merged.update(new)
+    found: list[tuple[str, SettingsLock]] = []
+    for path, value in new.items():
+        lock = manifest.lock_for(path)
+        if lock is None:
+            continue
+        if manifest.path_switch(lock.switch).is_on(merged.get(lock.switch)):
+            continue
+        before = old.get(path)
+        if not setting_changed(before, value):
+            continue
+        if is_reduction(before, value, _known_switch(manifest, path)):
+            continue
+        found.append((path, lock))
+    return found
+
+
+def evaluate_locks(manifest: Manifest, old_values: Optional[Mapping[str, Any]],
+                   new_values: Optional[Mapping[str, Any]]) -> Verdict:
+    """A save's changes to settings that are locked while their feature is off (2026-12-22,
+    round E1, owner ruling "to edit a feature's settings, that feature needs to be on
+    first"; round E3 the same day, "no dead ends").
+
+    Inputs:
+        old_values: dotted path -> stored value, for every lock's switch and every setting
+                    the save may change.
+        new_values: dotted path -> the value being saved, laid over ``old_values``. Only
+                    the paths in it are judged.
+
+    What is refused is ``locked_changes``: a covered setting set or changed while the save
+    leaves the master switch off (rule A: a reduction is never refused; rule B: a save
+    switching the master OFF carries reductions only, and only a save leaving it ON may
+    change its settings). One problem per lock, its plain text
+    (``SettingsLock.message(bold=False)``; the panel words its own with the label in
+    bold), scope "setting", nothing to grant, ``setting`` the first path it refused. Empty
+    for a manifest with no ``locks``, which is every bot that has not declared one."""
+    problems: list[Problem] = []
+    done: set[str] = set()
+    for path, lock in locked_changes(manifest, old_values, new_values):
+        if lock.switch in done:
+            continue
+        done.add(lock.switch)
+        problems.append(Problem(lock.message(bold=False), (), "setting", False, "", path))
+    return _build(problems, [])
+
+
+def _pending_set(value: Any, ids: str) -> bool:
+    """Whether a ``Pending`` setting holds something: ``has_value`` for "value" (an id, a
+    text or an option all count, round E3, 2026-12-22), the ids read for "keys" and
+    "values" (a mapping's keys or values)."""
+    if ids == "value":
+        return has_value(value)
+    return bool(read_ids(value, ids))
+
+
+def evaluate_pending(manifest: Manifest, feature_key: str,
+                     values: Optional[Mapping[str, Any]]) -> list[Problem]:
+    """What a switched-on feature still waits for (its ``Pending`` declarations, 2026-12-22,
+    round E1): each one whose settings are ALL unset in ``values``, as a ``Problem`` with
+    the declared text, scope "setting", nothing to grant, ``setting`` its first path. Empty
+    while the feature is off, and for a feature declaring no ``pending``. A setting is set
+    as ``_pending_set`` reads it: since round E3 a text or option setting with "value"
+    reads set when it holds a value (``has_value``), where reading it as an id always
+    read it unset."""
+    manifest.ensure_valid()
+    values = values or {}
+    feature = manifest.feature(feature_key)
+    if not feature.pending or not feature.is_on(values):
+        return []
+    found: list[Problem] = []
+    for item in feature.pending:
+        if any(_pending_set(values.get(p), item.ids) for p in item.settings):
+            continue
+        found.append(Problem(item.text, (), "setting", False, feature.key, item.settings[0]))
+    return found
 
 
 def evaluate_required(manifest: Manifest, old_values: Optional[Mapping[str, Any]],

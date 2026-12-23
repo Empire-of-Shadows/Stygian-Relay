@@ -4,7 +4,8 @@
    Drift is enforced by:
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
 import { apiFetch } from "./http";
-import type { PermissionIncidentsResponse } from "./permissions";
+import { asSwitchReadiness } from "./permissions";
+import type { PermissionIncidentsResponse, SwitchReadinessResponse } from "./permissions";
 
 /**
  * The routes the permission notices call (added 2026-12-20, opt-in). Each bot mounts the
@@ -51,4 +52,15 @@ export function fetchPermissionWarnings(
   return apiFetch<PermissionWarningsResponse>(
     `/api/guilds/${encodeURIComponent(guildId)}/permission-warnings?features=${encodeURIComponent(features.join(","))}`,
   );
+}
+
+/**
+ * Whether each switch of the bot's manifest could be switched on now, judged before any
+ * press (`GET /api/guilds/{id}/switch-readiness`, round E1, 2026-12-22; the bot mounts it
+ * in its settings router with the engine's `add_switch_readiness_route`). A malformed
+ * answer reads as an empty one, so nothing is greyed out by it.
+ */
+export async function fetchSwitchReadiness(guildId: string): Promise<SwitchReadinessResponse> {
+  const raw = await apiFetch<unknown>(`/api/guilds/${encodeURIComponent(guildId)}/switch-readiness`);
+  return asSwitchReadiness(raw) ?? { switches: {} };
 }

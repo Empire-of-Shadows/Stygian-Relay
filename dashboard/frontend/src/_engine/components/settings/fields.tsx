@@ -486,12 +486,16 @@ export function ToggleField({
   onChange,
   disabled,
   description,
+  describedBy,
 }: {
   label: string;
   value: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
   description?: string;
+  /** The id of the element that says why the switch is held back (round E3,
+   *  `aria-describedby`). Absent: nothing is added. */
+  describedBy?: string;
 }) {
   return (
     <div className="eos-field">
@@ -500,6 +504,7 @@ export function ToggleField({
           type="checkbox"
           checked={!!value}
           disabled={disabled}
+          aria-describedby={describedBy || undefined}
           onChange={(e) => onChange(e.target.checked)}
         />
         <span>{label}</span>
