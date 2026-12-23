@@ -2025,6 +2025,25 @@ class AdminCog(commands.Cog):
             else:
                 value = raw_value
 
+            # The node's submit gate (opt-in): the state at the moment of the save, judged
+            # before the cooldown and the write. A clear never runs it. Refused like the
+            # validator: the notice, then Message 2 again with the attempted value.
+            if node.submit_check is not None and not (not value and node.clear_values):
+                refused_view = await node.submit_check(modal_interaction, guild.id, value)
+                if refused_view is not None:
+                    await modal_interaction.response.send_message(view=refused_view, ephemeral=True)
+                    try:
+                        new_vals = list(await node.get_values(guild.id)) if node.get_values else []
+                        retry_layout = build_modal_trigger_view(
+                            node, new_vals, guild, on_save, on_back, on_clear_fn, back_label,
+                            attempted=raw_value,
+                            is_premium=await self._is_premium(guild.id),
+                        )
+                        await self._draw(button_interaction.edit_original_response, self._rebind_session_view(session, retry_layout), session=session, interaction=button_interaction)
+                    except discord.HTTPException as http_exc:
+                        logger.warning("Could not rebuild modal trigger after a refused submit: %s", http_exc)
+                    return
+
             if not self._check_cooldown(button_interaction.user.id, node.key, guild.id):
                 await modal_interaction.response.send_message(
                     view=build_notice_layout("Slow Down", "Saving too quickly, please wait a moment."),
@@ -3314,6 +3333,15 @@ class AdminCog(commands.Cog):
                         return
                 else:
                     value = raw_value
+
+                # The node's submit gate (opt-in): the state at the moment of the save,
+                # judged before the cooldown and the write (pre_check ran only when the
+                # form was opened). Refused like the validator, as an ephemeral notice.
+                if child.submit_check is not None:
+                    refused_view = await child.submit_check(modal_interaction, guild.id, value)
+                    if refused_view is not None:
+                        await modal_interaction.response.send_message(view=refused_view, ephemeral=True)
+                        return
 
                 if not self._check_cooldown(sel_interaction.user.id, child.key, guild.id):
                     await modal_interaction.response.send_message(

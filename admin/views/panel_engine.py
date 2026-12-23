@@ -59,6 +59,20 @@ class PanelNode:
         set_values:   async (guild_id, values) -> bool  -persists new selection.
         clear_values: Optional async (guild_id) -> bool  -enables a Clear button.
         pre_check:    Optional async (interaction, guild_id) -> LayoutView|None; None=allow.
+        submit_check: (modal_input only) opt-in, default None. async (interaction,
+                      guild_id, value) -> LayoutView|None, run when a form of this
+                      node is submitted with a value to save (the inline form and the
+                      modal trigger), after ``modal_validator`` passed and before the
+                      cooldown and the write, with the submit's own interaction and the
+                      validated value. A returned view is sent ephemeral and nothing is
+                      written. A submit the engine treats as a clear (an empty value on
+                      a node with ``clear_values``) never runs it. Unlike ``pre_check``,
+                      which runs only when the setting is picked, this judges the state
+                      at the moment of the save, so a form left open while that state
+                      changed cannot save a value the gate would now refuse. A raising
+                      check is not caught (as ``pre_check``): the form's error handler
+                      answers and nothing is written. None keeps every submit exactly as
+                      before.
         post_save_hook: Optional async (interaction, guild_id, saved_values) -> None.
         options:      (option_select only) list of (value, label) or
                       (value, label, description) tuples.
@@ -144,6 +158,7 @@ class PanelNode:
     set_values: Optional[Callable] = None   # async (guild_id, values) -> bool
     clear_values: Optional[Callable] = None  # async (guild_id) -> bool
     pre_check: Optional[Callable] = None       # async (interaction, guild_id) -> LayoutView|None
+    submit_check: Optional[Callable] = None    # modal_input: async (interaction, guild_id, value) -> LayoutView|None
     post_save_hook: Optional[Callable] = None  # async (interaction, guild_id, saved_values) -> None
     # role/channel/option_select only - optional async (guild, values) -> error_str | None,
     # run on save (after permission checks, before set_values). Return an error string to
