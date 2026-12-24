@@ -52,16 +52,22 @@ Invite and grant freshness (added 2026-12-20, additive; nothing above changes)::
     # Is the bot in THIS server? Asks Discord about that one server (GET
     # /guilds/{id}); True / False, or None when there was no answer. Each answer
     # is kept _PRESENCE_TTL (10 s) per server and concurrent asks share one call.
-    # True also joins the cached bot server list, so every route sees it at once.
+    # True also joins the cached bot server list, so every route sees it at once;
+    # False (2026-12-24) takes the server out of it the same way. None changes
+    # nothing.
     present = await discord_cache.bot_in_guild(guild_id)
 
-    # The cached bot server list (plain TTL, never a forced refetch) plus every
-    # candidate missing from it that bot_in_guild confirms: at most max_checks
-    # Discord calls (a cached answer is free), oldest-asked first, so repeated
-    # calls work through a long candidate list instead of re-asking the first few.
+    # The bot server list no older than _GUILDS_MIN_REFRESH (15 s; 2026-12-24, so a
+    # server the bot was removed from stops reading "bot present" within about 15 s
+    # instead of up to 300 s; at most one list call per 15 s per process, the last
+    # good list on a failure) plus every candidate missing from it that bot_in_guild
+    # confirms: at most max_checks Discord calls (a cached answer is free),
+    # oldest-asked first, so repeated calls work through a long candidate list
+    # instead of re-asking the first few. A kept True still counts for its 10 s
+    # when a newer list lacks the server (Discord's list can lag an invite).
     # ``prefer`` (optional) puts those ids first, e.g. the server an invite was
     # just opened for. A bot's GET /guilds passes "servers the member manages that
-    # the bot list lacks"; this replaces bot_guild_ids(max_age=0) there.
+    # the bot list lacks" (freshness.bot_guild_ids_for_session).
     ids = await discord_cache.bot_guild_ids_with(candidates, max_checks=5)
 
     # After a grant: drop that server's cached channels, roles, members (the bot's
@@ -445,7 +451,9 @@ class DiscordApiCache:
         included, is kept ``_PRESENCE_TTL`` seconds per server, and concurrent
         asks for the same server share one call. True also adds the server to the
         cached bot server list (without moving its timestamp), so every other
-        route sees it at once. An id that is not a Discord id is False, unasked."""
+        route sees it at once; False takes it out of that list the same way
+        (2026-12-24), so a removal shows at once too. None changes nothing. An id
+        that is not a Discord id is False, unasked (and changes nothing)."""
         guild_id = str(guild_id)
         if not _is_snowflake(guild_id):
             return False
@@ -465,6 +473,9 @@ class DiscordApiCache:
                 # A new set, never an in-place add: bot_guild_ids hands its set
                 # out by reference.
                 self._bot_guilds = self._bot_guilds | {guild_id}
+            elif answer is False and guild_id in self._bot_guilds:
+                # The same for a removal: a new set, never an in-place discard.
+                self._bot_guilds = self._bot_guilds - {guild_id}
             return answer
 
     async def bot_guild_ids_with(
@@ -473,16 +484,22 @@ class DiscordApiCache:
         max_checks: int = 5,
         prefer: Iterable[str] = (),
     ) -> Set[str]:
-        """The cached bot server list plus each candidate missing from it that
+        """The bot server list plus each candidate missing from it that
         ``bot_in_guild`` confirms. Always a new set.
 
-        The list is the plain TTL cache (``bot_guild_ids()``, never a forced
-        refetch). A candidate with a kept presence answer costs nothing; the rest
-        are asked, at most ``max_checks`` of them per call and at most
-        ``_PRESENCE_CONCURRENCY`` at once, the ones in ``prefer`` first and then
-        the longest-unasked, so repeated calls work through a long list. ``prefer``
-        only orders candidates: an id that is not a candidate is never asked."""
-        listed = set(await self.bot_guild_ids())
+        The list is read with ``max_age=_GUILDS_MIN_REFRESH`` (2026-12-24; it was
+        the plain 300 s cache), so it is never more than about 15 s old: a server
+        the bot was removed from drops out within that, while the floor still
+        allows at most one list call per 15 s per process and a failed fetch
+        answers the last good list. A candidate missing from the list with a kept
+        True answer is still counted for its 10 s, so a refetch that does not yet
+        list a server just invited to cannot hide it. A candidate with a kept
+        presence answer costs nothing; the rest are asked, at most ``max_checks``
+        of them per call and at most ``_PRESENCE_CONCURRENCY`` at once, the ones in
+        ``prefer`` first and then the longest-unasked, so repeated calls work
+        through a long list. ``prefer`` only orders candidates: an id that is not a
+        candidate is never asked."""
+        listed = set(await self.bot_guild_ids(max_age=_GUILDS_MIN_REFRESH))
         if not _token():
             return listed
         preferred = {str(g) for g in prefer}

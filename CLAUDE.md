@@ -165,10 +165,13 @@ the fleet is vendored; relay matches it.
   (`HelpCommands._is_admin`), failing closed. The dashboard twin: every write route (rules
   POST/PUT/DELETE/PATCH toggle, config PUT) calls `require_panel_access(session, guild_id,
   fresh=True)` inline (never via `Depends`, or `fresh` would become a query parameter);
-  reads keep the 60 s cache. `GET /api/guilds` reads the bot's server list from the engine
-  (`discord_cache.bot_guild_ids`, via `routers/dashboard.py::_fetch_bot_guild_ids`; the route
-  file's own 300 s copy is gone) and asks `max_age=0.0` (floored at 15 s) only when the user
-  holds Manage Server on a server the list lacks; the Dashboard, Overview and Settings pages
+  reads keep the 60 s cache. `GET /api/guilds` reads the bot's server list through the
+  dashboard engine's `bot_guild_ids_for_session` (2026-12-24, as TheCodex and TheHost): a list
+  never more than about 15 s old, so a server the bot was removed from stops showing within
+  that, plus every server the user holds Manage Server on that the list lacks and Discord
+  confirms the bot is in (up to 5 asked per call, `?prefer=<id>` first). The plain cache
+  (`routers/dashboard.py::_fetch_bot_guild_ids`, the route file's own 300 s copy is gone) is
+  still what the other readers use; the Dashboard, Overview and Settings pages
   reload the list on returning to the tab (`useRefetchOnReturn`), and `App.tsx` renders
   `<RefreshGuildsOnReturn />` once inside the `GuildProvider` (nothing reads the provider's
   `loading`). Pinned by `test_panel_access_recheck.py`, whose tree pins fail on a new
