@@ -1,0 +1,91 @@
+<!-- VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by the same command with its check flag
+   (two hyphens, then check; an XML comment cannot hold two hyphens). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 484 484">
+  <defs><clipPath id="eos-circle-clip"><circle cx="256" cy="256" r="230"/><polygon points="256.00,15.66 267.95,30.00 256.00,44.34 244.05,30.00"/><polygon points="256.00,467.66 267.95,482.00 256.00,496.34 244.05,482.00"/><polygon points="30.00,244.05 44.34,256.00 30.00,267.95 15.66,256.00"/><polygon points="482.00,244.05 496.34,256.00 482.00,267.95 467.66,256.00"/></clipPath></defs>
+  <g clip-path="url(#eos-circle-clip)">
+
+      <defs>
+        <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#7a3df0"/>
+          <stop offset="50%" stop-color="#3ddc97"/>
+          <stop offset="100%" stop-color="#e0b354"/>
+        </linearGradient>
+        <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#3ddc97" stop-opacity="0.34"/>
+          <stop offset="55%" stop-color="#e0b354" stop-opacity="0.11"/>
+          <stop offset="100%" stop-color="#0a1210" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="eos-bg" cx="20%" cy="15%" r="75%">
+          <stop offset="0%" stop-color="#4d0eb3" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#0a1210" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="sheen" x1="0" y1="0" x2="1" y2="0">
+          <stop offset="0%" stop-color="#ffffff" stop-opacity="0"/>
+          <stop offset="50%" stop-color="#fff6d6" stop-opacity="0.36"/>
+          <stop offset="100%" stop-color="#ffffff" stop-opacity="0"/>
+        </linearGradient>
+        <clipPath id="coin-clip">
+          <circle cx="0" cy="0" r="114"/>
+        </clipPath>
+        <filter id="av-glow" x="-35%" y="-35%" width="170%" height="170%">
+          <feGaussianBlur stdDeviation="7" result="blur"/>
+          <feMerge>
+            <feMergeNode in="blur"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+      </defs>
+
+      <rect width="512" height="512" fill="#0a1210"/>
+      <rect width="512" height="512" fill="url(#eos-bg)"/>
+      <circle cx="256" cy="256" r="224" fill="url(#glow)"/>
+
+      <!-- Shared Empire of Shadows circular crest frame -->
+      <circle cx="256" cy="256" r="226" fill="none" stroke="url(#ring)" stroke-width="8"/>
+      <g transform="rotate(10.00 256 256)">
+        <circle cx="256" cy="256" r="206" fill="none" stroke="#1d352c" stroke-width="2" stroke-dasharray="5.77829 7.70438" opacity="0.75"/>
+      </g>
+      <polygon points="256,18 266,30 256,42 246,30" fill="#7a3df0" stroke="#0a1210" stroke-width="3"/>
+      <polygon points="256,470 266,482 256,494 246,482" fill="#3ddc97" stroke="#0a1210" stroke-width="3"/>
+      <polygon points="18,256 30,246 42,256 30,266" fill="#3ddc97" stroke="#0a1210" stroke-width="3"/>
+      <polygon points="470,256 482,246 494,256 482,266" fill="#e0b354" stroke="#0a1210" stroke-width="3"/>
+
+      <!-- Rising XP / Level bars behind coin -->
+      <rect x="122" y="292.0" width="38" height="96.0" rx="8" fill="#3ddc97" fill-opacity="0.36" stroke="#3ddc97" stroke-width="4" opacity="0.90"/><path d="M 133 312.0 L 141 303.0 L 149 312.0" fill="none" stroke="#3ddc97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.90"/><rect x="172" y="240.0" width="38" height="148.0" rx="8" fill="#3ddc97" fill-opacity="0.36" stroke="#3ddc97" stroke-width="4" opacity="0.90"/><path d="M 183 260.0 L 191 251.0 L 199 260.0" fill="none" stroke="#3ddc97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.90"/><rect x="302" y="214.0" width="38" height="174.0" rx="8" fill="#3ddc97" fill-opacity="0.36" stroke="#3ddc97" stroke-width="4" opacity="0.90"/><path d="M 313 234.0 L 321 225.0 L 329 234.0" fill="none" stroke="#3ddc97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.90"/><rect x="352" y="164.0" width="38" height="224.0" rx="8" fill="#3ddc97" fill-opacity="0.36" stroke="#3ddc97" stroke-width="4" opacity="0.90"/><path d="M 363 184.0 L 371 175.0 L 379 184.0" fill="none" stroke="#3ddc97" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" opacity="0.90"/>
+
+      <!-- Hero Minted Coin with 3D metallic spin -->
+      <g transform="translate(256 249.9)" filter="url(#av-glow)">
+        <!-- Metallic edge extrusion visible during spin -->
+        
+        <g transform="scale(1.0000 1)">
+          <circle cx="0" cy="0" r="118" fill="#211a0b" stroke="#e0b354" stroke-width="9"/>
+          <circle cx="0" cy="0" r="94" fill="none" stroke="#e0b354" stroke-width="3" stroke-dasharray="7 7" opacity="0.85"/>
+          
+          <polygon points="0,-72 52,0 0,72 -52,0" fill="#3ddc97" fill-opacity="0.30" stroke="#3ddc97" stroke-width="6"/>
+          <polygon points="0,-42 28,0 0,42 -28,0" fill="#e0b354"/>
+        
+          <g clip-path="url(#coin-clip)">
+            <rect x="-67.0" y="-130" width="54" height="260" transform="rotate(22)" fill="url(#sheen)"/>
+          </g>
+        </g>
+      </g>
+
+      
+          <g opacity="0.826" filter="url(#av-glow)">
+            <!-- Gold 4-point sparkles -->
+            <polygon points="256,93.3 259.2,100.8 266.7,104 259.2,107.2 256,114.7 252.8,107.2 245.3,104 252.8,100.8" fill="#e0b354"/>
+            <polygon points="146,144.6 148.2,149.8 153.4,152 148.2,154.2 146,159.4 143.8,154.2 138.6,152 143.8,149.8" fill="#3ddc97"/>
+            <polygon points="366,144.6 368.2,149.8 373.4,152 368.2,154.2 366,159.4 363.8,154.2 358.6,152 363.8,149.8" fill="#e0b354"/>
+            <!-- Rising emerald chevrons -->
+            <g transform="translate(0 -7.4)">
+              <path d="M 118 220 L 132 204 L 146 220" fill="none" stroke="#3ddc97" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+              <path d="M 366 206 L 380 190 L 394 206" fill="none" stroke="#3ddc97" stroke-width="5" stroke-linecap="round" stroke-linejoin="round"/>
+            </g>
+          </g>
+        
+    
+  </g>
+</svg>

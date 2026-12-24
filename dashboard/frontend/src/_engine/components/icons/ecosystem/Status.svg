@@ -1,0 +1,43 @@
+<!-- VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by the same command with its check flag
+   (two hyphens, then check; an XML comment cannot hold two hyphens). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="26 26 460 460">
+  <defs><clipPath id="eos-circle-clip"><circle cx="256" cy="256" r="230"/></clipPath></defs>
+  <g clip-path="url(#eos-circle-clip)">
+
+  <defs>
+    <linearGradient id="ring-status" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#7a3df0"/>
+      <stop offset="55%" stop-color="#3ddc97"/>
+      <stop offset="100%" stop-color="#99f6d4"/>
+    </linearGradient>
+    <radialGradient id="glow-status" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#3ddc97" stop-opacity="0.34"/>
+      <stop offset="60%" stop-color="#4d0eb3" stop-opacity="0.12"/>
+      <stop offset="100%" stop-color="#09110f" stop-opacity="0"/>
+    </radialGradient>
+    <filter id="g-status" x="-30%" y="-30%" width="160%" height="160%">
+      <feGaussianBlur stdDeviation="7" result="b"/>
+      <feMerge><feMergeNode in="b"/><feMergeNode in="SourceGraphic"/></feMerge>
+    </filter>
+  </defs>
+  <rect width="512" height="512" fill="#09110f"/>
+  <circle cx="256" cy="256" r="224" fill="url(#glow-status)"/>
+  <circle cx="256" cy="256" r="226" fill="none" stroke="url(#ring-status)" stroke-width="10"/>
+  <circle cx="256" cy="256" r="204" fill="none" stroke="#1d352c" stroke-width="2.5" stroke-dasharray="6 8"/>
+  <polygon points="256,16 268,30 256,44 244,30" fill="#7a3df0" stroke="#09110f" stroke-width="3"/>
+  <polygon points="256,468 268,482 256,496 244,482" fill="#3ddc97" stroke="#09110f" stroke-width="3"/>
+  <polygon points="16,256 30,244 44,256 30,268" fill="#3ddc97" stroke="#09110f" stroke-width="3"/>
+  <polygon points="468,256 482,244 496,256 482,268" fill="#99f6d4" stroke="#09110f" stroke-width="3"/>
+  <g filter="url(#g-status)">
+    <path d="M 256 108 L 368 144 L 358 272 C 350 338, 302 382, 256 404
+             C 210 382, 162 338, 154 272 L 144 144 Z"
+          fill="#0e1f1a" stroke="#3ddc97" stroke-width="8" stroke-linejoin="round"/>
+    <polyline points="172,262 214,262 234,212 260,308 282,238 300,262 340,262"
+              fill="none" stroke="#99f6d4" stroke-width="11" stroke-linecap="round" stroke-linejoin="round"/>
+  </g>
+
+  </g>
+</svg>

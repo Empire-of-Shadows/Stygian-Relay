@@ -5,6 +5,14 @@
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
 import { useEffect, useRef, useState } from "react";
 import "./styles/EcosystemNav.css";
+import empireIcon from "./icons/ecosystem/Empire.svg";
+import codexIcon from "./icons/ecosystem/Codex.svg";
+import hostIcon from "./icons/ecosystem/Host.svg";
+import ecomIcon from "./icons/ecosystem/Ecom.svg";
+import decreeIcon from "./icons/ecosystem/Decree.svg";
+import reminderIcon from "./icons/ecosystem/Reminder.svg";
+import relayIcon from "./icons/ecosystem/Relay.svg";
+import statusIcon from "./icons/ecosystem/Status.svg";
 
 /**
  * Empire of Shadows - cross-app "Warp" dropdown.
@@ -29,17 +37,15 @@ interface EcoApp {
   host?: string;
 }
 
-const ICON_BASE = "https://eosofficial.club/partials/img/bot_profile_pics";
-
 const APPS: EcoApp[] = [
-  { key: "hub", name: "Empire", tagline: "Main site", icon: `${ICON_BASE}/Empire.svg`, href: "https://eosofficial.club", host: "eosofficial.club" },
-  { key: "codex", name: "TheCodex", tagline: "Guide, polls & profiles", icon: `${ICON_BASE}/Codex.svg`, href: "https://codex.eosofficial.club", host: "codex.eosofficial.club" },
-  { key: "host", name: "TheHost", tagline: "Events & games", icon: `${ICON_BASE}/Host.svg`, href: "https://host.eosofficial.club", host: "host.eosofficial.club" },
-  { key: "ecom", name: "Ecom", tagline: "Leveling & economy", icon: `${ICON_BASE}/Ecom.svg`, href: "https://ecom.eosofficial.club", host: "ecom.eosofficial.club" },
-  { key: "decree", name: "TheDecree", tagline: "Scheduled quotes", icon: `${ICON_BASE}/Decree.svg`, href: "https://decree.eosofficial.club", host: "decree.eosofficial.club" },
-  { key: "reminder", name: "Reminder", tagline: "Bump reminders", icon: `${ICON_BASE}/Reminder.svg`, href: "https://reminder.eosofficial.club", host: "reminder.eosofficial.club" },
-  { key: "relay", name: "Stygian Relay", tagline: "Message forwarding", icon: `${ICON_BASE}/Relay.svg`, href: "https://relay.eosofficial.club", host: "relay.eosofficial.club" },
-  { key: "status", name: "Status", tagline: "System status", icon: `${ICON_BASE}/Status.svg`, href: "https://eosofficial.club/status" },
+  { key: "hub", name: "Empire", tagline: "Main site", icon: empireIcon, href: "https://eosofficial.club", host: "eosofficial.club" },
+  { key: "codex", name: "TheCodex", tagline: "Guide, polls & profiles", icon: codexIcon, href: "https://codex.eosofficial.club", host: "codex.eosofficial.club" },
+  { key: "host", name: "TheHost", tagline: "Events & games", icon: hostIcon, href: "https://host.eosofficial.club", host: "host.eosofficial.club" },
+  { key: "ecom", name: "Ecom", tagline: "Leveling & economy", icon: ecomIcon, href: "https://ecom.eosofficial.club", host: "ecom.eosofficial.club" },
+  { key: "decree", name: "TheDecree", tagline: "Scheduled quotes", icon: decreeIcon, href: "https://decree.eosofficial.club", host: "decree.eosofficial.club" },
+  { key: "reminder", name: "Reminder", tagline: "Bump reminders", icon: reminderIcon, href: "https://reminder.eosofficial.club", host: "reminder.eosofficial.club" },
+  { key: "relay", name: "Stygian Relay", tagline: "Message forwarding", icon: relayIcon, href: "https://relay.eosofficial.club", host: "relay.eosofficial.club" },
+  { key: "status", name: "Status", tagline: "System status", icon: statusIcon, href: "https://eosofficial.club/status" },
 ];
 
 function detectActiveKey(): string | null {

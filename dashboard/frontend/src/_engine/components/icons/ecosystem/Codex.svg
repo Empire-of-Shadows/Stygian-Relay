@@ -1,0 +1,114 @@
+<!-- VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by the same command with its check flag
+   (two hyphens, then check; an XML comment cannot hold two hyphens). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="14 14 484 484">
+  <defs><clipPath id="eos-circle-clip"><circle cx="256" cy="256" r="230"/><polygon points="256.00,15.66 267.95,30.00 256.00,44.34 244.05,30.00"/><polygon points="256.00,467.66 267.95,482.00 256.00,496.34 244.05,482.00"/><polygon points="30.00,244.05 44.34,256.00 30.00,267.95 15.66,256.00"/><polygon points="482.00,244.05 496.34,256.00 482.00,267.95 467.66,256.00"/></clipPath></defs>
+  <g clip-path="url(#eos-circle-clip)">
+
+      <defs>
+        <linearGradient id="ring" x1="0" y1="0" x2="1" y2="1">
+          <stop offset="0%" stop-color="#7a3df0"/>
+          <stop offset="50%" stop-color="#7a3df0"/>
+          <stop offset="100%" stop-color="#c9a6ff"/>
+        </linearGradient>
+        <radialGradient id="glow" cx="50%" cy="50%" r="50%">
+          <stop offset="0%" stop-color="#7a3df0" stop-opacity="0.400"/>
+          <stop offset="55%" stop-color="#c9a6ff" stop-opacity="0.10"/>
+          <stop offset="100%" stop-color="#0d0b16" stop-opacity="0"/>
+        </radialGradient>
+        <radialGradient id="eos-bg" cx="20%" cy="15%" r="75%">
+          <stop offset="0%" stop-color="#4d0eb3" stop-opacity="0.24"/>
+          <stop offset="100%" stop-color="#0d0b16" stop-opacity="0"/>
+        </radialGradient>
+        <linearGradient id="beam" x1="0" y1="1" x2="0" y2="0">
+          <stop offset="0%" stop-color="#c9a6ff" stop-opacity="0.9"/>
+          <stop offset="100%" stop-color="#7a3df0" stop-opacity="0"/>
+        </linearGradient>
+        <filter id="av-glow" x="-35%" y="-35%" width="170%" height="170%">
+          <feGaussianBlur stdDeviation="7" result="blur"/>
+          <feMerge>
+            <feMergeNode in="blur"/>
+            <feMergeNode in="SourceGraphic"/>
+          </feMerge>
+        </filter>
+      </defs>
+
+      <rect width="512" height="512" fill="#0d0b16"/>
+      <rect width="512" height="512" fill="url(#eos-bg)"/>
+      <circle cx="256" cy="256" r="224" fill="url(#glow)"/>
+
+      <!-- Shared Empire of Shadows circular crest frame -->
+      <circle cx="256" cy="256" r="226" fill="none" stroke="url(#ring)" stroke-width="8"/>
+      <g transform="rotate(5.00 256 256)">
+        <circle cx="256" cy="256" r="206" fill="none" stroke="#2a2244" stroke-width="2" stroke-dasharray="5.77829 7.70438" opacity="0.75"/>
+      </g>
+      <polygon points="256,18 266,30 256,42 246,30" fill="#7a3df0" stroke="#0d0b16" stroke-width="3"/>
+      <polygon points="256,470 266,482 256,494 246,482" fill="#7a3df0" stroke="#0d0b16" stroke-width="3"/>
+      <polygon points="18,256 30,246 42,256 30,266" fill="#7a3df0" stroke="#0d0b16" stroke-width="3"/>
+      <polygon points="470,256 482,246 494,256 482,266" fill="#c9a6ff" stroke="#0d0b16" stroke-width="3"/>
+
+      <g transform="translate(0 -0.0)">
+        
+          <!-- Soft arcane light beam from open spine -->
+          <polygon points="242.0,230 270.0,230 324.0,109.6 188.0,109.6"
+                   fill="url(#beam)" opacity="0.224"/>
+          <!-- Floating diamond gem -->
+          <g transform="translate(256.0 145.6) scale(1.0000)" opacity="1.000" filter="url(#av-glow)">
+            <polygon points="0,-48 36,0 0,48 -36,0" fill="#7a3df0" fill-opacity="0.45" stroke="#c9a6ff" stroke-width="5"/>
+            <polygon points="0,-24 18,0 0,24 -18,0" fill="#c9a6ff"/>
+          </g>
+          <!-- Tiny sparkle motes beside gem -->
+          <circle cx="200.0" cy="149.6" r="3.5" fill="#c9a6ff" opacity="0.70"/>
+          <circle cx="312.0" cy="139.6" r="3.5" fill="#c9a6ff" opacity="0.70"/>
+        
+        
+      <path d="M 256.0 238 L 410.0 222 L 420.0 374 L 256.0 390 Z"
+            fill="#1a1230" stroke="#7a3df0" stroke-width="6.5" stroke-linejoin="round"/>
+      <path d="M 259.0 228 C 304.0 208, 348.0 200, 396.0 206
+               L 404.0 358 C 348.0 350, 304.0 354, 259.0 370 Z"
+            fill="#140f24" stroke="#c9a6ff" stroke-width="4" stroke-linejoin="round"/>
+      
+          <rect x="288.0" y="232" width="54" height="9" rx="4.5" fill="#c9a6ff" opacity="0.85"/>
+          <circle cx="340.0" cy="286" r="28" fill="none" stroke="#7a3df0" stroke-width="3.5"/>
+          <circle cx="340.0" cy="286" r="14" fill="#c9a6ff" fill-opacity="0.25" stroke="#c9a6ff" stroke-width="2"/>
+          <line x1="340.0" y1="252" x2="340.0" y2="320" stroke="#c9a6ff" stroke-width="1.8" opacity="0.6"/>
+          <line x1="306.0" y1="286" x2="374.0" y2="286" stroke="#c9a6ff" stroke-width="1.8" opacity="0.6"/>
+          <line x1="286.0" y1="336" x2="368.0" y2="331" stroke="#c9a6ff" stroke-width="5" stroke-linecap="round" opacity="0.48"/>
+        
+    
+          <g transform="translate(256.0 0) scale(1.0000 1) translate(-256.0 -0.0)">
+            <path d="M 256.0 238 L 102.0 222 L 92.0 374 L 256.0 390 Z"
+                  fill="#1a1230" stroke="#7a3df0" stroke-width="6.5" stroke-linejoin="round"/>
+            <path d="M 253.0 228 C 208.0 208, 164.0 200, 116.0 206
+                     L 108.0 358 C 164.0 350, 208.0 354, 253.0 370 Z"
+                  fill="#140f24" stroke="#c9a6ff" stroke-width="4" stroke-linejoin="round"/>
+            
+          <rect x="136.0" y="236" width="60" height="10" rx="5" fill="#7a3df0"/>
+          <line x1="136.0" y1="268" x2="228.0" y2="274" stroke="#c9a6ff" stroke-width="5.5" stroke-linecap="round" opacity="0.65"/>
+          <line x1="136.0" y1="296" x2="220.0" y2="302" stroke="#c9a6ff" stroke-width="5.5" stroke-linecap="round" opacity="0.45"/>
+          <line x1="136.0" y1="324" x2="210.0" y2="329" stroke="#c9a6ff" stroke-width="5.5" stroke-linecap="round" opacity="0.35"/>
+        
+          </g>
+        
+              <g transform="translate(256.0 0) scale(0.5118 1) translate(-256.0 -18.9)">
+                <path d="M 258.0 228 C 304.0 208, 348.0 200, 396.0 206
+                         L 404.0 358 C 348.0 350, 304.0 354, 258.0 370 Z"
+                      fill="#1b1430" stroke="#c9a6ff" stroke-width="3.8" stroke-linejoin="round"/>
+                
+          <polygon points="330.0,240 356.0,266 330.0,292 304.0,266"
+                   fill="#7a3df0" fill-opacity="0.28" stroke="#c9a6ff" stroke-width="3.5"/>
+          <line x1="286.0" y1="316" x2="376.0" y2="310" stroke="#c9a6ff" stroke-width="5.5" stroke-linecap="round" opacity="0.55"/>
+          <line x1="286.0" y1="340" x2="360.0" y2="335" stroke="#c9a6ff" stroke-width="5.5" stroke-linecap="round" opacity="0.38"/>
+        
+              </g>
+            
+      <rect x="248.0" y="226" width="16" height="164" rx="5" fill="#7a3df0"/>
+      <polygon points="249.0,386 263.0,386 263.0,420.0 256.0,404.0 249.0,420.0"
+               fill="#7a3df0" opacity="1.00"/>
+    
+      </g>
+    
+  </g>
+</svg>

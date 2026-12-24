@@ -1,0 +1,158 @@
+<!-- VENDORED from dashboard_engine/ - DO NOT EDIT HERE.
+   Edit the master at EmpireSystems/dashboard_engine/ and run:
+     python EmpireSystems/tools/sync_dashboard_engine.py
+   Drift is enforced by the same command with its check flag
+   (two hyphens, then check; an XML comment cannot hold two hyphens). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512">
+  <defs>
+    <linearGradient id="crown-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#c9a6ff"/>
+      <stop offset="48%" stop-color="#7a3df0"/>
+      <stop offset="100%" stop-color="#3e0d99"/>
+    </linearGradient>
+    <linearGradient id="skull-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#6926e8"/>
+      <stop offset="55%" stop-color="#4710ab"/>
+      <stop offset="100%" stop-color="#2a0866"/>
+    </linearGradient>
+    <linearGradient id="skull-interior" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#170733"/>
+      <stop offset="100%" stop-color="#2d0f61"/>
+    </linearGradient>
+    <linearGradient id="jaw-fill" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#5317c4"/>
+      <stop offset="100%" stop-color="#280761"/>
+    </linearGradient>
+    <radialGradient id="eos-glow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#c9a6ff" stop-opacity="0.537"/>
+      <stop offset="45%" stop-color="#7a3df0" stop-opacity="0.341"/>
+      <stop offset="72%" stop-color="#4d0eb3" stop-opacity="0.11"/>
+      <stop offset="100%" stop-color="#0b0914" stop-opacity="0"/>
+    </radialGradient>
+    <clipPath id="l-eye-clip">
+      <path d="M 170 296 C 194 278, 224 286, 236 310 C 216 311.0, 184 307.0, 170 296 Z"/>
+    </clipPath>
+    <clipPath id="r-eye-clip">
+      <path d="M 342 296 C 318 278, 288 286, 276 310 C 296 311.0, 328 307.0, 342 296 Z"/>
+    </clipPath>
+    <!-- True transparent punch-through mask: inside both eye sockets, everything ABOVE the jagged
+         back-of-skull fracture line is broken away, revealing the background behind the skull!
+         Shifts with 3D yaw/pitch parallax as the skull turns and laughs. -->
+    <mask id="broken-back-mask" maskUnits="userSpaceOnUse" x="0" y="0" width="512" height="512">
+      <rect x="0" y="0" width="512" height="512" fill="#ffffff"/>
+      <g clip-path="url(#l-eye-clip)">
+        <path d="M 132 280 L 154 286 L 166 296 L 178 292 L 190 307 L 201 293 L 214 312 L 228 297 L 242 308 L 256 314 L 270 306 L 284 295 L 298 312 L 311 294 L 324 306 L 336 292 L 350 296 L 364 284 L 380 280 L 380 240 L 132 240 Z" transform="translate(-4.09 5.74)" fill="#000000"/>
+      </g>
+      <g clip-path="url(#r-eye-clip)">
+        <path d="M 132 280 L 154 286 L 166 296 L 178 292 L 190 307 L 201 293 L 214 312 L 228 297 L 242 308 L 256 314 L 270 306 L 284 295 L 298 312 L 311 294 L 324 306 L 336 292 L 350 296 L 364 284 L 380 280 L 380 240 L 132 240 Z" transform="translate(-4.09 5.74)" fill="#000000"/>
+      </g>
+    </mask>
+    <filter id="soft-glow" x="-35%" y="-35%" width="170%" height="170%">
+      <feGaussianBlur stdDeviation="8"/>
+    </filter>
+    <filter id="pupil-glow" x="-80%" y="-80%" width="260%" height="260%">
+      <feGaussianBlur stdDeviation="4.5"/>
+    </filter>
+    <filter id="rim-halo" x="-25%" y="-25%" width="150%" height="150%">
+      <feDropShadow dx="0" dy="0" stdDeviation="7" flood-color="#7a3df0" flood-opacity="0.65"/>
+    </filter>
+  </defs>
+
+
+  <!-- Whole Skull-Crown Character (scaled 1.31x and centered now that the outer ring is removed) -->
+  <g transform="translate(256 252) scale(1.31) translate(-256 -269)">
+  <g transform="translate(256.34 295.06) rotate(2.60) scale(1.0154 0.9848) translate(-256 -300)">
+    <!-- Mouth cavity & violet glow behind teeth -->
+    
+
+    <!-- Detached Interlocking Lower Jaw (3 staggered teeth, black outline) -->
+    <g id="skull-jaw" transform="translate(256 413.18) rotate(1.84) translate(-256 -404)">
+      <path d="M 186 402
+               L 206 402 L 208 386 L 224 386 L 226 402
+               L 246 402 L 248 386 L 264 386 L 266 402
+               L 286 402 L 288 386 L 304 386 L 306 402
+               L 326 402
+               L 318 428 C 292 438, 220 438, 194 428 Z"
+            fill="url(#jaw-fill)" stroke="#05030a" stroke-width="7.5" stroke-linejoin="round"/>
+      <path d="M 199 422 C 224 430, 288 430, 313 422" fill="none" stroke="#c9a6ff" stroke-width="2.5" stroke-linecap="round" opacity="0.55"/>
+    </g>
+
+    <!-- 4-Point Imperial Crown (slight overlapping follow-through lag, black outline) -->
+    <g transform="translate(256 216) rotate(-3.22) translate(-256 -216)">
+      <path d="M 142 214 L 136 106 L 194 156 L 222 100 L 256 154 L 290 100 L 318 156 L 376 106 L 370 214
+               C 332 204, 294 202, 256 226 C 218 202, 180 204, 142 214 Z"
+            fill="url(#crown-fill)" stroke="#05030a" stroke-width="7.5" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Upper Skull Mask + Hollow Eye Sockets (masked so the broken lower-back of the skull
+         opens transparently to the background behind the skull!) -->
+    <g mask="url(#broken-back-mask)">
+      <path d="M 148 258
+               C 186 246, 224 250, 256 272
+               C 288 250, 326 246, 364 258
+               C 374 294, 362 330, 334 350
+               L 326 386 L 308 386 L 306 368 L 288 368 L 286 386
+               L 268 386 L 266 368 L 246 368 L 244 386 L 226 386
+               L 224 368 L 206 368 L 204 386 L 186 386
+               L 178 350 C 150 330, 138 294, 148 258 Z"
+            fill="url(#skull-fill)" stroke="#05030a" stroke-width="7.5" stroke-linejoin="round"/>
+      <!-- Shaded dark inner cranium wall visible ABOVE the jagged fracture line inside both sockets -->
+      <path d="M 170 296 C 194 278, 224 286, 236 310 C 216 311.0, 184 307.0, 170 296 Z" fill="url(#skull-interior)"/>
+      <path d="M 342 296 C 318 278, 288 286, 276 310 C 296 311.0, 328 307.0, 342 296 Z" fill="url(#skull-interior)"/>
+    </g>
+
+    <!-- Continuous jagged fractured bone edge along the broken back of the skull (shifts with 3D parallax!) -->
+    <g clip-path="url(#l-eye-clip)">
+      <g transform="translate(-4.09 5.74)">
+        <path d="M 132 280 L 154 286 L 166 296 L 178 292 L 190 307 L 201 293 L 214 312 L 228 297 L 242 308 L 256 314 L 270 306 L 284 295 L 298 312 L 311 294 L 324 306 L 336 292 L 350 296 L 364 284 L 380 280" fill="none" stroke="#6f33de" stroke-width="5.2" stroke-linejoin="miter" opacity="0.72"/>
+        <path d="M 132 280 L 154 286 L 166 296 L 178 292 L 190 307 L 201 293 L 214 312 L 228 297 L 242 308 L 256 314 L 270 306 L 284 295 L 298 312 L 311 294 L 324 306 L 336 292 L 350 296 L 364 284 L 380 280" fill="none" stroke="#05030a" stroke-width="3.6" stroke-linejoin="miter"/>
+      </g>
+    </g>
+    <g clip-path="url(#r-eye-clip)">
+      <g transform="translate(-4.09 5.74)">
+        <path d="M 132 280 L 154 286 L 166 296 L 178 292 L 190 307 L 201 293 L 214 312 L 228 297 L 242 308 L 256 314 L 270 306 L 284 295 L 298 312 L 311 294 L 324 306 L 336 292 L 350 296 L 364 284 L 380 280" fill="none" stroke="#6f33de" stroke-width="5.2" stroke-linejoin="miter" opacity="0.72"/>
+        <path d="M 132 280 L 154 286 L 166 296 L 178 292 L 190 307 L 201 293 L 214 312 L 228 297 L 242 308 L 256 314 L 270 306 L 284 295 L 298 312 L 311 294 L 324 306 L 336 292 L 350 296 L 364 284 L 380 280" fill="none" stroke="#05030a" stroke-width="3.6" stroke-linejoin="miter"/>
+      </g>
+    </g>
+
+    <!-- Glowing Spectral Pupils floating in the hollow sockets -->
+    
+          <g clip-path="url(#l-eye-clip)">
+            <circle cx="204.0" cy="300.1" r="12.1" fill="#7a3df0" opacity="0.68" filter="url(#pupil-glow)"/>
+            <circle cx="204.0" cy="300.1" r="8.3" fill="#8b3dff"/>
+            <circle cx="204.0" cy="300.1" r="6.3" fill="#b26bff"/>
+          </g>
+          <g clip-path="url(#r-eye-clip)">
+            <circle cx="308.0" cy="300.1" r="12.1" fill="#7a3df0" opacity="0.68" filter="url(#pupil-glow)"/>
+            <circle cx="308.0" cy="300.1" r="8.3" fill="#8b3dff"/>
+            <circle cx="308.0" cy="300.1" r="6.3" fill="#b26bff"/>
+          </g>
+        
+
+    <!-- Crisp black outlines of the hollow eye sockets -->
+    <path d="M 170 296 C 194 278, 224 286, 236 310 C 216 311.0, 184 307.0, 170 296 Z" fill="none" stroke="#05030a" stroke-width="6" stroke-linejoin="round"/>
+    <path d="M 342 296 C 318 278, 288 286, 276 310 C 296 311.0, 328 307.0, 342 296 Z" fill="none" stroke="#05030a" stroke-width="6" stroke-linejoin="round"/>
+
+    <!-- Articulated Left & Right Eyebrow Crown Bands (black outline) -->
+    <g transform="translate(180 230.89) rotate(11.92) translate(-180 -230)">
+      <path d="M 124 226 C 156 210, 198 214, 232 232 L 226 250 C 194 234, 158 232, 130 244 Z"
+            fill="#7a3df0" stroke="#05030a" stroke-width="6.5" stroke-linejoin="round"/>
+    </g>
+    <g transform="translate(332 230.89) rotate(-11.92) translate(-332 -230)">
+      <path d="M 388 226 C 356 210, 314 214, 280 232 L 286 250 C 318 234, 354 232, 382 244 Z"
+            fill="#7a3df0" stroke="#05030a" stroke-width="6.5" stroke-linejoin="round"/>
+    </g>
+
+    <!-- Central Crown Diamond Gem (black outline) -->
+    <g transform="translate(256 236) scale(1.0726) translate(-256 -236)">
+      <polygon points="256,204 278,236 256,268 234,236"
+               fill="#7a3df0" stroke="#05030a" stroke-width="6.5" stroke-linejoin="round"/>
+      <polygon points="256,217 268,236 256,255 244,236" fill="#a86bff"/>
+    </g>
+
+    <!-- Sharp Nasal Triangle (hollow dark cavity with black outline) -->
+    <polygon points="256,316 269,348 243,348" fill="#05030a" stroke="#05030a" stroke-width="4" stroke-linejoin="round"/>
+    <polygon points="256,323 263,344 249,344" fill="#180b2e"/>
+  </g>
+  </g>
+</svg>
