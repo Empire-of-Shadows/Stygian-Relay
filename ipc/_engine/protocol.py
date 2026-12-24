@@ -40,7 +40,7 @@ from __future__ import annotations
 
 from abc import ABC, abstractmethod
 from dataclasses import dataclass, field
-from typing import Any, Dict, Optional, Tuple
+from typing import Any, Dict, List, Optional, Tuple
 
 PROTOCOL_VERSION = "1"
 
@@ -76,6 +76,14 @@ class Reason:
     TIMEOUT = "timeout"
     UNKNOWN_SERVICE = "unknown_service"
     BAD_RESPONSE = "bad_response"
+
+    # Not answered, from the outbox (``outbox.send_or_queue``). NOT_QUEUED: the
+    # request could not be stored, so no call was made. STILL_QUEUED: it is
+    # stored but was not sent by this call (another task is sending that key
+    # right now, or the stored copy could not be read); it stays stored and is
+    # sent until answered.
+    NOT_QUEUED = "not_queued"
+    STILL_QUEUED = "still_queued"
 
 
 #: Codes produced by the ENGINE rather than by a capability. Their ``reason``
@@ -163,7 +171,9 @@ class ParamSpec:
 
     key: str
     label: str
-    kind: str = "string"  # string | int | float | bool | snowflake
+    # string | int | float | bool | snowflake | snowflake_list. A consumer that
+    # does not know a kind must treat it as free text, never fail on it.
+    kind: str = "string"
     description: str = ""
     required: bool = True
     minimum: Optional[float] = None
@@ -269,3 +279,40 @@ class Capability(ABC):
         if not text.isdigit() or not (17 <= len(text) <= 20):
             return None
         return int(text)
+
+    @staticmethod
+    def require_snowflake_list(
+        params: Dict[str, Any], key: str, *, max_items: int
+    ) -> Optional[List[int]]:
+        """A JSON list of Discord ids, each a string or an int, landing as ints.
+
+        Same id rule as ``require_snowflake`` (17 to 20 digits, ASCII only here),
+        applied to every item. Returns None for anything invalid: not a list, an
+        empty list, any item that is a bool, a float, a negative number or not a
+        snowflake, or more than ``max_items`` ids. Duplicates collapse to one,
+        first occurrence kept, so order is preserved; ``max_items`` counts the
+        unique ids.
+        """
+        raw = params.get(key)
+        if not isinstance(raw, list) or not raw:
+            return None
+        ids: List[int] = []
+        seen = set()
+        for item in raw:
+            if isinstance(item, bool):
+                return None
+            if isinstance(item, int):
+                text = str(item)
+            elif isinstance(item, str):
+                text = item.strip()
+            else:
+                return None
+            if not (text.isascii() and text.isdigit()) or not (17 <= len(text) <= 20):
+                return None
+            value = int(text)
+            if value not in seen:
+                seen.add(value)
+                ids.append(value)
+        if len(ids) > int(max_items):
+            return None
+        return ids

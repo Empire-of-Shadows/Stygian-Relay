@@ -21,6 +21,10 @@ The seam contract (see the bindings reference in ``EmpireSystems/Settings/``):
     DEFAULT_TIMEOUT float                default 5.0 seconds
     ALLOWED_CALLERS set[str] | None      default None = any caller with the key
     build_idempotency_store(db_manager)  optional - durable exactly-once store
+    build_outbox_store(db_manager)       optional - the raw collection of the stored
+                                         outbound queue (see outbox.py); absent = no outbox
+    OUTBOX_SWEEP_SECONDS   float         default 60 - how often the outbox sweep runs
+    OUTBOX_MAX_AGE_SECONDS int           default 30 days - when an unanswered request is dropped
 """
 
 from __future__ import annotations
@@ -42,6 +46,8 @@ _DEFAULTS: Dict[str, Any] = {
     "PEERS": {},
     "DEFAULT_TIMEOUT": 5.0,
     "ALLOWED_CALLERS": None,
+    "OUTBOX_SWEEP_SECONDS": 60.0,
+    "OUTBOX_MAX_AGE_SECONDS": 30 * 24 * 3600,
 }
 
 _bindings: Any = None
@@ -122,6 +128,36 @@ def build_idempotency_store(db_manager: Any) -> Any:
     except Exception:
         logger.exception("build_idempotency_store() failed - falling back to in-memory")
         return None
+
+
+def build_outbox_store(db_manager: Any) -> Any:
+    """The seam's outbox collection, if it provides one. None means no outbox."""
+    seam = _seam()
+    builder = getattr(seam, "build_outbox_store", None) if seam else None
+    if builder is None:
+        return None
+    try:
+        return builder(db_manager)
+    except Exception as exc:
+        # Type only: the message of a driver error can carry a connection string.
+        logger.error(f"build_outbox_store() failed ({type(exc).__name__}) - no outbox")
+        return None
+
+
+def outbox_sweep_seconds() -> float:
+    try:
+        value = float(setting("OUTBOX_SWEEP_SECONDS") or 60.0)
+    except (TypeError, ValueError):
+        return 60.0
+    return value if value > 0 else 60.0
+
+
+def outbox_max_age_seconds() -> int:
+    try:
+        value = int(setting("OUTBOX_MAX_AGE_SECONDS") or 30 * 24 * 3600)
+    except (TypeError, ValueError):
+        return 30 * 24 * 3600
+    return value if value > 0 else 30 * 24 * 3600
 
 
 def reset_cache() -> None:

@@ -36,6 +36,17 @@ bindings seam - the protocol does not move.
 """
 
 from ._engine.client import IpcClient, close_client, get_client
+from ._engine.outbox import (
+    ALREADY_QUEUED,
+    NOT_QUEUED,
+    QUEUED,
+    OutboxRequest,
+    enqueue,
+    register_outbox_handler,
+    send_or_queue,
+    start_outbox,
+    stop_outbox,
+)
 from ._engine.protocol import (
     Capability,
     CapabilityContext,
@@ -50,19 +61,28 @@ from ._engine.registry import REGISTRY, load_registry
 from ._engine.server import start_ipc_server, stop_ipc_server
 
 __all__ = [
+    "ALREADY_QUEUED",
     "Capability",
     "CapabilityContext",
     "IpcClient",
     "IpcResult",
+    "NOT_QUEUED",
+    "OutboxRequest",
     "ParamSpec",
+    "QUEUED",
     "REGISTRY",
     "Reason",
     "close_client",
+    "enqueue",
     "get_client",
     "is_engine_code",
     "load_registry",
     "ok",
+    "register_outbox_handler",
     "reject",
+    "send_or_queue",
     "start_ipc_server",
+    "start_outbox",
     "stop_ipc_server",
+    "stop_outbox",
 ]
