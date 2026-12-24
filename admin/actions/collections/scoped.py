@@ -56,7 +56,8 @@ async def mutate_scoped(
     ``require`` - keys that MUST be present and non-None in ``scope`` (default: guild_id).
 
     Returns ``{"affected_collections": [...], "documents_affected": N}``.
-    Raises ``ValueError`` if the safety guard fails (missing required scope or empty specs).
+    Raises ``ValueError`` if the safety guard fails (missing required scope, empty specs or
+    an unknown mode), always before anything is written.
     """
     if not specs:
         raise ValueError("mutate_scoped requires at least one collection spec")
@@ -67,6 +68,12 @@ async def mutate_scoped(
     query = _build_query(scope)
     if not query:
         raise ValueError("mutate_scoped refuses to run with an empty scope query")
+    # Every mode is checked before the first write, so a misconfigured spec late in the
+    # list can never stop the run after earlier collections were already changed.
+    for spec in specs:
+        mode = spec.get("mode", "delete")
+        if mode not in ("delete", "unset", "set"):
+            raise ValueError(f"unknown mutate_scoped mode {mode!r} for {spec['collection']!r}")
 
     affected: list[str] = []
     total = 0
