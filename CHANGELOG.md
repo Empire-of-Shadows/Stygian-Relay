@@ -27,6 +27,9 @@
   when Discord answered with nothing useful: the page still loads, a list that could not
   be read comes up empty, and a save that could not be checked says so and can be tried
   again.
+- **The same now holds when Discord answers with something unreadable.** On the rare
+  occasion Discord's answer arrives garbled, the dashboard treats it the same way
+  instead of failing with a server error.
 
 ## [Unreleased] - 2026-12-23 (dashboard pages open at the top)
 

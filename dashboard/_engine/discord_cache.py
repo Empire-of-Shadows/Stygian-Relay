@@ -270,6 +270,14 @@ async def _get_with_retry(client: httpx.AsyncClient, url: str) -> Optional[httpx
     if resp.status_code != 200:
         logger.warning("Discord GET %s failed: %s", url, resp.status_code)
         return None
+    # A 200 whose body is not JSON (a proxy or challenge page in front of Discord) is
+    # no answer either: every reader parses the body, and until 2026-12-23 that parse
+    # raised through the reader and the page answered a 500.
+    try:
+        resp.json()
+    except ValueError:
+        logger.warning("Discord GET %s answered 200 with a body that is not JSON", url)
+        return None
     return resp
 
 
