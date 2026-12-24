@@ -41,7 +41,11 @@
   margin-bottom: 16px;
   min-width: 0;
 }
-.eos-field > label:not(.eos-toggle) {
+/* .eos-field__caption is the name of a field whose <label> WRAPS its control
+   (NumberField's "wrapped" layout, EcomRebuild's shape): drawn exactly as a
+   field's own label. */
+.eos-field > label:not(.eos-toggle),
+.eos-field > .eos-field__caption {
   display: block;
   font-size: 12px;
   font-weight: 700;

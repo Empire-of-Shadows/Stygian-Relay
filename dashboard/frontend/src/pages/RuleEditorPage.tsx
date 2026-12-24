@@ -28,6 +28,7 @@ import {
   TextField,
   ToggleField,
 } from "../_engine/components/settings/fields";
+import { NumberField } from "../_engine/components/settings/number";
 import { KeyValue, Rule as Divider } from "../_engine/components/overview/Tile";
 import { formatCount } from "../_engine/format";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
@@ -460,6 +461,8 @@ export function RuleEditorPage() {
                   value={contentFilters.min_length}
                   min={0}
                   max={4000}
+                  integer="trunc"
+                  clamp
                   onChange={(v) => setContentFilters({ ...contentFilters, min_length: v })}
                   description="In characters. 0 copies even an empty message with only an attachment on it."
                 />
@@ -468,6 +471,8 @@ export function RuleEditorPage() {
                   value={contentFilters.max_length}
                   min={0}
                   max={4000}
+                  integer="trunc"
+                  clamp
                   onChange={(v) => setContentFilters({ ...contentFilters, max_length: v })}
                   description="In characters. 4000 is the longest message Discord allows (with Nitro), so it copies anything."
                 />
@@ -766,48 +771,6 @@ function KeywordField({
       <p className="eos-muted" style={{ marginTop: 6, marginBottom: 0 }}>
         {values.length === 0 ? "None set" : `${values.length} of 50`}
       </p>
-    </div>
-  );
-}
-
-/** A whole number with a bounded range. The engine's fields have no numeric input. */
-function NumberField({
-  label,
-  value,
-  min,
-  max,
-  onChange,
-  description,
-}: {
-  label: string;
-  value: number;
-  min: number;
-  max: number;
-  onChange: (v: number) => void;
-  description?: string;
-}) {
-  const id = useId();
-  return (
-    <div className="eos-field">
-      <label htmlFor={id}>{label}</label>
-      {description && (
-        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
-      )}
-      <input
-        id={id}
-        aria-describedby={description ? `${id}-desc` : undefined}
-        type="number"
-        value={String(value)}
-        min={min}
-        max={max}
-        onChange={(e) => {
-          const parsed = Number(e.target.value);
-          // An empty or non-numeric box reads as the floor rather than NaN, which would
-          // otherwise be sent to the API and rejected as a 422 the user cannot explain.
-          if (!Number.isFinite(parsed)) return onChange(min);
-          onChange(Math.min(max, Math.max(min, Math.trunc(parsed))));
-        }}
-      />
     </div>
   );
 }
