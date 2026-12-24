@@ -18,6 +18,7 @@ from dashboard._engine.auth.session import (
     ensure_session_ttl_index,
 )
 from dashboard._engine.auth.oauth import router as auth_router
+from dashboard._engine.hidden_routes import is_api_path, unknown_address
 from dashboard.config import CORS_ORIGINS, IS_PRODUCTION
 from dashboard.holiday_brand import SEASONAL_CACHE_CONTROL, is_seasonal_path, seasonal_file
 from dashboard._engine.rate_limit import rate_limit_middleware
@@ -208,6 +209,11 @@ if os.path.isdir(_frontend_dist):
 
 @app.get("/{path:path}")
 async def spa_fallback(request: Request, path: str):
+    # An API address nothing serves is a plain 404, never the page: the hidden staff
+    # routes answer exactly the same, so neither tells the other apart
+    # (dashboard/_engine/hidden_routes.py, owner ruling 2026-12-23).
+    if is_api_path(path):
+        raise unknown_address(request)
     if path and ".." not in path:
         # The favicon and the bot avatar follow the holiday calendar under their fixed
         # addresses (dashboard/holiday_brand.py); a browser must ask again before reusing

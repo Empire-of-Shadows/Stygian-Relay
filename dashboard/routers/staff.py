@@ -3,8 +3,9 @@
 
 Who may call what:
 
-- ``GET /staff/me`` - any signed-in session; returns the staff permissions that person holds,
-  or an empty list for everyone else.
+- ``GET /staff/me`` - a signed-in session holding some fleet staff permission; returns the
+  staff permissions that person holds (anyone holding none gets the unknown-address answer
+  below, which the page reads as no permissions).
 - ``GET /staff/summary`` - any signed-in session holding AT LEAST ONE ``relay.*`` staff
   permission. The server and member counts, and the responsibilities (``items``) this
   person holds, and only those.
@@ -13,9 +14,13 @@ Who may call what:
   button was used. Nothing about any individual member is stored in the collections these
   read, and nothing about one is returned.
 
-Everyone else gets a plain 404 (401 when signed out): a session that is not such a staff
-member learns nothing. The permission check is the vendored ``_engine/auth/staff.py``,
-which fails closed and reads the registry on every request.
+Everyone else, signed in or signed out, gets exactly what an address the dashboard does not
+serve gets (the vendored ``_engine/hidden_routes.py``, owner ruling 2026-12-23): a 404 for
+GET, a 405 for any other method. ``/staff/me`` answers only a session holding some fleet
+staff permission; anyone else gets that same answer there. So a session that is not such
+a staff member learns nothing, not even that the routes exist. The
+permission check is the vendored ``_engine/auth/staff.py``, which fails closed and reads the
+registry on every request.
 
 These are GETs only, so there is no CSRF dependency here. A read the figures depend on
 failing answers 503 with a plain sentence, never exception text.
@@ -23,9 +28,10 @@ failing answers 503 with a plain sentence, never exception text.
 
 from __future__ import annotations
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, HTTPException, Query, Request
 
 from dashboard._engine.auth.staff import has_staff_permission, staff_permissions
+from dashboard._engine.hidden_routes import hidden_session, unknown_address
 from dashboard.auth.dependencies import get_current_user
 from dashboard.services import staff as staff_service
 from storage.log import get_logger
@@ -33,7 +39,9 @@ from storage.log import get_logger
 logger = get_logger("dashboard.routers.staff")
 router = APIRouter(tags=["staff"])
 
-_NOT_FOUND = "Not Found"
+#: The session dependency of every route here: a signed-out visitor gets the answer of an
+#: address the dashboard does not serve, never a 401 that would show the route exists.
+_hidden_session = hidden_session(get_current_user)
 _UNAVAILABLE = "These figures could not be read right now. Try again in a minute."
 _BAD_DAYS = "Pick 7, 30 or 90 days."
 _BAD_GUILD = "That is not a server id."
@@ -45,25 +53,36 @@ def _ascii_digits(text: str) -> bool:
     return text.isascii() and text.isdigit()
 
 
-async def require_relay_staff(session: dict = Depends(get_current_user)) -> frozenset[str]:
-    """FastAPI dependency: the session's Relay staff permissions; a 404 when it has none."""
+async def require_relay_staff(request: Request,
+                              session: dict = Depends(_hidden_session)) -> frozenset[str]:
+    """FastAPI dependency: the session's Relay staff permissions; when it has none, the
+    answer of an address the dashboard does not serve (a 404 for GET)."""
     permissions = staff_service.relay_permissions(await staff_permissions(session))
     if not permissions:
-        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        raise unknown_address(request)
     return permissions
 
 
-async def require_staff_stats(session: dict = Depends(get_current_user)) -> dict:
-    """FastAPI dependency: the session's user holds ``relay.stats``, else a plain 404."""
+async def require_staff_stats(request: Request,
+                              session: dict = Depends(_hidden_session)) -> dict:
+    """FastAPI dependency: the session's user holds ``relay.stats``, else the answer of an
+    address the dashboard does not serve (a 404 for GET)."""
     if not await has_staff_permission(session, staff_service.STATS_PERMISSION):
-        raise HTTPException(status_code=404, detail=_NOT_FOUND)
+        raise unknown_address(request)
     return session
 
 
 @router.get("/staff/me")
-async def my_staff_permissions(session: dict = Depends(get_current_user)):
-    """The staff permissions the signed-in user holds; an empty list for everyone else."""
-    return {"permissions": sorted(await staff_permissions(session))}
+async def my_staff_permissions(request: Request,
+                               session: dict = Depends(_hidden_session)):
+    """The fleet staff permissions the signed-in user holds. A session holding none gets
+    the answer of an address the dashboard does not serve, as the main site answers its
+    staff area (owner ruling 2026-12-23); the page reads any failure here as no
+    permissions."""
+    permissions = sorted(await staff_permissions(session))
+    if not permissions:
+        raise unknown_address(request)
+    return {"permissions": permissions}
 
 
 @router.get("/staff/summary")
