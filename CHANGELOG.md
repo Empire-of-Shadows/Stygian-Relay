@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] - 2026-12-23 (a note missing since 2026-12-07)
+
+### Added
+- **Feature use is counted per server, never per person.** Since 2026-12-07 the bot counts
+  how many times each of its commands and buttons is used in each server, per day, so we can
+  see which parts of it get used and look after them. It does not record who used anything,
+  and the counts are deleted after about 13 months. A small number of Empire of Shadows staff
+  can see these counts along with each server's name and member count. The privacy policy
+  explains this. This went live on 2026-12-07 and should have been noted here then.
+
 ## [Unreleased] - 2026-12-23 (settings field names for screen readers)
 
 ### Fixed
