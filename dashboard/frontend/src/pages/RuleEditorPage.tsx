@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useId, useMemo, useState } from "react";
 import { Link, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type {
@@ -716,12 +716,15 @@ function KeywordField({
     onChange([...values, word]);
     setDraft("");
   };
+  // Field names for screen readers (2026-12-23), as the engine's fields do: the
+  // label points at the entry box and the description is tied to it.
+  const id = useId();
 
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
       )}
       {values.length > 0 && (
         <div className="kwlist">
@@ -741,6 +744,8 @@ function KeywordField({
       )}
       <div className="kwadd">
         <input
+          id={id}
+          aria-describedby={description ? `${id}-desc` : undefined}
           type="text"
           value={draft}
           maxLength={100}
@@ -781,13 +786,16 @@ function NumberField({
   onChange: (v: number) => void;
   description?: string;
 }) {
+  const id = useId();
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
       )}
       <input
+        id={id}
+        aria-describedby={description ? `${id}-desc` : undefined}
         type="number"
         value={String(value)}
         min={min}
@@ -828,14 +836,17 @@ function IdListField({
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [values]);
+  const id = useId();
 
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>{description}</p>
       )}
       <input
+        id={id}
+        aria-describedby={description ? `${id}-desc` : undefined}
         type="text"
         value={text}
         placeholder="123456789012345678"

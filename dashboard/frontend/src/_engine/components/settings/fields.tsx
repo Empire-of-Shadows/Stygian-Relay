@@ -3,7 +3,7 @@
      python EmpireSystems/tools/sync_dashboard_engine.py
    Drift is enforced by:
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
-import { createContext, useContext, type ReactNode } from "react";
+import { createContext, useContext, useId, type ReactNode } from "react";
 import type { Channel, Role } from "../../api/types";
 import { CreateEntityControl } from "./create";
 import { creatableKinds } from "./names";
@@ -69,12 +69,29 @@ const CHANNELS_UNAVAILABLE =
 const ROLES_UNAVAILABLE =
   "The role list could not be loaded, so there is nothing to choose from here. Whatever is already saved stays as it is. Reload the page to try again.";
 
-function FieldNote({ text }: { text: string }) {
+function FieldNote({ text, id }: { text: string; id?: string }) {
   return (
-    <p className="eos-muted" style={{ marginTop: 6, marginBottom: 0 }}>
+    <p id={id} className="eos-muted" style={{ marginTop: 6, marginBottom: 0 }}>
       {text}
     </p>
   );
+}
+
+/*
+ * Field names for screen readers (added 2026-12-23). Every field's visible name is
+ * tied to what it names, with no change to the markup's shape: a field with one
+ * control puts `htmlFor` on its label and the same `useId()` id on the control; a
+ * field that is a list of checkboxes gives its label an id and marks the box that
+ * already wraps the list `role="group"` with `aria-labelledby`. The description,
+ * the error and the note drawn with a control are tied to it by
+ * `aria-describedby`. A new field must do the same.
+ */
+
+/** The ids of the texts that describe a control, space-separated; undefined when
+ *  none of them is drawn, so no attribute points at nothing. */
+function describedBy(...ids: (string | false | null | undefined)[]): string | undefined {
+  const drawn = ids.filter((x): x is string => !!x);
+  return drawn.length > 0 ? drawn.join(" ") : undefined;
 }
 
 /*
@@ -87,9 +104,9 @@ function fieldClass(error?: string | null): string {
   return error ? "eos-field eos-field--invalid" : "eos-field";
 }
 
-function FieldError({ text }: { text?: string | null }) {
+function FieldError({ text, id }: { text?: string | null; id?: string }) {
   if (!text) return null;
-  return <p className="eos-field__error">{text}</p>;
+  return <p id={id} className="eos-field__error">{text}</p>;
 }
 
 // ---------------------------------------------------------------------------
@@ -158,18 +175,25 @@ export function ChannelField({
     : options.length === 0
       ? "No channels this setting can use were found in this server."
       : null;
+  const id = useId();
   return (
     <div className={fieldClass(error)}>
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <select
+        id={id}
         value={value ?? ""}
         disabled={disabled || channelsFailed}
         aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy(
+          description && `${id}-desc`,
+          error && `${id}-err`,
+          note && `${id}-note`,
+        )}
         onChange={(e) => onChange(e.target.value || null)}
       >
         <option value="">-- not set --</option>
@@ -180,8 +204,8 @@ export function ChannelField({
           </option>
         ))}
       </select>
-      <FieldError text={error} />
-      {note && <FieldNote text={note} />}
+      <FieldError text={error} id={`${id}-err`} />
+      {note && <FieldNote text={note} id={`${id}-note`} />}
       {allowCreate && !disabled && !channelsFailed && (
         <CreateEntityControl
           target="channel"
@@ -221,18 +245,25 @@ export function RoleField({
     : sorted.length === 0
       ? "No roles were found in this server."
       : null;
+  const id = useId();
   return (
     <div className={fieldClass(error)}>
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <select
+        id={id}
         value={value ?? ""}
         disabled={disabled || rolesFailed}
         aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy(
+          description && `${id}-desc`,
+          error && `${id}-err`,
+          note && `${id}-note`,
+        )}
         onChange={(e) => onChange(e.target.value || null)}
       >
         <option value="">-- not set --</option>
@@ -243,8 +274,8 @@ export function RoleField({
           </option>
         ))}
       </select>
-      <FieldError text={error} />
-      {note && <FieldNote text={note} />}
+      <FieldError text={error} id={`${id}-err`} />
+      {note && <FieldNote text={note} id={`${id}-note`} />}
       {allowCreate && !disabled && !rolesFailed && (
         <CreateEntityControl target="role" onCreated={(id) => onChange(id)} />
       )}
@@ -287,15 +318,19 @@ export function MultiRoleField({
     }
     onChange(sorted.filter((r) => next.has(r.id)).map((r) => r.id));
   };
+  const id = useId();
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label id={`${id}-label`}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <div
+        role="group"
+        aria-labelledby={`${id}-label`}
+        aria-describedby={describedBy(description && `${id}-desc`)}
         style={{
           maxHeight: 220,
           overflowY: "auto",
@@ -391,15 +426,19 @@ export function MultiOptionField<V extends string>({
     }
     onChange(options.map(([optValue]) => optValue).filter((o) => next.has(o)));
   };
+  const id = useId();
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label id={`${id}-label`}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <div
+        role="group"
+        aria-labelledby={`${id}-label`}
+        aria-describedby={describedBy(description && `${id}-desc`)}
         style={{
           border: "1px solid var(--border, #2a2a2a)",
           borderRadius: 6,
@@ -449,17 +488,20 @@ export function OptionSelect<V extends string | number>({
   disabled?: boolean;
   description?: string;
 }) {
+  const id = useId();
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <select
+        id={id}
         value={String(value)}
         disabled={disabled}
+        aria-describedby={describedBy(description && `${id}-desc`)}
         onChange={(e) => {
           const raw = e.target.value;
           const sample = options[0]?.[0];
@@ -538,24 +580,27 @@ export function TextField({
   /** Shown in red under the input, which gets a red border. */
   error?: string | null;
 }) {
+  const id = useId();
   return (
     <div className={fieldClass(error)}>
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <input
+        id={id}
         type="text"
         value={value}
         disabled={disabled}
         placeholder={placeholder}
         maxLength={maxLength}
         aria-invalid={error ? true : undefined}
+        aria-describedby={describedBy(description && `${id}-desc`, error && `${id}-err`)}
         onChange={(e) => onChange(e.target.value)}
       />
-      <FieldError text={error} />
+      <FieldError text={error} id={`${id}-err`} />
     </div>
   );
 }
@@ -579,15 +624,18 @@ export function TextareaField({
   maxLength?: number;
   rows?: number;
 }) {
+  const id = useId();
   return (
     <div className="eos-field">
-      <label>{label}</label>
+      <label htmlFor={id}>{label}</label>
       {description && (
-        <p className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
+        <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
       )}
       <textarea
+        id={id}
+        aria-describedby={describedBy(description && `${id}-desc`)}
         value={value}
         rows={rows}
         disabled={disabled}

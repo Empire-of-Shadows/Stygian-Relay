@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-12-23 (settings field names for screen readers)
+
+### Fixed
+- **Screen readers now read each field's name on the dashboard's settings pages and in the
+  rule editor.** Before, a screen reader announced a dropdown, text box or list of
+  checkboxes without saying which setting it was. Each field is now tied to its name, and
+  any explanation or error shown under it is read out too. Nothing looks different.
+
 ## [Unreleased] - 2026-12-23 (dashboard when Discord cannot be reached)
 
 ### Fixed
