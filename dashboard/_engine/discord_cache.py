@@ -86,6 +86,9 @@ from dashboard import config as _config
 logger = logging.getLogger("dashboard.discord_cache")
 
 _TIMEOUT = httpx.Timeout(10.0, connect=5.0)
+# What a request that never got an answer raises (no connection, a timeout, a broken
+# transfer). Named once here so the readers below can answer "could not be read" for it.
+_TRANSPORT_ERRORS = (httpx.HTTPError,)
 
 # TTLs match the values every dashboard already used.
 _GUILDS_TTL = 300.0  # bot guild list + bot id
@@ -255,8 +258,15 @@ async def _get_retrying_429(client: httpx.AsyncClient, url: str) -> httpx.Respon
 
 
 async def _get_with_retry(client: httpx.AsyncClient, url: str) -> Optional[httpx.Response]:
-    """One GET with a single 429 retry. Returns None on non-200."""
-    resp = await _get_retrying_429(client, url)
+    """One GET with a single 429 retry. Returns None on non-200, and None when the
+    request itself failed (no connection, a timeout), so every reader's "could not be
+    read" answer covers Discord being unreachable too. Until 2026-12-23 that case raised
+    through the reader and the page answered a 500."""
+    try:
+        resp = await _get_retrying_429(client, url)
+    except _TRANSPORT_ERRORS as exc:  # no connection, a timeout: no answer
+        logger.warning("Discord GET %s failed: %s", url, type(exc).__name__)
+        return None
     if resp.status_code != 200:
         logger.warning("Discord GET %s failed: %s", url, resp.status_code)
         return None
