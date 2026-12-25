@@ -25,14 +25,22 @@ Payload::
                   "parts": [PART], "items": [NODE]}],
      "locks": {switch_path: label}}
     NODE = {"key", "label", "kind", "description", "extra", "locks",
-            "switch": PART | None, "parts": [PART], "items": [NODE]}
+            "switch": PART | None, "parts": [PART], "items": [NODE],
+            "options": [OPTION]  # only on an item that declares some}
     PART = {"path", "label", "locks"}
+    OPTION = {"value", "label", "description", "default"}
 
 ``description`` is the entry's shared description and ``extra`` that side's own operating
 text (``panel_extra`` or ``dashboard_extra``), both strings, "" when the layout declares
 none (round J1, 2026-12-24: the panel and the dashboard show the same descriptions). Both
 are the small Discord markdown the panel draws; the frontend draws them with
 ``LayoutText``, never as HTML.
+
+``options`` are the choices of a setting picked from a fixed list, in order (round J2,
+2026-12-25: the panel and the dashboard offer the same choices in the same words). ``value``
+keeps its stored type, ``description`` is a plain line ("" when none), ``default`` a bool.
+The key is left out for an item that declares none, so a layout without options answers
+exactly what it did before.
 
 ``locks`` on a part are the master switch paths whose settings lock covers it, outermost
 first; the page draws the part only while every one of them is on. The rules:
@@ -103,6 +111,16 @@ def _texts(node: Any, side: str) -> dict:
     }
 
 
+def _options(node: Any) -> dict:
+    """``{"options": [...]}`` for an item that declares some, else {}."""
+    options = tuple(getattr(node, "options", ()) or ())
+    if not options:
+        return {}
+    return {"options": [{"value": o.value, "label": o.label,
+                         "description": o.description or "", "default": bool(o.default)}
+                        for o in options]}
+
+
 def _part(path: str, label: str, inherited: list[str], locks: _Locks) -> dict:
     return {"path": path, "label": label,
             "locks": _dedupe(inherited + [locks.covering(path) or ""])}
@@ -134,6 +152,7 @@ def _node(node: Any, side: str, locks: _Locks, inherited: list[str],
         "switch": switch,
         "parts": parts,
         "items": children,
+        **_options(node),
     }
 
 

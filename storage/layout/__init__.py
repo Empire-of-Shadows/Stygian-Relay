@@ -49,13 +49,44 @@ side's extra, joined by a blank line). Text is the small Discord markdown the pa
 draws: ``**bold**``, ``code`` between backticks, newlines; a dashboard draws the same
 markup as elements (``LayoutText``), never as HTML.
 
-    from storage.layout import Layout, Feature, Divider, Item, Part, PANEL, DASHBOARD, BOTH
+Change history (round J3, 2026-12-25, the same owner ruling: the page that lists past changes
+uses these names too). An audit entry is stored under a ``(section, key)`` pair, and the two
+sides write different ones for one setting: the panel its menu's key and the node's key
+(``("wyr_schedule", "wyr_hour")``), the dashboard the config section and the dotted path
+(``("wyr", "wyr.post_hour")``). ``Layout.history_match(section, key)`` answers which entry a
+stored pair belongs to, read from the layout alone; nothing stored changes. In this order:
+
+1. a pair an entry declares in ``history`` (for a writer whose pair cannot be derived: a
+   panel node with an ``audit_section``, a dashboard save that audits a whole map);
+2. the panel's own rule: ``(parent key, key)`` for an item, ``(key, key)`` for a feature, and
+   ``(key, key)`` for an item too (a map editor, or a menu drawn without its parent);
+3. the dashboard's rule: the key is a claimed stored path of that config section, or lies
+   under one (one role's entry inside a map); the longest claimed path wins;
+4. the section alone, which names only the feature: when exactly one feature claims paths in
+   that config section or has a menu of that key (an entry written for a setting that no
+   longer exists still belongs to its feature).
+
+A pair several entries fit answers their feature when they share one, else None. None means
+unknown: the reader shows the stored pair as it is, never drops it. A layout that declares no
+``history`` is read by the other rules only.
+
+Options (round J2, 2026-12-25, the same owner ruling: the choices of a setting read the same
+on both sides). A "setting" picked from a fixed list may declare it in ``options``, in order:
+``Option(value, label, description, default)``. ``value`` is what the config stores (a number
+stays a number; the panel, whose choices are texts, converts it), ``description`` one short
+plain line. ``default`` marks what an unset setting reads as, on a list where the panel shows
+that mark: the panel writes it after the label, so a label never spells it out itself. A
+setting that takes several options says ``multiple``. ``Layout.option_labels(path)`` gives the
+words to any other code naming a stored value. An item declaring none changes nothing.
+
+    from storage.layout import Layout, Feature, Divider, Item, Option, Part, PANEL, DASHBOARD, BOTH
 """
 
 from __future__ import annotations
 
 from dataclasses import dataclass
-from typing import Iterator, Union
+from functools import cached_property
+from typing import Any, Iterable, Iterator, Optional, Union
 
 PANEL = "panel"
 DASHBOARD = "dashboard"
@@ -73,6 +104,12 @@ KINDS = frozenset({"setting", "switch", "group", "action", "status", "link"})
 #: Kinds that hold stored values and so may carry ``parts``.
 VALUE_KINDS = frozenset({"setting", "switch", "group", "link"})
 
+#: Kinds that may declare ``options``: a switch is on or off, the rest store no single choice.
+OPTION_KINDS = frozenset({"setting"})
+
+#: How the panel marks a default option; never written in a label (``Option.default`` says it).
+DEFAULT_MARK = "(Default)"
+
 
 @dataclass(frozen=True)
 class Part:
@@ -81,6 +118,19 @@ class Part:
     path: str
     #: The label a side uses when it draws this value on its own; "" = the item's label.
     label: str = ""
+
+
+@dataclass(frozen=True)
+class Option:
+    """One choice of a setting picked from a fixed list (round J2)."""
+
+    #: The stored value, in its stored type (text or a whole number).
+    value: Union[str, int]
+    label: str
+    #: One short plain line saying what the choice does; "" = none.
+    description: str = ""
+    #: What an unset setting reads as, where the panel marks it.
+    default: bool = False
 
 
 @dataclass(frozen=True)
@@ -101,6 +151,13 @@ class Item:
     panel_extra: str = ""
     #: How to operate it on the dashboard only; never a second description.
     dashboard_extra: str = ""
+    #: The ``(section, key)`` pairs its changes are stored under in the change history when
+    #: neither side's own rule gives them; () = none (round J3).
+    history: tuple[tuple[str, str], ...] = ()
+    #: The choices of a setting picked from a fixed list, in order; () = none (round J2).
+    options: tuple[Option, ...] = ()
+    #: Whether several of ``options`` may be chosen at once.
+    multiple: bool = False
 
     def on(self, side: str) -> bool:
         return side in self.sides
@@ -124,6 +181,9 @@ class Feature:
     panel_extra: str = ""
     #: How to operate it on the dashboard only; never a second description.
     dashboard_extra: str = ""
+    #: The ``(section, key)`` pairs its changes are stored under in the change history when
+    #: neither side's own rule gives them; () = none (round J3).
+    history: tuple[tuple[str, str], ...] = ()
 
     @property
     def children(self) -> tuple[Item, ...]:
@@ -143,6 +203,58 @@ class Divider:
 
 Entry = Union[Feature, Divider]
 Node = Union[Feature, Item]
+
+
+@dataclass(frozen=True)
+class HistoryMatch:
+    """The layout entry a stored change history pair belongs to (round J3)."""
+
+    #: The entry's layout path; only its feature's key when that is all the pair tells.
+    path: str
+    #: The setting's label (a part's own when the stored path is such a part), or None when
+    #: only the feature is known.
+    label: Optional[str] = None
+
+    @property
+    def feature(self) -> str:
+        return self.path.split("/", 1)[0]
+
+
+@dataclass(frozen=True)
+class HistoryIndex:
+    """Everything ``Layout.history_match`` reads, so a caller can also turn "every change of
+    this feature" into a database query that agrees with it (the dashboard engine's
+    ``history.py``). None as a value: several features fit, so nobody owns it."""
+
+    #: ``(section, key)`` -> its entry (the declared pairs, then the panel's rule).
+    pairs: dict[tuple[str, str], Optional[HistoryMatch]]
+    #: Stored config path -> its entry; also owns every key under that path.
+    claims: dict[str, Optional[HistoryMatch]]
+    #: Section -> the key of the ONE feature it names.
+    sections: dict[str, str]
+
+    def match(self, section: Any, key: Any) -> Optional[HistoryMatch]:
+        """The entry the stored pair belongs to, or None (see the module doc's order)."""
+        section, key = str(section or ""), str(key or "")
+        if (section, key) in self.pairs:
+            return self.pairs[(section, key)]
+        path = key if section and key.startswith(f"{section}.") else ""
+        while path:
+            if path in self.claims:
+                return self.claims[path]
+            path = path.rpartition(".")[0]
+        feature = self.sections.get(section)
+        return HistoryMatch(feature) if feature else None
+
+
+def _one_match(found: Iterable[HistoryMatch]) -> Optional[HistoryMatch]:
+    """The one entry several candidates agree on: itself, else the feature they share (which
+    setting is then unknown), else None."""
+    matches = list(dict.fromkeys(found))
+    if len(matches) == 1:
+        return matches[0]
+    features = {m.feature for m in matches}
+    return HistoryMatch(features.pop()) if len(features) == 1 else None
 
 
 def _join(parent: str, key: str) -> str:
@@ -219,6 +331,11 @@ class Layout:
                 return part.label or node.label
         raise KeyError(f"{path}: {setting}")
 
+    def option_labels(self, path: str) -> dict[Union[str, int], str]:
+        """Stored value -> label of every option declared at ``path``, in order ({} when
+        none); KeyError when nothing is declared there."""
+        return {option.value: option.label for option in getattr(self.find(path), "options", ())}
+
     def walk(self, side: str | None = None) -> Iterator[tuple[str, Node]]:
         """Every feature and item as ``(path, node)``, depth first, in order. With
         ``side``, an entry not drawn on that side is left out together with its children."""
@@ -254,6 +371,52 @@ class Layout:
                 out.setdefault(stored, []).append(path)
         return out
 
+    # -- Change history ----------------------------------------------------------------
+
+    @cached_property
+    def history_index(self) -> HistoryIndex:
+        """The stored change history pairs, paths and sections each entry owns (round J3;
+        built once, the layout never changes)."""
+        declared: dict[tuple[str, str], list[HistoryMatch]] = {}
+        panel: dict[tuple[str, str], list[HistoryMatch]] = {}
+        alone: dict[tuple[str, str], list[HistoryMatch]] = {}
+        claims: dict[str, list[HistoryMatch]] = {}
+        sections: dict[str, set[str]] = {}
+        for path, node in self.walk():
+            keys = path.split("/")
+            match = HistoryMatch(path, node.label)
+            for section, key in node.history:
+                declared.setdefault((section, key), []).append(match)
+            if isinstance(node, Feature):
+                panel.setdefault((node.key, node.key), []).append(match)
+            else:
+                panel.setdefault((keys[-2], node.key), []).append(match)
+                alone.setdefault((node.key, node.key), []).append(match)
+            if isinstance(node, Feature) or node.kind == "group":
+                sections.setdefault(node.key, set()).add(keys[0])
+            labels = {part.path: part.label for part in node.parts}
+            for stored in self.stored(node):
+                claims.setdefault(stored, []).append(
+                    HistoryMatch(path, labels.get(stored) or node.label))
+                sections.setdefault(stored.split(".", 1)[0], set()).add(keys[0])
+        pairs = {pair: _one_match(found)
+                 for rule in (alone, panel, declared) for pair, found in rule.items()}
+        return HistoryIndex(
+            pairs=pairs,
+            claims={stored: _one_match(found) for stored, found in claims.items()},
+            sections={s: next(iter(owners)) for s, owners in sections.items() if len(owners) == 1},
+        )
+
+    def history_match(self, section: Any, key: Any) -> Optional[HistoryMatch]:
+        """The entry a change stored under ``(section, key)`` belongs to, with its label, or
+        None when no entry or several fit (the module doc has the rules)."""
+        return self.history_index.match(section, key)
+
+    def history_path(self, section: Any, key: Any) -> Optional[str]:
+        """The layout path of ``history_match``, or None."""
+        match = self.history_match(section, key)
+        return match.path if match else None
+
     # -- Soundness ---------------------------------------------------------------------
 
     def validate(self) -> list[str]:
@@ -261,7 +424,9 @@ class Layout:
 
         Duplicate top-level or sibling keys, empty keys or labels, an unknown kind or side,
         a child or part on an entry that cannot hold one, a part that is not a dotted path,
-        a stored path claimed twice, two dividers in a row or a divider at the very end."""
+        a stored path claimed twice, a change history pair declared twice or not a pair of
+        two texts, two dividers in a row or a divider at the very end, and a list of options
+        that is unsound (``_check_options``)."""
         problems: list[str] = []
         seen_top: set[str] = set()
         previous: Entry | None = None
@@ -285,6 +450,22 @@ class Layout:
         for path, owners in self.claims().items():
             if len(owners) > 1:
                 problems.append(f"{path} is claimed by more than one entry: {', '.join(owners)}")
+        problems += self._check_history()
+        return problems
+
+    def _check_history(self) -> list[str]:
+        problems: list[str] = []
+        owners: dict[tuple, list[str]] = {}
+        for path, node in self.walk():
+            for pair in node.history:
+                if not (isinstance(pair, tuple) and len(pair) == 2
+                        and all(isinstance(text, str) and text for text in pair)):
+                    problems.append(f"{path}: history {pair!r} is not a (section, key) pair")
+                    continue
+                owners.setdefault(pair, []).append(path)
+        for pair, paths in owners.items():
+            if len(paths) > 1:
+                problems.append(f"history {pair!r} is declared twice: {', '.join(paths)}")
         return problems
 
     @staticmethod
@@ -304,6 +485,34 @@ class Layout:
         for part in parts:
             if "." not in part.path or part.path.startswith(".") or part.path.endswith("."):
                 problems.append(f"{path}: part {part.path!r} is not a dotted config path")
+        return problems
+
+    @staticmethod
+    def _check_options(path: str, item: Item) -> list[str]:
+        """Options on a kind that holds none, a value that is no text or whole number or of
+        another type than the first, a value declared twice (as text, as the panel sends it),
+        an empty label, a label spelling out the default mark, more than one default where
+        only one option can be chosen."""
+        problems: list[str] = []
+        if item.options and item.kind not in OPTION_KINDS:
+            problems.append(f"{path}: a {item.kind} has no options")
+        seen: set[str] = set()
+        for option in item.options:
+            value = option.value
+            if isinstance(value, bool) or not isinstance(value, (str, int)):
+                problems.append(f"{path}: option {value!r} is not a text or a whole number")
+            elif type(value) is not type(item.options[0].value):
+                problems.append(f"{path}: option {value!r} is of another type than the first one")
+            if str(value) in seen:
+                problems.append(f"{path}: option {value!r} is declared twice")
+            seen.add(str(value))
+            if not option.label:
+                problems.append(f"{path}: option {value!r} has an empty label")
+            elif DEFAULT_MARK in option.label:
+                problems.append(f"{path}: option {value!r} writes {DEFAULT_MARK} in its label; "
+                                f"declare default=True instead")
+        if not item.multiple and sum(1 for option in item.options if option.default) > 1:
+            problems.append(f"{path}: more than one default on a single choice")
         return problems
 
     def _check_items(self, parent: str, items) -> list[str]:
@@ -328,6 +537,7 @@ class Layout:
                 problems.append(f"{path}: only a group has a switch of its own")
             problems += self._check_sides(path, item.sides)
             problems += self._check_parts(path, self._switch_parts(item) + item.parts)
+            problems += self._check_options(path, item)
             problems += self._check_items(path, item.children)
         return problems
 
@@ -335,13 +545,18 @@ class Layout:
 __all__ = [
     "BOTH",
     "DASHBOARD",
+    "DEFAULT_MARK",
     "Divider",
     "Entry",
     "Feature",
+    "HistoryIndex",
+    "HistoryMatch",
     "Item",
     "KINDS",
     "Layout",
     "MAIN_GROUP",
+    "OPTION_KINDS",
+    "Option",
     "PANEL",
     "Part",
     "SIDES",

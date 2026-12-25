@@ -18,6 +18,11 @@
  * layout declares none. Both are the small Discord markdown the panel draws; draw them with
  * `components/settings/LayoutText.tsx`, never as HTML.
  *
+ * Options (round J2, 2026-12-25: the panel and the dashboard offer the same choices in the
+ * same words): a setting picked from a fixed list carries `options`, [] when the layout
+ * declares none. Hand them to `OptionSelect` / `MultiOptionField` through `textOptions` /
+ * `numberOptions`, and name a stored value elsewhere with `optionText`.
+ *
  * Opt-in: a dashboard that imports none of this is unchanged.
  */
 
@@ -27,6 +32,16 @@ export interface LayoutPart {
   path: string;
   label: string;
   locks: string[];
+}
+
+/** One choice of a setting picked from a fixed list. `value` is what the config stores. */
+export interface LayoutOption {
+  value: string | number;
+  label: string;
+  /** One plain line saying what the choice does ("" when none). */
+  description: string;
+  /** What an unset setting reads as (the panel writes "(Default)" after its label). */
+  default: boolean;
 }
 
 /** An item (a setting, switch, group, action, status or link) in its parent's order. */
@@ -44,6 +59,8 @@ export interface LayoutNode {
   switch: LayoutPart | null;
   parts: LayoutPart[];
   items: LayoutNode[];
+  /** The choices of a setting picked from a fixed list, in order ([] when none). */
+  options: LayoutOption[];
 }
 
 /** A top-level entry: one rail entry. `group` is the divider above it ("main" first). */
@@ -84,6 +101,17 @@ function asPart(v: unknown): LayoutPart | null {
   return { path: v.path, label: typeof v.label === "string" ? v.label : "", locks: asStrings(v.locks) };
 }
 
+function asOption(v: unknown): LayoutOption | null {
+  if (!isObject(v) || typeof v.label !== "string" || !v.label) return null;
+  if (typeof v.value !== "string" && !(typeof v.value === "number" && Number.isFinite(v.value))) return null;
+  return {
+    value: v.value,
+    label: v.label,
+    description: typeof v.description === "string" ? v.description : "",
+    default: v.default === true,
+  };
+}
+
 function asNode(v: unknown): LayoutNode | null {
   if (!isObject(v) || typeof v.key !== "string" || !v.key || typeof v.label !== "string") return null;
   return {
@@ -96,6 +124,7 @@ function asNode(v: unknown): LayoutNode | null {
     switch: v.switch == null ? null : asPart(v.switch),
     parts: Array.isArray(v.parts) ? v.parts.map(asPart).filter((p): p is LayoutPart => p !== null) : [],
     items: Array.isArray(v.items) ? v.items.map(asNode).filter((n): n is LayoutNode => n !== null) : [],
+    options: Array.isArray(v.options) ? v.options.map(asOption).filter((o): o is LayoutOption => o !== null) : [],
   };
 }
 
@@ -138,6 +167,41 @@ export function findFeature(layout: SettingsLayout, key: string | null | undefin
 /** Every node under (and including) `node`, depth first, in order. */
 export function walkNodes(node: LayoutNode): LayoutNode[] {
   return [node, ...node.items.flatMap(walkNodes)];
+}
+
+/** The options of the item with `key` anywhere under `node` ([] when it has none). */
+export function optionsOf(node: LayoutNode | null | undefined, key: string): LayoutOption[] {
+  return (node ? walkNodes(node).find((n) => n.key === key)?.options : undefined) ?? [];
+}
+
+/** Options as the settings fields take them (`fields.tsx` `FieldOption`): value, label and,
+ *  for one that has it, its description. */
+function fieldOptions<V extends string | number>(
+  options: LayoutOption[],
+  ofType: (v: string | number) => v is V,
+): [V, string, string?][] {
+  const out: [V, string, string?][] = [];
+  for (const o of options) {
+    if (!ofType(o.value)) continue;
+    out.push(o.description ? [o.value, o.label, o.description] : [o.value, o.label]);
+  }
+  return out;
+}
+
+/** The options of a setting stored as text, for `OptionSelect` / `MultiOptionField`. An
+ *  option of the other type is left out, so a field never writes a value of the wrong type. */
+export function textOptions(options: LayoutOption[]): [string, string, string?][] {
+  return fieldOptions(options, (v): v is string => typeof v === "string");
+}
+
+/** The options of a setting stored as a number, for `OptionSelect`. */
+export function numberOptions(options: LayoutOption[]): [number, string, string?][] {
+  return fieldOptions(options, (v): v is number => typeof v === "number");
+}
+
+/** A stored value's own words, the raw value when no option holds it. */
+export function optionText(options: LayoutOption[], value: string | number): string {
+  return options.find((o) => o.value === value)?.label ?? String(value);
 }
 
 /**

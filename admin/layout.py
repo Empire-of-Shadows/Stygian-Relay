@@ -31,6 +31,12 @@ bot's constructors. One that differs is reported, but only for an entry that dec
 description or a panel extra; an entry declaring neither is never checked, so a layout
 without descriptions reports exactly what it did before.
 
+Options likewise (round J2, 2026-12-25): a choice node's ``options`` are
+``panel_options(LAYOUT.find(path))``, the layout's choices in the shape a node takes, with
+" (Default)" after the label of the declared default, because the engine finds a node's
+default by that mark (``views/panel_engine.py`` ``_get_default_option_value``). A node whose
+options differ is reported, only for an entry that declares some.
+
 A mismatch never raises: it is a problem in the returned list, also logged as a warning,
 and the panel keeps working. A node the layout does not declare keeps its place relative
 to the other undeclared nodes, after every declared one; a panel item the layout declares
@@ -119,9 +125,38 @@ def _check_description(node: Any, entry: Any, where: str, problems: list[str]) -
             f"{where}: the node's description {description!r} is not the layout's {expected!r}")
 
 
+#: What follows a default option's label on the panel. ``_get_default_option_value`` looks
+#: for it and ``_option_label`` takes it off again, so both must know these exact characters.
+DEFAULT_SUFFIX = " (Default)"
+
+
+def panel_options(entry: Any) -> list[tuple]:
+    """``entry``'s declared options as a panel node's ``options``: ``(value, label)``, or
+    ``(value, label, description)`` for one with a description, the value as text, the
+    default's label ending in ``DEFAULT_SUFFIX``. [] for an entry declaring none."""
+    out: list[tuple] = []
+    for option in getattr(entry, "options", ()) or ():
+        label = f"{option.label}{DEFAULT_SUFFIX}" if option.default else option.label
+        head = (str(option.value), label)
+        out.append((*head, option.description) if option.description else head)
+    return out
+
+
+def _check_options(node: Any, entry: Any, where: str, problems: list[str]) -> None:
+    """Report a node whose options are not the layout's (round J2), only for an entry that
+    declares some: a list the layout does not know is never checked."""
+    expected = panel_options(entry)
+    if not expected:
+        return
+    options = [tuple(option) for option in getattr(node, "options", None) or ()]
+    if options != expected:
+        problems.append(f"{where}: the node's options {options!r} are not the layout's {expected!r}")
+
+
 def _apply_below(node: Any, entry: Any, where: str, problems: list[str]) -> None:
     _check_label(node, entry, where, problems)
     _check_description(node, entry, where, problems)
+    _check_options(node, entry, where, problems)
     children = tuple(getattr(entry, "children", ()) or ())
     menu = _menu_of(node)
     if menu is None:
@@ -152,4 +187,4 @@ def apply_layout(root: Any, layout: Any) -> list[str]:
     return problems
 
 
-__all__ = ["apply_layout", "panel_description", "PANEL_SIDE"]
+__all__ = ["apply_layout", "panel_description", "panel_options", "DEFAULT_SUFFIX", "PANEL_SIDE"]

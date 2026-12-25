@@ -353,13 +353,20 @@ class PanelFlow:
 
     async def _after_write(
         self, interaction: discord.Interaction, action: str, old_value, new_value,
+        *, key: Optional[str] = None,
     ) -> None:
-        """Post-write bookkeeping: caches, audit trail, message-1 summary."""
+        """Post-write bookkeeping: caches, audit trail, message-1 summary.
+
+        ``key`` (round J4, 2026-12-25) names what the write changed in the change history
+        when it is not this flow's own node: a screen that also holds its feature's switch
+        passes the feature's key for a press of that switch. Without it the entry is stored
+        under the node's key, as before."""
         self.cog._invalidate_guild_caches(self.guild.id)
+        stored_as = {} if key is None else {"key": key}
         await self.cog._audit(
             interaction, self.guild.id, self.node,
             old_value=old_value, new_value=new_value,
-            action=action, section=self.audit_section or None,
+            action=action, section=self.audit_section or None, **stored_as,
         )
         if self.ctx.refresh_parent:
             await self.ctx.refresh_parent()

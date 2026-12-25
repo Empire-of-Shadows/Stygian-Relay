@@ -97,6 +97,9 @@ export interface FeatureStatus {
   key: string;
   label: string;
   state: FeatureState;
+  /** The bot's own word for this feature's state, drawn instead of the state's word (e.g.
+   *  "Set up" for a feature with no switch of its own). Absent or empty: the state's word. */
+  state_word?: string | null;
   /** Short human line: "Posted today - 7 votes", "No channel set". */
   detail: string;
   /** Settings key this feature deep-links to. Null if not settable. */

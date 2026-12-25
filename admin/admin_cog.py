@@ -441,8 +441,12 @@ class AdminCog(commands.Cog):
         *,
         parent_node: PanelNode | None = None,
         section: str | None = None,
+        key: str | None = None,
     ) -> None:
         """Persist an audit entry for a successful admin-driven mutation.
+
+        Stored under the node's own key unless ``key`` names another (round J4: a bespoke
+        screen that holds more than the setting its node is for).
 
         Failures are swallowed: an audit-write failure must never block a
         user-visible save from appearing successful.
@@ -453,7 +457,7 @@ class AdminCog(commands.Cog):
                 actor_id=int(interaction.user.id),
                 actor_name=str(interaction.user),
                 section=section or self._resolve_section(node, parent_node),
-                key=node.key,
+                key=key or node.key,
                 old_value=old_value,
                 new_value=new_value,
                 action=action,

@@ -4,7 +4,7 @@
    Drift is enforced by:
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
 import { Fragment, type ReactNode } from "react";
-import type { LayoutFeature, LayoutNode, LayoutPart } from "../../api/layout";
+import type { LayoutFeature, LayoutNode, LayoutOption, LayoutPart } from "../../api/layout";
 import { LockedSettings, type LockedReduction } from "../permissions/SwitchReadiness";
 import { FRow, Fieldset } from "./fields";
 
@@ -51,13 +51,17 @@ export interface LayoutUnit {
  *  Round J1 (2026-12-24): `description` is the layout's shared description of an item or an
  *  intro's feature or group (the text the panel shows too) and `extra` the dashboard's own
  *  operating text, both "" when none and always "" for a part or a switch (they have no
- *  description of their own). Draw them with `LayoutText`, never a description of your own. */
+ *  description of their own). Draw them with `LayoutText`, never a description of your own.
+ *
+ *  Round J2 (2026-12-25): `options` are an item's choices as the panel offers them, [] when
+ *  the layout declares none and for a part, a switch or an intro. Never a list of your own. */
 export interface LayoutTarget {
   key: string;
   label: string;
   parts: LayoutPart[];
   description: string;
   extra: string;
+  options: LayoutOption[];
 }
 
 export type LayoutRender = (target: LayoutTarget) => LayoutUnit | LayoutPiece | LayoutPiece[] | null | undefined;
@@ -195,11 +199,11 @@ export function LayoutForm({ feature, locks, renderers, switchOn, hides }: Layou
   };
 
   const partTarget = (part: LayoutPart): LayoutTarget => ({
-    key: part.path, label: part.label, parts: [part], description: "", extra: "",
+    key: part.path, label: part.label, parts: [part], description: "", extra: "", options: [],
   });
   const nodeTarget = (node: LayoutNode): LayoutTarget => ({
     key: node.key, label: node.label, parts: node.parts,
-    description: node.description ?? "", extra: node.extra ?? "",
+    description: node.description ?? "", extra: node.extra ?? "", options: node.options ?? [],
   });
   const switchUnit = (part: LayoutPart | null): Unit[] => {
     if (!part) return [];

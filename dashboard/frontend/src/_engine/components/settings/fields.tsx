@@ -90,7 +90,16 @@ function FieldNote({ text, id }: { text: string; id?: string }) {
  * pass the settings layout's shared text drawn as elements (`describeLayoutText` in
  * `LayoutText.tsx`, which gives undefined for an empty text so nothing is drawn or tied).
  * A string draws exactly as before.
+ *
+ * An option may carry one line saying what the choice does (round J2, 2026-12-25, opt-in:
+ * a list of [value, label] pairs draws exactly as before). `OptionSelect` draws the picked
+ * option's line under the select, `MultiOptionField` each option's under its checkbox, and
+ * each is tied to its control by `aria-describedby`, outside the label so the control's
+ * name stays the option's name.
  */
+
+/** A fixed list's entry: the stored value, its label, and optionally what it does. */
+export type FieldOption<V extends string | number> = [V, string, string?];
 
 /** The ids of the texts that describe a control, space-separated; undefined when
  *  none of them is drawn, so no attribute points at nothing. */
@@ -411,7 +420,7 @@ export function MultiOptionField<V extends string>({
   label: string;
   description?: ReactNode;
   value: V[];
-  options: [V, string][];
+  options: FieldOption<V>[];
   onChange: (v: V[]) => void;
   disabled?: boolean;
   requireOne?: boolean;
@@ -453,26 +462,39 @@ export function MultiOptionField<V extends string>({
           gap: 4,
         }}
       >
-        {options.map(([optValue, optLabel]) => (
-          <label
-            key={String(optValue)}
-            style={{
-              display: "flex",
-              alignItems: "center",
-              gap: 8,
-              cursor: disabled ? "not-allowed" : "pointer",
-              opacity: disabled ? 0.5 : 1,
-            }}
-          >
-            <input
-              type="checkbox"
-              checked={selected.has(optValue)}
-              disabled={disabled}
-              onChange={() => toggle(optValue)}
-            />
-            <span>{optLabel}</span>
-          </label>
-        ))}
+        {options.map(([optValue, optLabel, optText], i) => {
+          const textId = `${id}-opt${i}`;
+          const row = (
+            <label
+              key={String(optValue)}
+              style={{
+                display: "flex",
+                alignItems: "center",
+                gap: 8,
+                cursor: disabled ? "not-allowed" : "pointer",
+                opacity: disabled ? 0.5 : 1,
+              }}
+            >
+              <input
+                type="checkbox"
+                checked={selected.has(optValue)}
+                disabled={disabled}
+                aria-describedby={optText ? textId : undefined}
+                onChange={() => toggle(optValue)}
+              />
+              <span>{optLabel}</span>
+            </label>
+          );
+          if (!optText) return row;
+          return (
+            <div key={String(optValue)}>
+              {row}
+              <p id={textId} className="eos-muted" style={{ margin: "2px 0 0 24px" }}>
+                {optText}
+              </p>
+            </div>
+          );
+        })}
       </div>
     </div>
   );
@@ -488,12 +510,13 @@ export function OptionSelect<V extends string | number>({
 }: {
   label: string;
   value: V;
-  options: [V, string][];
+  options: FieldOption<V>[];
   onChange: (v: V) => void;
   disabled?: boolean;
   description?: ReactNode;
 }) {
   const id = useId();
+  const picked = options.find(([v]) => String(v) === String(value))?.[2];
   return (
     <div className="eos-field">
       <label htmlFor={id}>{label}</label>
@@ -506,7 +529,7 @@ export function OptionSelect<V extends string | number>({
         id={id}
         value={String(value)}
         disabled={disabled}
-        aria-describedby={describedBy(description ? `${id}-desc` : undefined)}
+        aria-describedby={describedBy(description ? `${id}-desc` : undefined, picked && `${id}-opt`)}
         onChange={(e) => {
           const raw = e.target.value;
           const sample = options[0]?.[0];
@@ -523,6 +546,7 @@ export function OptionSelect<V extends string | number>({
           </option>
         ))}
       </select>
+      {picked ? <FieldNote text={picked} id={`${id}-opt`} /> : null}
     </div>
   );
 }
