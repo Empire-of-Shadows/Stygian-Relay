@@ -85,6 +85,11 @@ function FieldNote({ text, id }: { text: string; id?: string }) {
  * already wraps the list `role="group"` with `aria-labelledby`. The description,
  * the error and the note drawn with a control are tied to it by
  * `aria-describedby`. A new field must do the same.
+ *
+ * A description may be a node as well as a string (round J1, 2026-12-24), so a page can
+ * pass the settings layout's shared text drawn as elements (`describeLayoutText` in
+ * `LayoutText.tsx`, which gives undefined for an empty text so nothing is drawn or tied).
+ * A string draws exactly as before.
  */
 
 /** The ids of the texts that describe a control, space-separated; undefined when
@@ -159,7 +164,7 @@ export function ChannelField({
   /** The channel types this setting accepts, when it takes more than one.
    *  Wins over filterType. Also decides what the Create button can make. */
   channelTypes?: number[];
-  description?: string;
+  description?: ReactNode;
   /** Shown in red under the picker, which gets a red border. */
   error?: string | null;
   /** Inside an EntityCreatorProvider, set false to hide the Create button. */
@@ -179,18 +184,18 @@ export function ChannelField({
   return (
     <div className={fieldClass(error)}>
       <label htmlFor={id}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <select
         id={id}
         value={value ?? ""}
         disabled={disabled || channelsFailed}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(
-          description && `${id}-desc`,
+          description ? `${id}-desc` : undefined,
           error && `${id}-err`,
           note && `${id}-note`,
         )}
@@ -232,7 +237,7 @@ export function RoleField({
   roles: Role[];
   onChange: (v: string | null) => void;
   disabled?: boolean;
-  description?: string;
+  description?: ReactNode;
   /** Shown in red under the picker, which gets a red border. */
   error?: string | null;
   /** Inside an EntityCreatorProvider, set false to hide the Create button. */
@@ -249,18 +254,18 @@ export function RoleField({
   return (
     <div className={fieldClass(error)}>
       <label htmlFor={id}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <select
         id={id}
         value={value ?? ""}
         disabled={disabled || rolesFailed}
         aria-invalid={error ? true : undefined}
         aria-describedby={describedBy(
-          description && `${id}-desc`,
+          description ? `${id}-desc` : undefined,
           error && `${id}-err`,
           note && `${id}-note`,
         )}
@@ -294,7 +299,7 @@ export function MultiRoleField({
   allowCreate = true,
 }: {
   label: string;
-  description?: string;
+  description?: ReactNode;
   value: string[];
   roles: Role[];
   max?: number;
@@ -322,15 +327,15 @@ export function MultiRoleField({
   return (
     <div className="eos-field">
       <label id={`${id}-label`}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <div
         role="group"
         aria-labelledby={`${id}-label`}
-        aria-describedby={describedBy(description && `${id}-desc`)}
+        aria-describedby={describedBy(description ? `${id}-desc` : undefined)}
         style={{
           maxHeight: 220,
           overflowY: "auto",
@@ -404,7 +409,7 @@ export function MultiOptionField<V extends string>({
   requireOne,
 }: {
   label: string;
-  description?: string;
+  description?: ReactNode;
   value: V[];
   options: [V, string][];
   onChange: (v: V[]) => void;
@@ -430,15 +435,15 @@ export function MultiOptionField<V extends string>({
   return (
     <div className="eos-field">
       <label id={`${id}-label`}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <div
         role="group"
         aria-labelledby={`${id}-label`}
-        aria-describedby={describedBy(description && `${id}-desc`)}
+        aria-describedby={describedBy(description ? `${id}-desc` : undefined)}
         style={{
           border: "1px solid var(--border, #2a2a2a)",
           borderRadius: 6,
@@ -486,22 +491,22 @@ export function OptionSelect<V extends string | number>({
   options: [V, string][];
   onChange: (v: V) => void;
   disabled?: boolean;
-  description?: string;
+  description?: ReactNode;
 }) {
   const id = useId();
   return (
     <div className="eos-field">
       <label htmlFor={id}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <select
         id={id}
         value={String(value)}
         disabled={disabled}
-        aria-describedby={describedBy(description && `${id}-desc`)}
+        aria-describedby={describedBy(description ? `${id}-desc` : undefined)}
         onChange={(e) => {
           const raw = e.target.value;
           const sample = options[0]?.[0];
@@ -534,7 +539,7 @@ export function ToggleField({
   value: boolean;
   onChange: (v: boolean) => void;
   disabled?: boolean;
-  description?: string;
+  description?: ReactNode;
   /** The id of the element that says why the switch is held back (round E3,
    *  `aria-describedby`). Absent: nothing is added. */
   describedBy?: string;
@@ -551,11 +556,11 @@ export function ToggleField({
         />
         <span>{label}</span>
       </label>
-      {description && (
+      {description ? (
         <p className="eos-muted" style={{ marginTop: 4, marginBottom: 0 }}>
           {description}
         </p>
-      )}
+      ) : null}
     </div>
   );
 }
@@ -574,7 +579,7 @@ export function TextField({
   value: string;
   onChange: (v: string) => void;
   disabled?: boolean;
-  description?: string;
+  description?: ReactNode;
   placeholder?: string;
   maxLength?: number;
   /** Shown in red under the input, which gets a red border. */
@@ -584,11 +589,11 @@ export function TextField({
   return (
     <div className={fieldClass(error)}>
       <label htmlFor={id}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <input
         id={id}
         type="text"
@@ -597,7 +602,7 @@ export function TextField({
         placeholder={placeholder}
         maxLength={maxLength}
         aria-invalid={error ? true : undefined}
-        aria-describedby={describedBy(description && `${id}-desc`, error && `${id}-err`)}
+        aria-describedby={describedBy(description ? `${id}-desc` : undefined, error && `${id}-err`)}
         onChange={(e) => onChange(e.target.value)}
       />
       <FieldError text={error} id={`${id}-err`} />
@@ -619,7 +624,7 @@ export function TextareaField({
   value: string;
   onChange: (v: string) => void;
   disabled?: boolean;
-  description?: string;
+  description?: ReactNode;
   placeholder?: string;
   maxLength?: number;
   rows?: number;
@@ -628,14 +633,14 @@ export function TextareaField({
   return (
     <div className="eos-field">
       <label htmlFor={id}>{label}</label>
-      {description && (
+      {description ? (
         <p id={`${id}-desc`} className="eos-muted" style={{ marginTop: 0, marginBottom: 6 }}>
           {description}
         </p>
-      )}
+      ) : null}
       <textarea
         id={id}
-        aria-describedby={describedBy(description && `${id}-desc`)}
+        aria-describedby={describedBy(description ? `${id}-desc` : undefined)}
         value={value}
         rows={rows}
         disabled={disabled}

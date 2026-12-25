@@ -32,6 +32,23 @@ dashboard process can import it.
 
 Paths address an entry by keys: ``"wyr_settings"``, ``"wyr_settings/wyr_schedule/wyr_hour"``.
 
+Descriptions (round J1, 2026-12-24, owner ruling 2026-12-23: the panel and the dashboard use
+the same names AND the same descriptions, declared once). Every ``Feature`` and ``Item`` may
+carry three texts, all optional (``""`` = none, and a layout that declares none changes
+nothing on either side):
+
+- ``description``: what the thing is or does. The ONE text both sides show.
+- ``panel_extra``: only how to operate it on the panel (the "Click **Upload JSON** below"
+  instructions, "Each field autosaves independently.").
+- ``dashboard_extra``: only how to operate it on the dashboard.
+
+An extra is never a second description: anything true of the setting itself belongs in
+``description``, so both sides say it. ``Layout.description(path)`` reads the shared text;
+``Layout.described(path, side)`` gives what that side draws (the description, then the
+side's extra, joined by a blank line). Text is the small Discord markdown the panel already
+draws: ``**bold**``, ``code`` between backticks, newlines; a dashboard draws the same
+markup as elements (``LayoutText``), never as HTML.
+
     from storage.layout import Layout, Feature, Divider, Item, Part, PANEL, DASHBOARD, BOTH
 """
 
@@ -78,6 +95,12 @@ class Item:
     children: tuple["Item", ...] = ()
     #: A group's own master switch (its manifest path), if it has one.
     switch: str | None = None
+    #: What it is or does, shown by both sides; "" = none (round J1).
+    description: str = ""
+    #: How to operate it on the panel only; never a second description.
+    panel_extra: str = ""
+    #: How to operate it on the dashboard only; never a second description.
+    dashboard_extra: str = ""
 
     def on(self, side: str) -> bool:
         return side in self.sides
@@ -95,6 +118,12 @@ class Feature:
     sides: tuple[str, ...] = BOTH
     #: What the entry itself stores when it is a single setting (Panel Access Roles).
     parts: tuple[Part, ...] = ()
+    #: What it is or does, shown by both sides; "" = none (round J1).
+    description: str = ""
+    #: How to operate it on the panel only; never a second description.
+    panel_extra: str = ""
+    #: How to operate it on the dashboard only; never a second description.
+    dashboard_extra: str = ""
 
     @property
     def children(self) -> tuple[Item, ...]:
@@ -165,6 +194,21 @@ class Layout:
     def label(self, path: str) -> str:
         """The label declared at ``path``; KeyError when nothing is declared there."""
         return self.find(path).label
+
+    def description(self, path: str) -> str:
+        """The shared description declared at ``path`` ("" when none); KeyError when
+        nothing is declared there."""
+        return self.find(path).description
+
+    def described(self, path: str, side: str) -> str:
+        """What ``side`` draws as the description at ``path``: the shared description, then
+        that side's extra, joined by a blank line ("" when neither is declared). KeyError
+        for an unknown path, ValueError for an unknown side."""
+        if side not in SIDES:
+            raise ValueError(f"unknown side {side!r}")
+        node = self.find(path)
+        extra = node.panel_extra if side == PANEL else node.dashboard_extra
+        return "\n\n".join(text for text in (node.description, extra) if text)
 
     def part_label(self, path: str, setting: str) -> str:
         """The label of the part storing ``setting`` on the item at ``path`` (its own

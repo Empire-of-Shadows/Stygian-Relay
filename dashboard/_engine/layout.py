@@ -21,11 +21,18 @@ Payload::
     {"side": "dashboard",
      "entries": [{"type": "divider", "key", "label"} |
                  {"type": "feature", "key", "label", "group", "kind": "feature",
-                  "locks": [], "switch": PART | None, "parts": [PART], "items": [NODE]}],
+                  "description", "extra", "locks": [], "switch": PART | None,
+                  "parts": [PART], "items": [NODE]}],
      "locks": {switch_path: label}}
-    NODE = {"key", "label", "kind", "locks", "switch": PART | None, "parts": [PART],
-            "items": [NODE]}
+    NODE = {"key", "label", "kind", "description", "extra", "locks",
+            "switch": PART | None, "parts": [PART], "items": [NODE]}
     PART = {"path", "label", "locks"}
+
+``description`` is the entry's shared description and ``extra`` that side's own operating
+text (``panel_extra`` or ``dashboard_extra``), both strings, "" when the layout declares
+none (round J1, 2026-12-24: the panel and the dashboard show the same descriptions). Both
+are the small Discord markdown the panel draws; the frontend draws them with
+``LayoutText``, never as HTML.
 
 ``locks`` on a part are the master switch paths whose settings lock covers it, outermost
 first; the page draws the part only while every one of them is on. The rules:
@@ -88,6 +95,14 @@ class _Locks:
         return {lock.switch: lock.label for lock in self._locks}
 
 
+def _texts(node: Any, side: str) -> dict:
+    """The entry's shared description and ``side``'s extra ("" when undeclared)."""
+    return {
+        "description": getattr(node, "description", "") or "",
+        "extra": getattr(node, f"{side}_extra", "") or "",
+    }
+
+
 def _part(path: str, label: str, inherited: list[str], locks: _Locks) -> dict:
     return {"path": path, "label": label,
             "locks": _dedupe(inherited + [locks.covering(path) or ""])}
@@ -114,6 +129,7 @@ def _node(node: Any, side: str, locks: _Locks, inherited: list[str],
         "key": node.key,
         "label": node.label,
         "kind": node.kind,
+        **_texts(node, side),
         "locks": own_locks,
         "switch": switch,
         "parts": parts,
@@ -134,6 +150,7 @@ def _feature(feature: Any, group: str, side: str, locks: _Locks) -> dict:
         "label": feature.label,
         "group": group,
         "kind": "feature",
+        **_texts(feature, side),
         "locks": [],
         "switch": switch,
         "parts": parts,

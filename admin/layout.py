@@ -25,6 +25,12 @@ Labels are NOT written here: the bot's node constructors read them from the layo
 (``LAYOUT.label("feature/item")``), so a node's label is the layout's from the moment it
 exists. A label that still differs is reported.
 
+Descriptions likewise (round J1, 2026-12-24): a node's ``description`` is the layout's
+``described(path, "panel")`` (the shared description, then the panel extra), read by the
+bot's constructors. One that differs is reported, but only for an entry that declares a
+description or a panel extra; an entry declaring neither is never checked, so a layout
+without descriptions reports exactly what it did before.
+
 A mismatch never raises: it is a problem in the returned list, also logged as a warning,
 and the panel keeps working. A node the layout does not declare keeps its place relative
 to the other undeclared nodes, after every declared one; a panel item the layout declares
@@ -92,8 +98,30 @@ def _check_label(node: Any, entry: Any, where: str, problems: list[str]) -> None
         problems.append(f"{where}: the node's label {label!r} is not the layout's {entry.label!r}")
 
 
+def panel_description(entry: Any) -> str:
+    """What the panel draws as ``entry``'s description: its shared ``description``, then its
+    ``panel_extra``, joined by a blank line ("" when neither is declared). The same text as
+    ``Layout.described(path, "panel")``, read off the entry so a layout entry without the
+    round J1 fields reads as declaring none."""
+    texts = (getattr(entry, "description", "") or "", getattr(entry, "panel_extra", "") or "")
+    return "\n\n".join(text for text in texts if text)
+
+
+def _check_description(node: Any, entry: Any, where: str, problems: list[str]) -> None:
+    """Report a node whose description is not the layout's (round J1), only for an entry that
+    declares a description or a panel extra: an undeclared one is never checked."""
+    expected = panel_description(entry)
+    if not expected:
+        return
+    description = getattr(node, "description", None)
+    if description != expected:
+        problems.append(
+            f"{where}: the node's description {description!r} is not the layout's {expected!r}")
+
+
 def _apply_below(node: Any, entry: Any, where: str, problems: list[str]) -> None:
     _check_label(node, entry, where, problems)
+    _check_description(node, entry, where, problems)
     children = tuple(getattr(entry, "children", ()) or ())
     menu = _menu_of(node)
     if menu is None:
@@ -124,4 +152,4 @@ def apply_layout(root: Any, layout: Any) -> list[str]:
     return problems
 
 
-__all__ = ["apply_layout", "PANEL_SIDE"]
+__all__ = ["apply_layout", "panel_description", "PANEL_SIDE"]

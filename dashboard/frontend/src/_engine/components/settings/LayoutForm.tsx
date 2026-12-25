@@ -46,11 +46,18 @@ export interface LayoutUnit {
 
 /** What a renderer is drawing, with the layout's names: an item (its label and parts), a
  *  part a feature or group stores itself, a switch (label "": the bot names it), or an
- *  intro (the feature's or group's label). Draw `label`, never a name of your own. */
+ *  intro (the feature's or group's label). Draw `label`, never a name of your own.
+ *
+ *  Round J1 (2026-12-24): `description` is the layout's shared description of an item or an
+ *  intro's feature or group (the text the panel shows too) and `extra` the dashboard's own
+ *  operating text, both "" when none and always "" for a part or a switch (they have no
+ *  description of their own). Draw them with `LayoutText`, never a description of your own. */
 export interface LayoutTarget {
   key: string;
   label: string;
   parts: LayoutPart[];
+  description: string;
+  extra: string;
 }
 
 export type LayoutRender = (target: LayoutTarget) => LayoutUnit | LayoutPiece | LayoutPiece[] | null | undefined;
@@ -187,8 +194,13 @@ export function LayoutForm({ feature, locks, renderers, switchOn, hides }: Layou
     };
   };
 
-  const partTarget = (part: LayoutPart): LayoutTarget => ({ key: part.path, label: part.label, parts: [part] });
-  const nodeTarget = (node: LayoutNode): LayoutTarget => ({ key: node.key, label: node.label, parts: node.parts });
+  const partTarget = (part: LayoutPart): LayoutTarget => ({
+    key: part.path, label: part.label, parts: [part], description: "", extra: "",
+  });
+  const nodeTarget = (node: LayoutNode): LayoutTarget => ({
+    key: node.key, label: node.label, parts: node.parts,
+    description: node.description ?? "", extra: node.extra ?? "",
+  });
   const switchUnit = (part: LayoutPart | null): Unit[] => {
     if (!part) return [];
     const u = render(renderers, partTarget(part), part.path, part.locks);

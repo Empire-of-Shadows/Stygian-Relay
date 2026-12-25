@@ -12,6 +12,12 @@
  * locks every stored value sits under. `LayoutRail` and `LayoutForm` draw it; the bot
  * supplies only the fields themselves (renderers keyed by item key).
  *
+ * Descriptions (round J1, 2026-12-24, owner ruling 2026-12-23: the panel and the dashboard
+ * show the same descriptions): every node carries `description` (the shared text, what the
+ * thing is or does) and `extra` (only how to operate it on the dashboard), both "" when the
+ * layout declares none. Both are the small Discord markdown the panel draws; draw them with
+ * `components/settings/LayoutText.tsx`, never as HTML.
+ *
  * Opt-in: a dashboard that imports none of this is unchanged.
  */
 
@@ -28,6 +34,10 @@ export interface LayoutNode {
   key: string;
   label: string;
   kind: string;
+  /** What it is or does: the text the panel shows too ("" when none). */
+  description: string;
+  /** How to operate it on the dashboard only ("" when none); never a second description. */
+  extra: string;
   /** The locks the item itself is drawn under (its first part's, else its group's). */
   locks: string[];
   /** A group's own master switch (its label is the bot's to draw: "Enabled"). */
@@ -80,6 +90,8 @@ function asNode(v: unknown): LayoutNode | null {
     key: v.key,
     label: v.label,
     kind: typeof v.kind === "string" ? v.kind : "setting",
+    description: typeof v.description === "string" ? v.description : "",
+    extra: typeof v.extra === "string" ? v.extra : "",
     locks: asStrings(v.locks),
     switch: v.switch == null ? null : asPart(v.switch),
     parts: Array.isArray(v.parts) ? v.parts.map(asPart).filter((p): p is LayoutPart => p !== null) : [],
@@ -148,6 +160,19 @@ export function layoutLabels(feature: LayoutNode): string[] {
   for (const node of walkNodes(feature)) {
     out.push(node.label);
     for (const part of node.parts) if (part.label) out.push(part.label);
+  }
+  return Array.from(new Set(out));
+}
+
+/**
+ * What a search over one rail entry reads: every label (`layoutLabels`), then every
+ * description and extra under the feature (its own, every item's), once each.
+ */
+export function layoutSearchText(feature: LayoutNode): string[] {
+  const out = layoutLabels(feature);
+  for (const node of walkNodes(feature)) {
+    if (node.description) out.push(node.description);
+    if (node.extra) out.push(node.extra);
   }
   return Array.from(new Set(out));
 }
