@@ -13,8 +13,7 @@ payload on every request (e.g. TheCodex ``WYR.get_next_question`` re-querying pe
 index rebuilds).
 
 It deliberately introduces no new storage - it caches whatever an async ``loader`` returns,
-keyed (optionally per-guild) with TTL + LRU bounds. See
-``.docs/storage_engine/content-cache.md``.
+keyed (optionally per-guild) with TTL + LRU bounds.
 """
 
 from .cached_loader import CachedLoader
