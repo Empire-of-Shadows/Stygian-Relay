@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] - 2026-12-25 (editing a forwarding rule on the dashboard)
+
+### Fixed
+- **Changes to an existing forwarding rule can be saved on the dashboard again.** The page
+  could misread the last digits of the rule's channels, so saving any change was refused
+  with "That channel is not in this server", even when you had not touched the channels.
+- **The Forwarding rules page shows the right channels.** Because of the same mistake, a
+  rule could show a number instead of its channel's name, or be marked as copying into
+  another server when it did not.
+
 ## [Unreleased] - 2026-12-24 (a removed bot shows on the dashboard within seconds)
 
 ### Fixed

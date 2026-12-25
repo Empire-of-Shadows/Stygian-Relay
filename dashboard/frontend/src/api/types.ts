@@ -114,9 +114,10 @@ export interface RuleWriteBody {
 export interface Rule {
   rule_id: string;
   rule_name: string;
-  source_channel_id: number;
-  destination_channel_id: number;
-  destination_guild_id: number;
+  /** Discord ids are text: a number would lose their last digits. */
+  source_channel_id: string;
+  destination_channel_id: string;
+  destination_guild_id: string | null;
   is_active: boolean;
   settings: RuleSettings;
   schema_version: number;

@@ -85,6 +85,12 @@ def _migrate_rules(rules: list[dict]) -> list[dict]:
     return [_migrate_rule(r) for r in rules]
 
 
+# Stored as integers (the forwarder reads them that way) but sent to the browser as text:
+# a JavaScript number cannot hold a Discord id exactly, so the browser rounded the last
+# digits and the rule editor sent back a channel that does not exist.
+_ID_FIELDS = ("source_channel_id", "destination_channel_id", "destination_guild_id")
+
+
 def _serialize_rule(rule: dict) -> dict:
     out: dict[str, Any] = {}
     for k, v in rule.items():
@@ -92,6 +98,8 @@ def _serialize_rule(rule: dict) -> dict:
             continue
         if isinstance(v, datetime):
             out[k] = v.isoformat()
+        elif k in _ID_FIELDS and v is not None:
+            out[k] = str(v)
         else:
             out[k] = v
     return out

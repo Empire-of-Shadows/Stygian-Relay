@@ -88,7 +88,7 @@ export function RulesPage() {
     return map;
   }, [overview]);
 
-  const channelName = (id: string | number): string => {
+  const channelName = (id: string): string => {
     const key = String(id ?? "");
     if (!key) return "unknown channel";
     const name = channels.get(key);
@@ -312,7 +312,7 @@ function RuleCard({
   /** Null when the overview could not be loaded - NOT the same as zero. */
   carried: number | null;
   hasCounts: boolean;
-  channelName: (id: string | number) => string;
+  channelName: (id: string) => string;
   busyToggle: boolean;
   busyDelete: boolean;
   onToggle: () => void;
