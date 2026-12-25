@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] - 2026-12-25 (forwarding fixes)
+
+### Fixed
+- **"Images and videos" and "File attachments" are now separate choices.** Ticking only one
+  of them used to copy both. A rule with only "Images and videos" ticked no longer copies a
+  message for its documents, and the other way round.
+- **Text still arrives when the bot may not attach files.** Without the Attach Files
+  permission in the destination, a message with a file was not copied at all. Its text is
+  now copied with a line saying what is missing.
+- **Stickers are no longer lost.** A long message copied in parts keeps its sticker, and a
+  sticker from another server is linked instead of stopping the full copy.
+- **More links are recognised,** such as open.spotify.com and old.reddit.com, so a rule for
+  embeds or media waits for their preview.
+- **Discord's own messages are not copied,** such as "pinned a message" and server boosts.
+- **A rule is switched off when the only role it copies is deleted,** and one that uses a
+  deleted channel or role is also caught if the bot was offline at the time. The log channel
+  is told each time, and deleting a channel used by several rules handles every one of them.
+
 ## [Unreleased] - 2026-12-25 (a rule for a few members never copies everyone)
 
 ### Fixed

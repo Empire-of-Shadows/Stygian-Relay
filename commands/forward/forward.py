@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 # Pre-compiled once at module load - runs on every message in matching guilds.
 _EMBEDDABLE_URL_RE = re.compile(
-    r'https?://(?:www\.)?(?:twitter|x|youtube|instagram|tiktok|reddit|github|twitch|spotify)\.(?:com|tv)/\S+'
+    r'https?://(?:[\w-]+\.)*(?:twitter|x|youtube|instagram|tiktok|reddit|github|twitch|spotify)\.(?:com|tv)/\S+'
     r'|https?://youtu\.be/\S+'
     r'|https?://\S+\.(?:jpg|jpeg|png|gif|webp|mp4|webm|mov)\b',
     re.IGNORECASE,
@@ -74,6 +74,30 @@ _MAX_TRACKED_RULES = 5000
 # before the next message re-reads them. One read per minute per process, never per message,
 # and a change made in bot_settings takes effect within a minute without a restart.
 _RUNTIME_CONFIG_TTL_SECONDS = 60
+
+
+#: Discord's "invalid sticker sent": the bot may only send the destination server's own.
+_INVALID_STICKER = 50081
+
+_MEDIA_EXTENSIONS = (
+    ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic", ".bmp",
+    ".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi",
+)
+
+
+def _is_media(attachment) -> bool:
+    """An image or a video, as opposed to any other file."""
+    content_type = getattr(attachment, "content_type", None)
+    if content_type:
+        return content_type.startswith(("image/", "video/"))
+    return str(getattr(attachment, "filename", "")).lower().endswith(_MEDIA_EXTENSIONS)
+
+
+def _sticker_line(sticker) -> str:
+    """A sticker the copy cannot carry: its image, or its name (Lottie has no image)."""
+    if getattr(sticker, "format", None) == discord.StickerFormatType.lottie:
+        return f"> *Sticker: {sticker.name}*"
+    return f"> {sticker.url}"
 
 
 def _file_size(file: discord.File) -> int:
@@ -245,6 +269,9 @@ class Forwarding(commands.Cog):
     @commands.Cog.listener()
     async def on_message(self, message: discord.Message):
         if message.author.bot or not message.guild:
+            return
+        # Pins, boosts, thread openings: Discord's own lines, not something a member wrote.
+        if message.is_system():
             return
 
         logger.debug(
@@ -683,6 +710,20 @@ class Forwarding(commands.Cog):
             },
         )
 
+        await self.post_paused_notice(
+            guild_settings,
+            title="Forwarding rule auto-deactivated",
+            description=(
+                f"Rule **{rule_name}** (`{rule_id}`) was disabled after "
+                f"{_AUTO_DEACTIVATE_THRESHOLD} consecutive failures.\n\n"
+                f"**Reason:** {reason}\n\n"
+                "Once the destination channel or permissions are fixed, resume it "
+                f"from **Forwarding rules** on the dashboard: {DASHBOARD_URL}"
+            ),
+        )
+
+    async def post_paused_notice(self, guild_settings: dict, *, title: str, description: str) -> None:
+        """Tell the server's log channel that the bot switched a rule off."""
         log_channel_id = guild_settings.get("master_log_channel_id")
         if not log_channel_id:
             return
@@ -701,14 +742,8 @@ class Forwarding(commands.Cog):
             return
         try:
             embed = discord.Embed(
-                title="Forwarding rule auto-deactivated",
-                description=(
-                    f"Rule **{rule_name}** (`{rule_id}`) was disabled after "
-                    f"{_AUTO_DEACTIVATE_THRESHOLD} consecutive failures.\n\n"
-                    f"**Reason:** {reason}\n\n"
-                    "Once the destination channel or permissions are fixed, resume it "
-                    f"from **Forwarding rules** on the dashboard: {DASHBOARD_URL}"
-                ),
+                title=title,
+                description=description,
                 color=discord.Color.orange(),
                 timestamp=datetime.now(timezone.utc),
             )
@@ -728,9 +763,9 @@ class Forwarding(commands.Cog):
             return True
 
         if message.attachments:
-            if message_types.get("media", False):
+            if message_types.get("media", False) and any(map(_is_media, message.attachments)):
                 return True
-            if message_types.get("files", False):
+            if message_types.get("files", False) and not all(map(_is_media, message.attachments)):
                 return True
 
         if message.embeds:
@@ -870,10 +905,8 @@ class Forwarding(commands.Cog):
             for sticker in list(getattr(message, "stickers", None) or [])[:3]:
                 if same_server:
                     native_stickers.append(sticker)
-                elif getattr(sticker, "format", None) == discord.StickerFormatType.lottie:
-                    quote_lines.append(f"> *Sticker: {sticker.name}*")
                 else:
-                    quote_lines.append(f"> {sticker.url}")
+                    quote_lines.append(_sticker_line(sticker))
 
         quoted_content = '\n'.join(quote_lines)
 
@@ -901,7 +934,14 @@ class Forwarding(commands.Cog):
         # Detailed reasons per omitted attachment, surfaced to the destination.
         attachment_issues: list[str] = []
 
-        if formatting.get("forward_attachments", True) and message.attachments:
+        if (formatting.get("forward_attachments", True) and message.attachments
+                and not channel_can_attach(destination)):
+            # Discord refuses the whole message, text and all, when a file comes without
+            # this permission. The text still goes, with a line that says what is missing.
+            attachment_issues.append(
+                f"{len(message.attachments)} file(s): I need the Attach Files permission here"
+            )
+        elif formatting.get("forward_attachments", True) and message.attachments:
             max_size = formatting.get("max_attachment_size", 25) * 1024 * 1024
             # Destination dictates the upload ceiling - Discord enforces it
             # regardless of source premium. `filesize_limit` already accounts
@@ -1038,7 +1078,20 @@ class Forwarding(commands.Cog):
         source_gid = message.guild.id if message.guild else destination.guild.id
 
         try:
-            await destination.send(**send_kwargs)
+            try:
+                await destination.send(**send_kwargs)
+            except discord.HTTPException as e:
+                if e.code != _INVALID_STICKER or not send_kwargs.get("stickers"):
+                    raise
+                # A sticker from another server (members with Nitro can post those
+                # anywhere). Link it, as a copy into another server does.
+                lines = [_sticker_line(s) for s in send_kwargs.pop("stickers")]
+                send_kwargs["content"] = "\n".join(
+                    part for part in (send_kwargs.get("content"), *lines) if part
+                )
+                for file in send_kwargs.get("files") or []:
+                    file.reset()
+                await destination.send(**send_kwargs)
         except discord.Forbidden as e:
             # Deliberately BEFORE the HTTPException branch: Forbidden is a subclass
             # of it, and that branch blind-retries the send, which raises Forbidden
@@ -1120,7 +1173,7 @@ class Forwarding(commands.Cog):
         if content and len(content) > 2000:
             await self._send_chunked_content(
                 destination, message, content, embeds, files, formatting,
-                hide_author_name=hide_author_name,
+                hide_author_name=hide_author_name, stickers=send_kwargs.get("stickers"),
             )
             return
 
@@ -1143,13 +1196,14 @@ class Forwarding(commands.Cog):
 
     async def _send_chunked_content(self, destination: discord.TextChannel, message: discord.Message,
                                     content: str, embeds: list, files: list, formatting: dict,
-                                    *, hide_author_name: bool = False):
+                                    *, hide_author_name: bool = False, stickers: list | None = None):
         chunks = self._split_content(content, max_length=1900)
 
         first_chunk = chunks[0]
         if len(chunks) > 1:
             first_chunk += f"\n\n*(Message continued... {len(chunks)} parts total)*"
 
+        extra = {"stickers": stickers} if stickers else {}
         try:
             first_message = await destination.send(
                 content=first_chunk,
@@ -1157,6 +1211,7 @@ class Forwarding(commands.Cog):
                 files=files[:1] if files else [],
                 allowed_mentions=_NO_PINGS,
                 suppress_embeds=not formatting.get("forward_embeds", True),
+                **extra,
             )
         except discord.HTTPException:
             await self._send_ultra_minimal(

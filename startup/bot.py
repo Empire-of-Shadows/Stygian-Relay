@@ -82,6 +82,125 @@ async def initialize_existing_guilds():
             logger.error(f"❌ Failed to initialize guild {guild.name}: {e}")
 
     logger.info(f"✅ Initialized settings for {initialized_count}/{len(bot.guilds)} guilds")
+    await switch_off_broken_rules()
+
+
+async def _channel_is_gone(channel_id) -> bool:
+    """True only when Discord says the channel does not exist. A channel the bot merely
+    cannot see, or an unreachable Discord, is not proof of a deletion."""
+    try:
+        channel_id = int(channel_id)
+    except (TypeError, ValueError):
+        return False
+    if bot.get_channel(channel_id) is not None:
+        return False
+    try:
+        await bot.fetch_channel(channel_id)
+    except discord.NotFound:
+        return True
+    except Exception as e:
+        logger.debug(f"Could not check channel {channel_id}: {type(e).__name__}")
+    return False
+
+
+async def switch_off_broken_rules():
+    """Catch up on channels and roles deleted while the bot was offline.
+
+    Only the production application does this: "gone" is judged from this application's
+    view of Discord, and the settings belong to production.
+    """
+    if not owns_stored_data(bot):
+        return
+    for guild in list(bot.guilds):
+        if getattr(guild, "unavailable", False):
+            continue
+        try:
+            settings = await guild_manager.find_guild_settings(str(guild.id)) or {}
+            manager_role_id = settings.get("manager_role_id")
+            if manager_role_id and guild.get_role(int(manager_role_id)) is None:
+                await _clear_manager_role(guild, str(manager_role_id))
+            log_channel_id = settings.get("master_log_channel_id")
+            if log_channel_id and await _channel_is_gone(log_channel_id):
+                await _clear_log_channel(str(guild.id), str(log_channel_id))
+                settings = {**settings, "master_log_channel_id": None}
+            for rule in settings.get("rules") or []:
+                if not rule.get("is_active"):
+                    continue
+                for key in ("source_channel_id", "destination_channel_id"):
+                    if await _channel_is_gone(rule.get(key)):
+                        await _switch_rule_off(
+                            settings, rule, CHANNEL_DELETED, {"channel_id": str(rule.get(key))})
+                        break
+                else:
+                    allowed = _only_roles_allowed(rule)
+                    if allowed and not any(guild.get_role(r) for r in allowed):
+                        await _switch_rule_off(
+                            settings, rule, ROLE_DELETED, {"role_ids": [str(r) for r in allowed]})
+        except Exception as e:
+            logger.error(f"❌ Could not check guild {guild.id} for deleted channels: {e}")
+
+
+CHANNEL_DELETED = "referenced channel deleted"
+ROLE_DELETED = "only allowed role deleted"
+
+_NOTICE_TEXT = {
+    CHANNEL_DELETED: "A channel it uses was deleted. Edit the rule to pick another one, then "
+                     "resume it",
+    ROLE_DELETED: "It only copied members with a role that was deleted, so there is nobody "
+                  "left for it to copy. Edit the rule to choose who is copied, then resume it",
+}
+
+
+def _only_roles_allowed(rule: dict) -> list[int]:
+    """The roles a rule is limited to, when roles are the only thing it is limited to."""
+    filters = (rule.get("settings") or {}).get("author_filters") or {}
+    if filters.get("allow_user_ids"):
+        return []
+    return [int(r) for r in filters.get("allow_role_ids") or [] if str(r).isdigit()]
+
+
+async def _switch_rule_off(settings: dict, rule: dict, reason: str, details: dict) -> None:
+    """Switch one rule off, record it, and tell the owning server's log channel."""
+    rule_id = str(rule.get("rule_id"))
+    if not await guild_manager.update_rule(rule_id, {"is_active": False}):
+        logger.warning(f"Rule {rule_id} could not be switched off ({reason})")
+        return
+    name = rule.get("rule_name") or rule_id
+    await audit_log.log(
+        "rules", str(settings.get("guild_id")), "system", "auto_deactivate_rule",
+        {"rule_id": rule_id, "rule_name": rule.get("rule_name") or "", "reason": reason, **details},
+    )
+    cog = bot.get_cog("Forwarding")
+    if cog is not None:
+        from commands.help.help_content import DASHBOARD_URL
+        await cog.post_paused_notice(
+            settings,
+            title="Forwarding rule switched off",
+            description=(
+                f"Rule **{name}** (`{rule_id}`) was switched off.\n\n"
+                f"**Reason:** {_NOTICE_TEXT[reason]} from **Forwarding rules** on the "
+                f"dashboard: {DASHBOARD_URL}"
+            ),
+        )
+
+
+async def _clear_manager_role(guild, role_id: str) -> None:
+    await guild_manager.update_guild_settings(str(guild.id), {"manager_role_id": None})
+    await audit_log.log(
+        "settings", str(guild.id), "system",
+        "auto_clear_manager_role",
+        {"prior_role_id": role_id, "reason": "role deleted"}
+    )
+    logger.info(f"🧹 Cleared dangling manager_role_id {role_id} for guild {guild.name}")
+
+
+async def _clear_log_channel(guild_id: str, channel_id: str) -> None:
+    await guild_manager.update_guild_settings(guild_id, {"master_log_channel_id": None})
+    await audit_log.log(
+        "settings", guild_id, "system",
+        "auto_clear_log_channel",
+        {"prior_channel_id": channel_id, "reason": "channel deleted"}
+    )
 
 
 @bot.event
@@ -112,21 +231,29 @@ async def on_guild_join(guild):
 
 @bot.event
 async def on_guild_role_delete(role):
-    """If the deleted role was the manager_role_id, clear it."""
+    """Clear a deleted Manager Role, and switch off rules that copied only this role.
+
+    Such a rule can copy nobody any more. Its list is left as it is: emptying it would
+    make the rule copy everyone.
+    """
     try:
-        guild_id = str(role.guild.id)
-        settings = await guild_manager.get_guild_settings(guild_id)
+        settings = await guild_manager.get_guild_settings(str(role.guild.id))
         manager_role_id = settings.get("manager_role_id")
         if manager_role_id and str(manager_role_id) == str(role.id):
-            await guild_manager.update_guild_settings(guild_id, {"manager_role_id": None})
-            await audit_log.log(
-                "settings", guild_id, "system",
-                "auto_clear_manager_role",
-                {"prior_role_id": str(role.id), "reason": "role deleted"}
-            )
-            logger.info(f"🧹 Cleared dangling manager_role_id {role.id} for guild {role.guild.name}")
+            await _clear_manager_role(role.guild, str(role.id))
     except Exception as e:
         logger.error(f"❌ Error in on_guild_role_delete: {e}")
+        return
+    for rule in settings.get("rules") or []:
+        try:
+            allowed = _only_roles_allowed(rule)
+            if not rule.get("is_active") or role.id not in allowed:
+                continue
+            if any(r != role.id and role.guild.get_role(r) for r in allowed):
+                continue
+            await _switch_rule_off(settings, rule, ROLE_DELETED, {"role_ids": [str(role.id)]})
+        except Exception as e:
+            logger.error(f"❌ Could not switch off rule {rule.get('rule_id')} after a role deletion: {e}")
 
 
 @bot.event
@@ -139,41 +266,46 @@ async def on_guild_channel_delete(channel):
     queries every guild_settings doc by indexed channel id rather than
     only the deleted channel's own guild.
     """
+    local_guild_id = str(channel.guild.id)
+    # Each step on its own: one failure must not leave the other rules running.
     try:
-        local_guild_id = str(channel.guild.id)
         settings = await guild_manager.get_guild_settings(local_guild_id)
-
-        # Clear log channel if it pointed here. (Always local - log channels
-        # are stored per-guild and never reference foreign channels.)
+        # Always local: a log channel never references a foreign server's channel.
         log_channel_id = settings.get("master_log_channel_id")
         if log_channel_id and str(log_channel_id) == str(channel.id):
-            await guild_manager.update_guild_settings(local_guild_id, {"master_log_channel_id": None})
-            await audit_log.log(
-                "settings", local_guild_id, "system",
-                "auto_clear_log_channel",
-                {"prior_channel_id": str(channel.id), "reason": "channel deleted"}
-            )
-
-        # Cross-guild rule scan: a destination in this guild may belong to a
-        # rule stored under a different source guild's settings doc.
-        affected = await guild_manager.find_rules_referencing_channel(channel.id)
-        for owning_guild_id, rule_id in affected:
-            await guild_manager.update_rule(rule_id, {"is_active": False})
-            await audit_log.log(
-                "rules", owning_guild_id, "system",
-                "auto_deactivate_rule",
-                {"rule_id": rule_id, "reason": "referenced channel deleted",
-                 "channel_id": str(channel.id),
-                 "deleted_in_guild_id": local_guild_id}
-            )
-
-        if affected:
-            logger.info(
-                f"🧹 Deactivated {len(affected)} rule(s) referencing channel {channel.id} "
-                f"(deleted in {channel.guild.name})"
-            )
+            await _clear_log_channel(local_guild_id, str(channel.id))
     except Exception as e:
-        logger.error(f"❌ Error in on_guild_channel_delete: {e}")
+        logger.error(f"❌ Error clearing the log channel in on_guild_channel_delete: {e}")
+
+    # Cross-guild rule scan: a destination in this guild may belong to a
+    # rule stored under a different source guild's settings doc.
+    try:
+        affected = await guild_manager.find_rules_referencing_channel(channel.id)
+    except Exception as e:
+        logger.error(f"❌ Error finding rules in on_guild_channel_delete: {e}")
+        return
+    for owning_guild_id, rule_id in affected:
+        try:
+            try:
+                owner = await guild_manager.find_guild_settings(owning_guild_id) or {}
+            except Exception as e:
+                # Only the rule's name and the notice need this; the switch-off does not.
+                logger.warning(f"Settings of guild {owning_guild_id} unreadable: {type(e).__name__}")
+                owner = {}
+            rule = next((r for r in owner.get("rules") or [] if str(r.get("rule_id")) == rule_id),
+                        {"rule_id": rule_id})
+            await _switch_rule_off(
+                {**owner, "guild_id": owning_guild_id}, rule, CHANNEL_DELETED,
+                {"channel_id": str(channel.id), "deleted_in_guild_id": local_guild_id},
+            )
+        except Exception as e:
+            logger.error(f"❌ Could not switch off rule {rule_id} after a channel deletion: {e}")
+
+    if affected:
+        logger.info(
+            f"🧹 {len(affected)} rule(s) referenced channel {channel.id} "
+            f"(deleted in {channel.guild.name})"
+        )
 
 
 @bot.event
