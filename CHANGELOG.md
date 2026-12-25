@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-12-25 (forwarded messages with files that went missing)
+
+### Fixed
+- **A message with files is no longer lost when Discord refuses the copy.** In some cases
+  nothing arrived at all. The destination now gets a shorter copy with a link to the
+  original message.
+- **A problem with one forwarding rule no longer stops the others.** When several rules
+  copy the same message and one of them fails, the rest still get their copies.
+
 ## [Unreleased] - 2026-12-25 (editing a forwarding rule on the dashboard)
 
 ### Fixed

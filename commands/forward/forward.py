@@ -76,6 +76,14 @@ _MAX_TRACKED_RULES = 5000
 _RUNTIME_CONFIG_TTL_SECONDS = 60
 
 
+def _file_size(file: discord.File) -> int:
+    """Bytes in an upload, left rewound for the next send (discord.File has no size)."""
+    file.fp.seek(0, 2)
+    size = file.fp.tell()
+    file.reset()
+    return size
+
+
 class DestinationForbidden(Exception):
     """Discord refused a forward send with 403 Forbidden.
 
@@ -402,7 +410,18 @@ class Forwarding(commands.Cog):
             for rule in accepted_rules:
                 if len(log_batch) >= slots.granted:
                     break
-                if await self.process_rule(rule, message, guild_settings):
+                try:
+                    sent = await self.process_rule(rule, message, guild_settings)
+                except Exception as e:
+                    # One rule's failure must not cost the message its other copies, nor
+                    # the log entries of the copies already sent.
+                    logger.error(
+                        f"Rule {rule.get('rule_id')} failed on message {message.id} "
+                        f"in guild {gid_str}: {e}",
+                        exc_info=True,
+                    )
+                    continue
+                if sent:
                     log_batch.append({
                         "guild_id": gid_str,
                         "rule_id": rule.get("rule_id"),
@@ -1106,9 +1125,14 @@ class Forwarding(commands.Cog):
             await self._send_reduced_embeds(destination, message, content, embeds, files, formatting)
             return
 
-        if files and sum(f.size for f in files) > 25 * 1024 * 1024:
-            await self._send_compressed_files(destination, message, content, embeds, files, formatting)
-            return
+        if files and sum(_file_size(f) for f in files) > 25 * 1024 * 1024:
+            try:
+                await self._send_compressed_files(destination, message, content, embeds, files, formatting)
+                return
+            except discord.HTTPException as e:
+                # The file list can push the text past the length limit, and whatever
+                # Discord refused the first time may still be there: post the short version.
+                logger.warning(f"File-list copy of message {message.id} was refused: {e}")
 
         await self._send_minimal_version(
             destination, message, formatting, hide_author_name=hide_author_name
@@ -1187,12 +1211,13 @@ class Forwarding(commands.Cog):
 
     async def _send_compressed_files(self, destination: discord.TextChannel, message: discord.Message,
                                      content: str, embeds: list, files: list, formatting: dict):
-        total_size = sum(f.size for f in files)
+        sizes = [_file_size(f) for f in files]
+        total_size = sum(sizes)
         size_mb = total_size / (1024 * 1024)
 
         file_summary = []
-        for file in files:
-            file_mb = file.size / (1024 * 1024)
+        for file, size in zip(files, sizes):
+            file_mb = size / (1024 * 1024)
             file_summary.append(f"• {file.filename} ({file_mb:.1f}MB)")
 
         file_list = "\n".join(file_summary[:5])
