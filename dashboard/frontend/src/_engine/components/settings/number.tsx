@@ -3,7 +3,7 @@
      python EmpireSystems/tools/sync_dashboard_engine.py
    Drift is enforced by:
      python EmpireSystems/tools/sync_dashboard_engine.py --check */
-import { useId, type CSSProperties } from "react";
+import { useEffect, useId, useState, type CSSProperties } from "react";
 
 /*
  * Number boxes for the settings forms (moved into the engine 2026-12-24, owner ruling
@@ -26,6 +26,21 @@ import { useId, type CSSProperties } from "react";
  *                and a value that is not a number shows 0.
  *   step         the box's step attribute; absent, "round" and "trunc" step by 1 and the
  *                plain reading draws none (the browser's own default, also 1).
+ *   clamp="max"  commit mode only (below): a result above max becomes max, and one below
+ *                min, or a box that reads as no number at all, is refused, never raised to
+ *                min (an empty box reads as 0, so it is refused whenever min is above 0).
+ *                `min` is required with it.
+ *
+ * Two modes. Live (`onChange`, every field above): each keystroke hands the read value up.
+ * Commit (`onCommit`, NumberControl only; added 2026-12-24, owner ruling 2026-12-24, when
+ * EcomRebuild's CommitNumberInput moved in, the box whose number is the KEY of a map entry
+ * so renaming a key does not rewrite the map on every keystroke): the box keeps its own
+ * text while typing and hands nothing up. Blur commits, and Enter commits by blurring the
+ * box (its default is prevented, so it never submits a form). The text is read as above;
+ * a refused text, a result equal to `value`, or one `onCommit` turns down by returning
+ * false (a level already used) puts `value` back in the box. A new `value` from outside
+ * always replaces the text, typed or not. A commit box draws no step attribute unless
+ * `step` asks for one (EcomRebuild's key box drew none while rounding).
  *
  * NumberControl is the bare box, for an editor row with no label of its own (the row
  * names it with `ariaLabel`). NumberField is the labelled field, in one of two layouts:
@@ -52,6 +67,11 @@ export interface NumberReading {
   max?: number;
 }
 
+/** A read number rounded by `integer`; as it is without one. */
+function rounded(parsed: number, integer: NumberRounding | undefined): number {
+  return integer === "round" ? Math.round(parsed) : integer === "trunc" ? Math.trunc(parsed) : parsed;
+}
+
 /** The value a box's text stands for, by `reading`. null only with `emptyClears`. */
 export function readNumberBox(raw: string, reading: NumberReading): number | null {
   const { integer, clamp, emptyClears, min, max } = reading;
@@ -61,7 +81,7 @@ export function readNumberBox(raw: string, reading: NumberReading): number | nul
     if (emptyClears) return null;
     return clamp && min !== undefined ? min : 0;
   }
-  let n = integer === "round" ? Math.round(parsed) : integer === "trunc" ? Math.trunc(parsed) : parsed;
+  let n = rounded(parsed, integer);
   if (clamp) {
     // The floor first, then the ceiling: the order Stygian-Relay's box used.
     if (min !== undefined) n = Math.max(min, n);
@@ -82,21 +102,42 @@ function describedBy(...ids: (string | false | null | undefined)[]): string | un
   return drawn.length > 0 ? drawn.join(" ") : undefined;
 }
 
+/** What a commit box commits for its text; undefined when the text is refused. */
+function committedNumber(
+  raw: string,
+  reading: { integer?: NumberRounding; clamp?: boolean | "max"; min?: number; max?: number },
+): number | undefined {
+  const { integer, clamp, min, max } = reading;
+  if (clamp !== "max") return readNumberBox(raw, { integer, clamp, min, max }) as number;
+  const n = rounded(Number(raw), integer);
+  // Below the floor, or no number at all, is refused (the box snaps back), never raised to min.
+  if (!Number.isFinite(n) || (min !== undefined && n < min)) return undefined;
+  return max !== undefined ? Math.min(max, n) : n;
+}
+
 /** A box that may be emptied hands back null; any other box always hands back a number. */
 type NumberValue =
-  | { emptyClears: true; value: number | null; onChange: (v: number | null) => void }
-  | { emptyClears?: false; value: number; onChange: (v: number) => void };
+  | { emptyClears: true; value: number | null; onChange: (v: number | null) => void; onCommit?: never; clamp?: boolean }
+  | { emptyClears?: false; value: number; onChange: (v: number) => void; onCommit?: never; clamp?: boolean };
+
+/** Commit mode (NumberControl only): a number is handed up on blur or Enter, never null. */
+type NumberCommit = {
+  emptyClears?: false;
+  value: number;
+  onChange?: never;
+  /** Returns false to turn the number down; the box then shows `value` again. */
+  onCommit: (v: number) => boolean;
+} & ({ clamp: "max"; min: number } | { clamp?: boolean });
 
 interface NumberOptions {
   min?: number;
   max?: number;
   step?: number;
   integer?: NumberRounding;
-  clamp?: boolean;
   disabled?: boolean;
 }
 
-export type NumberControlProps = NumberValue & NumberOptions & {
+export type NumberControlProps = (NumberValue | NumberCommit) & NumberOptions & {
   /** The box's name when nothing else names it (an editor row). */
   ariaLabel?: string;
   /** Set by NumberField; a bare box needs none of these. */
@@ -106,7 +147,50 @@ export type NumberControlProps = NumberValue & NumberOptions & {
 };
 
 export function NumberControl(props: NumberControlProps) {
-  const { min, max, step, integer, clamp, disabled, emptyClears } = props;
+  const { min, max, step, integer, disabled, emptyClears } = props;
+  const onCommit = props.onCommit;
+  const committing = onCommit !== undefined;
+  // A commit box's own text. Both hooks run in every mode (the rules of hooks); a live box
+  // never reads the text and the effect leaves it alone, so a live box draws as it did.
+  const [text, setText] = useState(() => (committing ? String(props.value) : ""));
+  useEffect(() => {
+    if (committing) setText(String(props.value));
+  }, [props.value, committing]);
+
+  if (onCommit !== undefined) {
+    const value = props.value as number;
+    const commit = () => {
+      const n = committedNumber(text, { integer, clamp: props.clamp, min, max });
+      if (n === undefined) {
+        setText(String(value));
+        return;
+      }
+      if (n === value || !onCommit(n)) setText(String(value));
+    };
+    return (
+      <input
+        id={props.id}
+        type="number"
+        aria-label={props.ariaLabel}
+        aria-labelledby={props.labelledBy}
+        aria-describedby={props.describedBy}
+        value={text}
+        disabled={disabled}
+        min={min}
+        max={max}
+        step={step}
+        onChange={(e) => setText(e.target.value)}
+        onBlur={commit}
+        onKeyDown={(e) => {
+          if (e.key === "Enter") {
+            e.preventDefault();
+            e.currentTarget.blur();
+          }
+        }}
+      />
+    );
+  }
+  const clamp = props.clamp as boolean | undefined;
   const onChange = props.onChange as (v: number | null) => void;
   return (
     <input
