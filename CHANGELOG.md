@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] - 2026-12-25 (a rule for a few members never copies everyone)
+
+### Fixed
+- **A rule that only copies certain members no longer starts copying everyone.** This could
+  happen when the last member on its list deleted their data, or when nothing on the list
+  was a real member ID. Such a rule now copies nobody until an admin changes the list, and
+  the rule editor explains why.
+- **The rule editor only accepts real member IDs.** Anything that is not a number is pointed
+  out and has to be fixed before the rule can be saved.
+
 ## [Unreleased] - 2026-12-25 (forwarded messages with files that went missing)
 
 ### Fixed

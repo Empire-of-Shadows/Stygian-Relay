@@ -25,7 +25,8 @@ WHAT DELETE DOES, per owner ruling 2026-08-13 (full erasure):
              (``allow_user_ids`` / ``deny_user_ids``), in every server in scope. This CHANGES WHAT GETS RELAYED: a deny entry that was
              keeping their messages out is gone, and an allow entry that was the only
              thing letting them through is gone too. The page says so before the member
-             confirms.
+             confirms. An "only copy these members" list they were the last entry of keeps
+             ``NOBODY_ID`` in their place, so the rule copies nobody, not everybody.
   Kept     - audit entries, because a server keeps a complete record of who changed what.
   Kept     - their privacy choices, because an erasure must never switch relaying back on.
   Kept     - entitlements, because they are a purchase record.
@@ -96,8 +97,8 @@ def _unname_write(
     """The filter and update that take this member's id out of one rule's lists.
 
     A ``$pull`` of just that id from just the lists that hold it, so nothing else in
-    the rule is rewritten: an admin's concurrent edit to another filter key survives,
-    and a list left empty stays as an empty list, as before. The rule is found by its
+    the rule is rewritten: an admin's concurrent edit to another filter key survives.
+    ``_unname_rule`` keeps an "only copy" list from ending up empty. The rule is found by its
     ``rule_id`` with the positional ``$`` (as ``rule_service`` addresses a rule), so a
     rule added or removed meanwhile cannot move the write. A rule with no ``rule_id``
     falls back to its index, guarded by the same id check as before.
@@ -112,6 +113,53 @@ def _unname_write(
         prefix = f"rules.{index}"
     pull = {f"{prefix}.settings.author_filters.{key}": pull_value for key in hits}
     return flt, {"$pull": pull}
+
+
+#: Left in an "only copy these members" list when a deletion would empty it. An empty list
+#: means "copy everyone", so the rule would start copying the whole server; "0" is nobody's
+#: id, so it copies nobody until an admin changes the list (owner ruling 2026-12-25).
+NOBODY_ID = "0"
+
+
+def _others_allowed(rule_id: str, uid: str) -> dict:
+    """Matches while the rule still allows somebody other than this member. MongoDB checks
+    it inside the write, so two members deleting at once cannot empty the list."""
+    lists = "$$r.settings.author_filters"
+    not_member = [{"$ne": ["$$u", form]} for form in _id_forms(uid)]
+    return {"$expr": {"$gt": [{"$size": {"$filter": {
+        "input": {"$ifNull": ["$rules", []]},
+        "as": "r",
+        "cond": {"$and": [
+            {"$eq": ["$$r.rule_id", rule_id]},
+            {"$or": [
+                {"$gt": [{"$size": {"$filter": {
+                    "input": {"$ifNull": [f"{lists}.allow_user_ids", []]},
+                    "as": "u",
+                    "cond": {"$and": not_member},
+                }}}, 0]},
+                {"$gt": [{"$size": {"$ifNull": [f"{lists}.allow_role_ids", []]}}, 0]},
+            ]},
+        ]},
+    }}}, 0]}}
+
+
+async def _unname_rule(
+    coll, guild_id: str, index: int, rule: dict, hits: list[str], uid: str
+) -> bool:
+    """Take this member's id out of one rule. True when the rule changed."""
+    flt, update = _unname_write(guild_id, index, rule, hits, uid)
+    if "allow_user_ids" in hits:
+        rule_id = rule.get("rule_id")
+        if rule_id:
+            result = await coll.update_one({**flt, **_others_allowed(rule_id, uid)}, update)
+            if result.matched_count > 0:
+                return result.modified_count > 0
+        # They were the last one allowed. The stand-in goes in before the id comes out, so
+        # the list is never empty in between.
+        field = next(f for f in update["$pull"] if f.endswith(".allow_user_ids"))
+        await coll.update_one(flt, {"$push": {field: NOBODY_ID}})
+    result = await coll.update_one(flt, update)
+    return result.modified_count > 0
 
 
 # ── Privacy preferences ──────────────────────────────────────────────────────
@@ -349,9 +397,9 @@ async def delete_all(user_id: str, guild_id: str | None = None) -> dict[str, int
             # Only this member's id is pulled, from only the lists that hold it, in the
             # rule found by its rule_id: never a rewrite of the whole author_filters map,
             # which would undo an admin's edit made between this read and the write.
-            flt, update = _unname_write(str(doc.get("guild_id")), index, rule, hits, uid)
-            result = await db.guild_settings().update_one(flt, update)
-            if result.modified_count > 0:
+            if await _unname_rule(
+                db.guild_settings(), str(doc.get("guild_id")), index, rule, hits, uid
+            ):
                 rules_unnamed += 1
 
     return {"rules_unnamed": rules_unnamed}

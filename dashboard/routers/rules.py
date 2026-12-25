@@ -60,6 +60,16 @@ class AuthorFiltersModel(BaseModel):
     allow_role_ids: list[str] = Field(default_factory=list)
     deny_role_ids: list[str] = Field(default_factory=list)
 
+    @field_validator("allow_user_ids", "deny_user_ids")
+    @classmethod
+    def _member_ids(cls, value: list[str]) -> list[str]:
+        """Numbers only: the forwarder matches nobody on anything else. "0" passes on
+        purpose, it stands in for a member who deleted their data (user_data.NOBODY_ID)."""
+        for entry in value:
+            if not (entry.isascii() and entry.isdigit()):
+                raise ValueError("member IDs are numbers only")
+        return value
+
 
 class MessageTypesModel(BaseModel):
     """Which kinds of message a rule copies. All false forwards nothing at all."""

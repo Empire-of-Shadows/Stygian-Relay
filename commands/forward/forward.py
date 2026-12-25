@@ -800,6 +800,9 @@ class Forwarding(commands.Cog):
         - Allow lists are a combined gate: if either allow_user_ids or
           allow_role_ids is non-empty, the author must match at least one
           across both lists. If both allow lists are empty, no allow gate.
+          An allow list whose entries are all unusable (not an id, or the "0" a
+          member's data deletion leaves) still gates: it copies nobody, never
+          everybody (owner ruling 2026-12-25).
         - Missing or non-dict filters mean "no filtering" (returns True).
         """
         if not isinstance(filters, dict) or not filters:
@@ -825,7 +828,7 @@ class Forwarding(commands.Cog):
 
         allow_users = _ints(filters.get("allow_user_ids"))
         allow_roles = _ints(filters.get("allow_role_ids"))
-        if allow_users or allow_roles:
+        if filters.get("allow_user_ids") or filters.get("allow_role_ids"):
             if author_id not in allow_users and not (allow_roles & role_ids):
                 return False
 

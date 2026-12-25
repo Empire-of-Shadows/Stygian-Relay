@@ -108,6 +108,14 @@ function parseIds(raw: string): string[] {
   return raw.split(/[\s,]+/).map((s) => s.trim()).filter(Boolean);
 }
 
+/** What a deletion leaves in an "only copy" list it would have emptied. Matches nobody. */
+const NOBODY_ID = "0";
+
+/** Entries that are not member IDs. The API refuses them. */
+function badIds(ids: string[]): string[] {
+  return ids.filter((v) => !/^[0-9]+$/.test(v));
+}
+
 export function RuleEditorPage() {
   const { guildId, ruleId } = useParams<{ guildId: string; ruleId: string }>();
   const { guilds } = useGuilds();
@@ -223,6 +231,8 @@ export function RuleEditorPage() {
 
   const lengthInvalid = contentFilters.min_length > contentFilters.max_length;
   const noTypes = selectedTypes.length === 0;
+  const memberIdsInvalid =
+    badIds([...filters.allow_user_ids, ...filters.deny_user_ids]).length > 0;
 
   // A cross-server rule additionally needs exactly one destination server ID; the
   // destination channel field is required either way, picker or ID box.
@@ -232,6 +242,7 @@ export function RuleEditorPage() {
     !!destChannelId &&
     (!crossServer || parseIds(destGuildId).length === 1) &&
     !lengthInvalid &&
+    !memberIdsInvalid &&
     !noTypes;
 
   // What a save sends. Built here rather than inside handleSubmit so the
@@ -584,6 +595,8 @@ export function RuleEditorPage() {
               <span className="muted" style={{ fontSize: 13 }}>
                 {noTypes
                   ? "Pick at least one kind of message"
+                  : memberIdsInvalid
+                  ? "Fix the member IDs that are not numbers"
                   : !canSave
                     ? "Fill in the name and both channels"
                     : "Ready to save"}
@@ -636,7 +649,10 @@ export function RuleEditorPage() {
                 k="Who is copied"
                 v={
                   filters.allow_role_ids.length + filters.allow_user_ids.length > 0
-                    ? "a named few"
+                    ? filters.allow_role_ids.length === 0 &&
+                      filters.allow_user_ids.every((v) => v === NOBODY_ID)
+                      ? "nobody"
+                      : "a named few"
                     : filters.deny_role_ids.length + filters.deny_user_ids.length > 0
                       ? "everyone except a named few"
                       : "everyone"
@@ -821,6 +837,18 @@ function IdListField({
       <p className="eos-muted" style={{ marginTop: 6, marginBottom: 0 }}>
         {values.length === 0 ? "None set" : `${values.length} listed`}
       </p>
+      {badIds(values).length > 0 && (
+        <p role="alert" style={{ marginTop: 6, marginBottom: 0 }}>
+          Not a member ID: {badIds(values).join(", ")}. IDs are numbers only.
+        </p>
+      )}
+      {values.includes(NOBODY_ID) && (
+        <p className="eos-muted" style={{ marginTop: 6, marginBottom: 0 }}>
+          0 stands in for a member who deleted their data and matches nobody. Replace it with
+          the members to copy, or remove it. With no members or roles listed, everyone is
+          copied.
+        </p>
+      )}
     </div>
   );
 }

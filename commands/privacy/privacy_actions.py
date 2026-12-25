@@ -61,8 +61,8 @@ def _unname_write(
     """The filter and update that take this member's id out of one rule's lists.
 
     A ``$pull`` of just that id from just the lists that hold it, so nothing else in
-    the rule is rewritten: an admin's concurrent edit to another filter key survives,
-    and a list left empty stays as an empty list, as before. The rule is found by its
+    the rule is rewritten: an admin's concurrent edit to another filter key survives.
+    ``_unname_rule`` keeps an "only copy" list from ending up empty. The rule is found by its
     ``rule_id`` with the positional ``$`` (how the rest of relay addresses a rule), so a
     rule added or removed meanwhile cannot move the write. A rule with no ``rule_id``
     falls back to its index, guarded by the same id check as before.
@@ -77,6 +77,53 @@ def _unname_write(
         prefix = f"rules.{index}"
     pull = {f"{prefix}.settings.author_filters.{key}": pull_value for key in hits}
     return flt, {"$pull": pull}
+
+
+#: Left in an "only copy these members" list when a deletion would empty it. An empty list
+#: means "copy everyone", so the rule would start copying the whole server; "0" is nobody's
+#: id, so it copies nobody until an admin changes the list (owner ruling 2026-12-25).
+NOBODY_ID = "0"
+
+
+def _others_allowed(rule_id: str, uid: str) -> dict:
+    """Matches while the rule still allows somebody other than this member. MongoDB checks
+    it inside the write, so two members deleting at once cannot empty the list."""
+    lists = "$$r.settings.author_filters"
+    not_member = [{"$ne": ["$$u", form]} for form in _id_forms(uid)]
+    return {"$expr": {"$gt": [{"$size": {"$filter": {
+        "input": {"$ifNull": ["$rules", []]},
+        "as": "r",
+        "cond": {"$and": [
+            {"$eq": ["$$r.rule_id", rule_id]},
+            {"$or": [
+                {"$gt": [{"$size": {"$filter": {
+                    "input": {"$ifNull": [f"{lists}.allow_user_ids", []]},
+                    "as": "u",
+                    "cond": {"$and": not_member},
+                }}}, 0]},
+                {"$gt": [{"$size": {"$ifNull": [f"{lists}.allow_role_ids", []]}}, 0]},
+            ]},
+        ]},
+    }}}, 0]}}
+
+
+async def _unname_rule(
+    coll, guild_id: str, index: int, rule: dict, hits: list[str], uid: str
+) -> bool:
+    """Take this member's id out of one rule. True when the rule changed."""
+    flt, update = _unname_write(guild_id, index, rule, hits, uid)
+    if "allow_user_ids" in hits:
+        rule_id = rule.get("rule_id")
+        if rule_id:
+            result = await coll.update_one({**flt, **_others_allowed(rule_id, uid)}, update)
+            if result.matched_count > 0:
+                return result.modified_count > 0
+        # They were the last one allowed. The stand-in goes in before the id comes out, so
+        # the list is never empty in between.
+        field = next(f for f in update["$pull"] if f.endswith(".allow_user_ids"))
+        await coll.update_one(flt, {"$push": {field: NOBODY_ID}})
+    result = await coll.update_one(flt, update)
+    return result.modified_count > 0
 
 
 async def get_privacy_flags(
@@ -154,9 +201,7 @@ async def delete_user_data(
             hits = _named_in_rule(rule, uid)
             if not hits:
                 continue
-            flt, update = _unname_write(str(doc.get("guild_id")), index, rule, hits, uid)
-            result = await col.update_one(flt, update)
-            if result.modified_count > 0:
+            if await _unname_rule(col, str(doc.get("guild_id")), index, rule, hits, uid):
                 rules_unnamed += 1
 
     logger.info(
