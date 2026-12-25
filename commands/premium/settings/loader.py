@@ -83,6 +83,9 @@ def _validate_skus(raw: Any) -> Dict[str, Dict[str, Any]]:
             "tier": tier,
             "consumable": bool(meta.get("consumable", False)),
         }
+        if meta.get("duration_days") is not None:
+            # The window the panel's Activate Premium grants for this purchase.
+            cleaned[str(sku_id)]["duration_days"] = meta["duration_days"]
     return cleaned
 
 
