@@ -382,7 +382,7 @@ export function RuleEditorPage() {
                     setCrossServer(v);
                     if (!v) setDestGuildId("");
                   }}
-                  description="Cross-server copying only works if that server has allowed yours in its own cross-server settings. Without that, the rule saves but nothing arrives."
+                  description="Cross-server copying only works if that server has allowed yours in its own cross-server settings. Without that, the rule cannot be saved."
                 />
               </FRow>
               {crossServer && (
@@ -401,7 +401,7 @@ export function RuleEditorPage() {
                   label="Rule is active"
                   value={isActive}
                   onChange={setIsActive}
-                  description="A paused rule keeps everything you set here and copies nothing. Only active rules count towards your plan's rule limit."
+                  description="A paused rule keeps everything you set here and copies nothing. Only active rules count towards your plan's rule limit, but adding a new rule always needs a free place."
                 />
               </FRow>
               {isActive && premiumNotice && (

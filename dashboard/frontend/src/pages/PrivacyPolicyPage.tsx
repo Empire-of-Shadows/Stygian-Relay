@@ -89,7 +89,7 @@ export function PrivacyPolicyPage() {
               <strong>Your own privacy choices,</strong> if you set any: whether you have asked us
               not to relay your messages, and whether you have asked us to keep your name off
               forwarded copies. These are stored against your Discord user ID and apply in every
-              server the bot runs in.
+              server the bot runs in, or only in the servers you picked.
             </li>
             <li>
               <strong>An audit log</strong> of configuration and rule changes (who changed what, and
@@ -133,8 +133,8 @@ export function PrivacyPolicyPage() {
             one you are asked about.
           </p>
           <p>
-            You have two ways to stop it, and they apply everywhere the bot runs, not just in one
-            server. You can ask us not to relay your messages at all, or you can ask us to keep
+            You have two ways to stop it, everywhere the bot runs or in one server only. You can
+            ask us not to relay your messages at all, or you can ask us to keep
             your name off forwarded copies. Both are on the{" "}
             <Link to="/me/privacy">Privacy &amp; data</Link> page once you are signed in, and both take
             effect within about a minute. Neither one removes copies that were already posted -

@@ -44,7 +44,9 @@ async def guild_stats(
 
     gid = str(guild_id)
     now = datetime.now(timezone.utc)
-    cutoff = now - timedelta(days=days)
+    # Whole UTC days, today included, so the chart shows exactly the days asked for and the
+    # average divides by the days it covers.
+    cutoff = (now - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
     cutoff_date = cutoff.date().isoformat()
 
     limits = await get_guild_limits(gid)

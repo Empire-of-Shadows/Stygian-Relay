@@ -68,8 +68,8 @@ _RELAY_COLLECTIONS = [
 # Per-member privacy choices (the dashboard's /me/privacy page and the two forwarding
 # gates in commands/forward/forward.py). Unlike every collection above, no GuildManager
 # routine creates its index, so this one IS declared here - the engine builds it on
-# startup. One document per user, account-wide (there is no guild dimension: a member who
-# asks not to be relayed means it everywhere relay runs).
+# startup. One document per user: the account-wide choices, plus ``guilds.<guild id>`` for
+# choices made for one server only.
 USER_PREFERENCES = "user_preferences"
 
 # registry_key -> CollectionConfig. Relay's registry keys and Mongo collection names are

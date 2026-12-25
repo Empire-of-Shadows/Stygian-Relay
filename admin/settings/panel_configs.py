@@ -1,7 +1,7 @@
 """
 PanelNode trees for the Stygian-Relay settings panel.
 
-Defines four sections (core, features, forwarding_rules, premium) wired to
+Defines five sections (core, features, holiday_art, forwarding_rules, premium) wired to
 storage.bot_specific.relay.guild.guild_manager. The engine records every successful panel
 write in the audit log with the member who made it; these handlers write nothing of their
 own (they used to, which put two entries in the change history for every save).

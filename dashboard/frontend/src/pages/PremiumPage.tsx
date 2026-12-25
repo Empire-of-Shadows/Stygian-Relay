@@ -131,7 +131,7 @@ export function PremiumPage() {
               </>
             )}
             <KeyValue
-              k="Renews"
+              k="Runs until"
               v={
                 !premium.is_premium
                   ? "not applicable"
@@ -197,7 +197,7 @@ export function PremiumPage() {
                     {premium.in_grace
                       ? `${activeRulesText(rules.active, premium)}. New rules can be switched on up to the free limit of ${premium.max_rules}.`
                       : rules.active >= premium.max_rules
-                      ? "You are at your rule limit. Pause one you are not using, or upgrade, before adding another."
+                      ? "You are at your rule limit. Pause one you are not using before adding another."
                       : `${premium.max_rules - rules.active} more rule${premium.max_rules - rules.active === 1 ? "" : "s"} available on this plan.`}
                   </p>
                 )}

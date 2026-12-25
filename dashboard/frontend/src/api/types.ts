@@ -448,6 +448,9 @@ export interface MemberGuildView {
   guild_name: string | null;
   forwarding_enabled: boolean;
   has_config: boolean;
+  /** The member's own choices for this server alone, set with /privacy. */
+  relaying_paused: boolean;
+  name_hidden: boolean;
   routes: MemberRoute[];
   /** Routes that definitely carry this member. Unknown routes are NOT counted here. */
   carrying_you: number;

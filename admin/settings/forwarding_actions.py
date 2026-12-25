@@ -15,7 +15,7 @@ create/manage surface built entirely from the engine's generic node kinds:
 Rules are persisted in exactly the shape the runtime (``commands/forward/forward.py``)
 reads: a nested ``settings`` dict (``message_types``/``filters``/``formatting``/
 ``advanced_options``). We reuse ``RuleSetupHelper.create_initial_rule`` so a
-panel-created rule is byte-identical to a ``/forward``-wizard-created one - an empty
+panel-created rule carries the complete default settings - an empty
 ``settings`` would silently forward nothing.
 """
 
@@ -668,9 +668,10 @@ class AddRuleFlow:
     def _auto_name(self, src, dst, cross: bool, target) -> str:
         s = f"#{src.name}" if src else f"channel {self.source_id}"
         d = f"#{dst.name}" if dst else f"channel {self.dest_channel_id}"
+        name = f"Forward from {s} to {d}"
         if cross and target is not None:
-            return f"Forward from {s} to {d} in {target.name}"
-        return f"Forward from {s} to {d}"
+            name += f" in {target.name}"
+        return name[:100]  # the longest name the dashboard accepts
 
     def _validate_source(self, channel_id: int | None) -> str | None:
         """Return an error string if the bot cannot watch ``channel_id``, else None."""
@@ -836,6 +837,7 @@ class AddRuleFlow:
             await audit_log.log(
                 "rules", str(self.guild.id), str(interaction.user.id), "create_rule",
                 {
+                    "actor_name": str(interaction.user),
                     "rule_name": rule_data["rule_name"],
                     "source_channel_id": rule_data["source_channel_id"],
                     "destination_channel_id": rule_data["destination_channel_id"],

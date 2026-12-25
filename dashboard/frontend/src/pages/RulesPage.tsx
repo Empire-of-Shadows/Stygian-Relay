@@ -253,8 +253,8 @@ export function RulesPage() {
                 <Divider />
                 <p className="ov-muted">
                   {atCap
-                    ? "You are at the limit. Pause a rule you are not using, or upgrade, before adding another."
-                    : "Only active rules count towards the limit. A paused rule keeps its settings and costs nothing."}
+                    ? "You are at the limit. Pause a rule you are not using before adding another."
+                    : "Only active rules count towards the limit. A paused rule keeps its settings."}
                 </p>
                 <div className="admin-actions">
                   <Link className="btn btn-secondary" to={adminHref(`/settings/guilds/${guildId}/premium`)}>

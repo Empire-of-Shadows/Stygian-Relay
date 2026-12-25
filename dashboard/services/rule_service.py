@@ -39,7 +39,7 @@ _DEFAULT_FILTERS = {
     "require_keywords": [],
     "block_keywords": [],
     "min_length": 0,
-    "max_length": 2000,
+    "max_length": 4000,
 }
 _DEFAULT_FORMATTING = {
     "include_author": True,

@@ -851,8 +851,8 @@ class GuildManager:
 
     async def remove_guild_data(self, guild_id: str, guild_name: str) -> bool:
         """
-        Removes all data associated with a guild from the database.
-        This includes guild settings and user permissions.
+        Removes a guild's settings document and user permissions. The rest of what is
+        stored for a server is deleted by ``startup/bot.py::purge_guild_data``, which calls this.
 
         Returns True only when the settings document is gone. The engine store's ``delete``
         returns False both when there was nothing to delete (a server removed twice, or one

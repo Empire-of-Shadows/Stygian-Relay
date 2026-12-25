@@ -52,7 +52,7 @@ LOG_CHANNEL_ID = _int_or_none(os.getenv("PREMIUM_LOG_CHANNEL_ID"))
 RECONCILE_INTERVAL_MINUTES = int(os.getenv("PREMIUM_RECONCILE_MINUTES", "60"))
 RECONCILE_ON_STARTUP = os.getenv("PREMIUM_RECONCILE_ON_STARTUP", "true").strip().lower() != "false"
 
-# Enables the `/premium test` commands and louder logging.
+# Enables the `/premium-admin test` commands and louder logging.
 TEST_MODE = os.getenv("PREMIUM_TEST_MODE", "false").strip().lower() == "true"
 
 # DM/ping configured owners on premium changes.

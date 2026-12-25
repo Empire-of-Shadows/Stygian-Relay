@@ -26,14 +26,17 @@ from dashboard.services import relay_view, user_data
 router = APIRouter(tags=["user-data"])
 
 
-def _resolve_scope(session: dict, guild_id: str | None) -> str | None:
-    """Validate an optional guild_id against session membership. Returns str or None."""
+async def _resolve_scope(session: dict, guild_id: str | None) -> str | None:
+    """Validate an optional guild_id: a server the member is in, or one that still holds
+    something of theirs (the scope picker lists those too). Returns str or None."""
     if not guild_id:
         return None
     if not str(guild_id).isdigit():
         raise HTTPException(status_code=400, detail="Invalid guild_id")
     member = any(str(g.get("id")) == str(guild_id) for g in session.get("guilds", []))
-    if not member:
+    if not member and str(guild_id) not in await user_data.distinct_guild_ids(
+        str(session["user_data"]["id"])
+    ):
         raise HTTPException(
             status_code=404,
             detail="You are not a member of this server (or your session is out of date).",
@@ -177,7 +180,7 @@ async def export_data(
     broken export.
     """
     user_id = str(session["user_data"]["id"])
-    gid = _resolve_scope(session, guild_id)
+    gid = await _resolve_scope(session, guild_id)
     payload = await user_data.export_all(user_id, gid)
     body = json.dumps(payload, indent=2, default=str).encode("utf-8")
 
@@ -220,7 +223,7 @@ async def delete_data(
             detail="Delete must be confirmed by sending {confirm: true}.",
         )
     user_id = str(session["user_data"]["id"])
-    gid = _resolve_scope(session, body.guild_id)
+    gid = await _resolve_scope(session, body.guild_id)
     deleted = await user_data.delete_all(user_id, gid)
     return {"user_id": user_id, "guild_id": gid, "deleted": deleted}
 
@@ -246,7 +249,7 @@ async def relay_view_endpoint(
     names = {str(g["id"]): g.get("name") for g in session_guilds}
 
     if guild is not None:
-        gid = _resolve_scope(session, guild)
+        gid = await _resolve_scope(session, guild)
         candidates = [gid] if gid else []
     else:
         candidates = [str(g["id"]) for g in session_guilds]

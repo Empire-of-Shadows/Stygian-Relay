@@ -83,7 +83,8 @@ class PrivacyCog(commands.Cog):
                 "- Admin audit entries and premium purchase receipts (if applicable)"
             ),
             not_stored_summary=(
-                "- The messages it forwards (delivery logs never store the author)\n"
+                "- The messages it forwards (for 90 days it keeps a reference to the original "
+                "message, never its text or author)\n"
                 "- Your DMs or personal information (email, IP, location)"
             ),
             toggles=_TOGGLES,

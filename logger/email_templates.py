@@ -6,6 +6,14 @@ from typing import List, Dict, Any
 from .reporting_types import ErrorContext, Severity
 
 
+def _trace_end(trace: str, limit: int = 1500) -> str:
+	"""The end of a stack trace: the last lines name the error and where it was raised."""
+	trace = trace.rstrip()
+	if len(trace) <= limit:
+		return trace
+	return "...\n" + trace[-limit:].split('\n', 1)[-1]
+
+
 class EmailTemplate:
 	"""Professional email templates with rich formatting"""
 
@@ -197,7 +205,7 @@ class EmailTemplate:
         """
 
 		# Add error cards
-		for i, error in enumerate(errors[:20], 1):  # Limit to 20 most recent
+		for i, error in enumerate(errors[:-21:-1], 1):  # The 20 most recent, newest first
 			severity_class = f"severity-{error.severity.name.lower()}"
 			html_content += f"""
                         <div class="error-card">
@@ -227,7 +235,7 @@ class EmailTemplate:
 
 			# Add stack trace if available
 			if error.stack_trace:
-				html_content += f'<pre style="background: #282c34; color: #abb2bf; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.85em;">{html.escape(error.stack_trace[:500])}</pre>'
+				html_content += f'<pre style="background: #282c34; color: #abb2bf; padding: 10px; border-radius: 4px; overflow-x: auto; font-size: 0.85em;">{html.escape(_trace_end(error.stack_trace))}</pre>'
 
 			html_content += """
                             </div>
@@ -280,7 +288,7 @@ class EmailTemplate:
 		text_content.append("RECENT ERRORS")
 		text_content.append("-" * 80)
 
-		for i, error in enumerate(errors[:20], 1):
+		for i, error in enumerate(errors[:-21:-1], 1):
 			text_content.append(f"[{i:03d}] {error.timestamp.strftime('%Y-%m-%d %H:%M:%S')}")
 			text_content.append(f"  Severity: {error.severity.value}")
 			text_content.append(f"  Category: {error.category.value}")
@@ -297,7 +305,7 @@ class EmailTemplate:
 
 			if error.stack_trace:
 				text_content.append("  Stack Trace:")
-				for line in error.stack_trace[:500].split('\n')[:10]:
+				for line in _trace_end(error.stack_trace).split('\n')[-10:]:
 					text_content.append(f"    {line}")
 
 			text_content.append("")

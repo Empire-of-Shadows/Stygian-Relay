@@ -1,5 +1,5 @@
 """
-Generic paginated embed view. Used by /forward list_rules and /premium-codes
+Generic paginated embed view. Used
 to browse arbitrarily large lists of items without truncating to 10.
 """
 from typing import Callable, List, Any, Awaitable, Union

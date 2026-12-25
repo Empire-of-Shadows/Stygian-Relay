@@ -141,7 +141,8 @@ async def build_member_view(
     """
     uid = str(user_id)
 
-    privacy = await user_data.get_privacy(uid)
+    choices = await user_data.get_privacy_choices(uid)
+    privacy = choices["features"]
     # The master switch and the per-feature switch both stop relaying. Reported as one
     # boolean because that is the only thing the pane needs to say.
     relaying_paused = bool(privacy.get("all") or privacy.get("relay_messages"))
@@ -149,6 +150,10 @@ async def build_member_view(
 
     out_guilds: list[dict] = []
     for gid in guild_ids:
+        # /privacy can also set these for one server alone; the forwarder honours either.
+        here = choices["guilds"].get(str(gid)) or {}
+        paused_here = bool(here.get("all") or here.get("relay_messages"))
+        hidden_here = bool(here.get("all") or here.get("show_name"))
         doc = await db.guild_settings().find_one(
             {"guild_id": str(gid)},
             {"_id": 0, "guild_id": 1, "features": 1, "rules": 1},
@@ -159,6 +164,8 @@ async def build_member_view(
                 "guild_name": guild_names.get(str(gid)),
                 "forwarding_enabled": False,
                 "has_config": False,
+                "relaying_paused": paused_here,
+                "name_hidden": hidden_here,
                 "routes": [],
                 "carrying_you": 0,
                 "unknown_you": 0,
@@ -228,11 +235,16 @@ async def build_member_view(
                         route["destination_guild_id"]
                     )
 
+        if paused_here:
+            for route in routes:
+                route["carries_you"] = False
         out_guilds.append({
             "guild_id": str(gid),
             "guild_name": guild_names.get(str(gid)),
             "forwarding_enabled": forwarding_enabled,
             "has_config": True,
+            "relaying_paused": paused_here,
+            "name_hidden": hidden_here,
             "routes": routes,
             # `is True` and `is None`, not truthiness - an unknown route must not be
             # quietly counted as "not carrying you", which is the whole bug being fixed.

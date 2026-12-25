@@ -192,6 +192,9 @@ class ErrorReporter:
         self.last_sent = datetime.now()
         self.consecutive_failures = 0
         self.max_failures = 3
+        # After max_failures in a row, how long to wait before trying the mail server again.
+        self.failure_pause = timedelta(hours=1)
+        self.last_failure = None
 
         # Statistics tracking
         self.stats = {
@@ -533,10 +536,11 @@ class ErrorReporter:
 
         except Exception as e:
             self.consecutive_failures += 1
+            self.last_failure = datetime.now()
             print(f"❌ Failed to send email (attempt {self.consecutive_failures}): {e}")
 
             if self.consecutive_failures >= self.max_failures:
-                print(f"🚫 Maximum email failures reached. Disabling email notifications temporarily.")
+                print(f"🚫 Maximum email failures reached. Next attempt in {self.failure_pause}.")
 
         finally:
             # Cleanup attachment file on both success and failure so a failed
@@ -565,14 +569,14 @@ class ErrorReporter:
                 print(f"📨 Processing {len(self.errors)} errors for email notification")
 
                 # Skip if too many consecutive failures
-                if self.consecutive_failures >= self.max_failures:
+                if self._mail_paused():
                     print(f"⏭️ Skipping email send due to consecutive failures")
-                    self.errors.clear()
-                    self.error_counter.clear()
+                    # Kept for the next attempt, but only as many as one email carries.
+                    del self.errors[:-self.max_errors_per_email]
                     continue
 
-                # Prepare errors for email (limit quantity)
-                errors_to_send = self.errors[:self.max_errors_per_email]
+                # Prepare errors for email (the newest, limited in number)
+                errors_to_send = self.errors[-self.max_errors_per_email:]
                 period_start = self.last_sent
                 period_end = datetime.now()
 
@@ -614,6 +618,8 @@ class ErrorReporter:
                 await asyncio.to_thread(self._send_email, subject, body, attachment_path)
 
                 # Update tracking
+                if self.consecutive_failures:
+                    continue  # Not delivered: keep the errors for the next attempt.
                 self.last_sent = period_end
                 processed_count = len(self.errors)
 
@@ -636,13 +642,29 @@ class ErrorReporter:
                 print(f"❌ Error in notification loop: {e}")
                 # Continue running despite errors in the loop itself
 
+    def _mail_paused(self) -> bool:
+        """Too many failures in a row, and the pause after the last one is not over yet."""
+        return (
+            self.consecutive_failures >= self.max_failures
+            and self.last_failure is not None
+            and datetime.now() - self.last_failure < self.failure_pause
+        )
+
     async def shutdown(self):
         """Gracefully shutdown the error notifier"""
         if self.task:
             self.task.cancel()
         if self.errors:
             print("Sending remaining errors before shutdown...")
-            await self._send_immediate_alert(self.errors[-1])
+            errors = self.errors[-self.max_errors_per_email:]
+            create = (
+                EmailTemplate.create_error_summary_html if self.enable_html
+                else EmailTemplate.create_text_summary
+            )
+            body = create(errors, self._calculate_statistics(errors), self.last_sent, datetime.now())
+            await asyncio.to_thread(
+                self._send_email, f"📊 Bot shutting down - {len(errors)} unsent errors", body
+            )
 
     def get_statistics(self) -> Dict[str, Any]:
         """Get comprehensive notifier statistics"""

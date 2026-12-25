@@ -1,5 +1,25 @@
 # Changelog
 
+## [Unreleased] - 2026-12-25 (dashboard, privacy, premium and help corrections)
+
+### Fixed
+- **"Where your messages go" respects choices made for one server.** If you paused relaying
+  or hid your name in a single server with `/privacy`, the page now says so there instead of
+  showing its routes as copying you.
+- **You can export or delete your data for a server you have left.** The page offered those
+  servers, then refused them.
+- **The stats page covers exactly the days it says,** today included. It used to touch one
+  more day than its average was divided by.
+- **Change history names more things:** who added a rule in Discord, who gave or removed
+  premium, and which rule was edited.
+- **Removing premium posts one notice in the log channel instead of two.**
+- **A long automatic rule name is shortened,** so a rule added in Discord can always be
+  edited on the dashboard.
+- **`/help` opens even if one of its pictures is missing.**
+- **Wording that did not match what the bot does** was corrected in the help, the setup
+  guide, the privacy pages, the rule editor and the premium page. The daily limit switch is
+  now called Daily Limit Notice everywhere.
+
 ## [Unreleased] - 2026-12-25 (forwarding fixes)
 
 ### Fixed

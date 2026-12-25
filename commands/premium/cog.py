@@ -34,6 +34,12 @@ from .settings import load_settings
 
 logger = logging.getLogger("Premium")
 
+_NOT_A_SERVER_ID = "That is not a server ID. Server IDs are 17 to 20 digits."
+
+
+def _is_server_id(value: str) -> bool:
+    return value.isascii() and value.isdigit() and 17 <= len(value) <= 20
+
 # Resolved at import so the management group can be guild-restricted at class-definition time
 # (discord.py applies `guild_ids` when the group is created). When empty, the group registers
 # globally instead and relies on the runtime owner check.
@@ -241,8 +247,10 @@ class PremiumCog(commands.Cog):
         if not self.guild_manager:
             return None
         try:
-            gs = await self.guild_manager.get_guild_settings(str(guild_id))
-            channel_id = gs.get("master_log_channel_id")
+            # The read that never creates a document: a grant may name a server the bot is
+            # not in, and that must not leave settings behind for it.
+            gs = await self.guild_manager.find_guild_settings(str(guild_id))
+            channel_id = (gs or {}).get("master_log_channel_id")
         except Exception:
             channel_id = None
         if not channel_id:
@@ -261,6 +269,10 @@ class PremiumCog(commands.Cog):
     async def _post_change(self, scope, scope_id, state, event_name, source):
         if scope != SCOPE_GUILD:
             return
+        if (event_name in (events.EVENT_EXPIRED, events.EVENT_REVOKED)
+                and not self.settings.log_channel_id
+                and self.bot.get_cog("PremiumLapse") is not None):
+            return  # That cog posts "Premium has ended" in the same channel, with the details.
         channel = await self._resolve_log_channel(scope_id)
         if channel is None:
             return
@@ -503,6 +515,9 @@ class PremiumCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         target = str(guild_id).strip() if guild_id else str(interaction.guild_id)
+        if not _is_server_id(target):
+            await interaction.followup.send(_NOT_A_SERVER_ID, ephemeral=True)
+            return
         tier = tier or (self.settings.tier_priority[0] if self.settings.tier_priority else "premium")
         duration = days if (days and days > 0) else None
 
@@ -520,7 +535,7 @@ class PremiumCog(commands.Cog):
         if self.audit_log:
             await self.audit_log.log(
                 category="premium", guild_id=target, actor_id=str(interaction.user.id),
-                action="grant", payload={"tier": tier, "days": duration, "entitlement_id": record["entitlement_id"]},
+                action="grant", payload={"actor_name": str(interaction.user), "tier": tier, "days": duration, "entitlement_id": record["entitlement_id"]},
             )
         from commands.common.usage_tracking import record_success
         record_success(interaction, "premium", "granted")
@@ -537,16 +552,19 @@ class PremiumCog(commands.Cog):
             return
         await interaction.response.defer(ephemeral=True)
         target = str(guild_id).strip() if guild_id else str(interaction.guild_id)
+        if not _is_server_id(target):
+            await interaction.followup.send(_NOT_A_SERVER_ID, ephemeral=True)
+            return
         old_state = await self.premium_manager.get_state(SCOPE_GUILD, target)
         count = await self.premium_manager.revoke_manual(SCOPE_GUILD, target)
         new_state = await self.premium_manager.get_state(SCOPE_GUILD, target)
         await self._apply_side_effects(
             SCOPE_GUILD, target, old_state, new_state, source=SOURCE_MANUAL, lapsed=False,
         )
-        if self.audit_log:
+        if self.audit_log and count:
             await self.audit_log.log(
                 category="premium", guild_id=target, actor_id=str(interaction.user.id),
-                action="revoke", payload={"revoked": count},
+                action="revoke", payload={"actor_name": str(interaction.user), "revoked": count},
             )
         if count:
             # A revoke that found no manual grant changed nothing, so only this is counted.

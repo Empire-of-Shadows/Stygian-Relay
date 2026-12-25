@@ -119,6 +119,12 @@ function GuildRoutes({ guild }: { guild: MemberGuildView }) {
           anything at the moment.
         </p>
       )}
+      {guild.relaying_paused && (
+        <p className="ov-muted">You paused relaying in this server, so nothing you post here is copied.</p>
+      )}
+      {!guild.relaying_paused && guild.name_hidden && (
+        <p className="ov-muted">Copies of your messages from this server do not carry your name.</p>
+      )}
       {guild.routes.map((route) => (
         <RouteRow key={route.rule_id} route={route} />
       ))}

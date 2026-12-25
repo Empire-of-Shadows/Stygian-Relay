@@ -7,8 +7,8 @@ everything else could be changed from the ``/admin`` panel in Discord and nowher
 
 Every settings write is a DOTTED PER-LEAF ``$set`` (``settings.filters.min_length``),
 never a replacement of a sub-dict. That matters: ``formatting`` also carries
-``max_attachment_size``, ``allowed_attachment_types`` and ``mention_author``, which the
-runtime reads and this editor does not expose. Writing the sub-dict whole would silently
+``max_attachment_size`` and ``allowed_attachment_types``, which the runtime reads and
+this editor does not expose. Writing the sub-dict whole would silently
 erase them from every rule an admin touched here.
 """
 
@@ -485,6 +485,7 @@ async def update_rule(
     await require_panel_access(session, guild_id, fresh=True)
     _validate_lengths(body)
 
+    stored_name = None
     if (
         body.source_channel_id is not None
         or body.destination_channel_id is not None
@@ -493,6 +494,7 @@ async def update_rule(
         before = await rule_service.get_rule(guild_id, rule_id)
         if before is None:
             raise HTTPException(status_code=404, detail="Rule not found.")
+        stored_name = before.get("rule_name")
         old_source = str(before.get("source_channel_id") or "")
         old_dest = str(before.get("destination_channel_id") or "")
         old_dest_guild = str(before.get("destination_guild_id") or guild_id)
@@ -513,6 +515,7 @@ async def update_rule(
         stored = await rule_service.get_rule(guild_id, rule_id)
         if stored is None:
             raise HTTPException(status_code=404, detail="Rule not found.")
+        stored_name = stored.get("rule_name")
         await _validate_author_roles(
             guild_id, body.author_filters, (stored.get("settings") or {}).get("author_filters"),
         )
@@ -558,7 +561,7 @@ async def update_rule(
         action="update_rule",
         payload={
             "rule_id": rule_id,
-            "rule_name": body.rule_name,
+            "rule_name": body.rule_name or stored_name,
             "fields": sorted(updates.keys()),
         },
     )

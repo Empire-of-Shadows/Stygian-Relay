@@ -58,7 +58,7 @@ LOG_CHANNEL_ID = _int_or_none(os.getenv("PREMIUM_LOG_CHANNEL_ID"))
 RECONCILE_INTERVAL_MINUTES = int(os.getenv("PREMIUM_RECONCILE_MINUTES", "60"))
 RECONCILE_ON_STARTUP = os.getenv("PREMIUM_RECONCILE_ON_STARTUP", "true").strip().lower() != "false"
 
-# Enables `/premium test grant|revoke` (create/delete real Discord test entitlements) and
+# Enables `/premium-admin test grant|revoke` (create/delete real Discord test entitlements) and
 # more verbose logging. Keep False in production.
 TEST_MODE = os.getenv("PREMIUM_TEST_MODE", "false").strip().lower() == "true"
 

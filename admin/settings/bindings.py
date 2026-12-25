@@ -4,7 +4,7 @@ The vendored engine (``admin_cog.py``) is byte-identical across every bot; it re
 Stygian-Relay's backends through the names defined here. See
 ``admin_engine/bindings_reference.py`` for the full contract.
 
-All persistence flows through the bot's ``database`` package: per-guild settings via
+All persistence flows through the vendored storage engine: per-guild settings via
 ``guild_manager`` (which owns the ``guild_settings`` collection + its cache) and audit entries
 via ``audit_log``. The panel binds its leaves to inline ``guild_manager`` accessors in
 ``panel_configs.py``, so the generic ``config_*`` doers here are for engine-contract
@@ -63,6 +63,9 @@ SETUP_GUIDE_TEXT = (
     "messages have been forwarded today.\n"
     "**4\\. Premium** - Your plan and per-server limits (rules and daily "
     "forwards). Run `/premium status` for full details.\n"
+    "\n"
+    "**Holiday Artwork** is on by default; turn it off to keep the standard "
+    "pictures all year.\n"
     "\n"
     "You can hide this guide any time with the button below."
 )

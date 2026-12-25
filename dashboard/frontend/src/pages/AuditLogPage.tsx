@@ -180,7 +180,7 @@ function humanFields(fields: string[]): string {
   const NAMES: Record<string, string> = {
     is_enabled: "the master switch",
     "features.forwarding_enabled": "the master switch",
-    "features.notify_on_error": "error notices",
+    "features.notify_on_error": "the daily limit notice",
     master_log_channel_id: "the log channel",
     manager_role_id: "who can manage",
     inbound_allowed_guilds: "the cross-server allowlist",

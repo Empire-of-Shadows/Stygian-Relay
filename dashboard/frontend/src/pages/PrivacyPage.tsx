@@ -198,7 +198,7 @@ export function PrivacyPage() {
       setDeleteResult(
         total === 0
           ? `No rule named you ${where}, so nothing needed changing.`
-          : `Removed your name from ${total} rule${total === 1 ? "" : "s"} ${where}. What those rules relay may have changed.`,
+          : `Removed your user ID from ${total} rule${total === 1 ? "" : "s"} ${where}. What those rules relay may have changed.`,
       );
     } catch (e) {
       setDeleteError(formatError(e, "Your data could not be deleted."));
@@ -357,7 +357,7 @@ export function PrivacyPage() {
       <div className="ov-grid">
         <Tile span={6} title="Export your data">
           <p className="ov-body">
-            Download a JSON file with everything relay holds for you in {scopeLabel}:
+            Download a JSON file with what relay&apos;s database holds about you in {scopeLabel}:
           </p>
           <ul className="ov-body" style={{ margin: 0, paddingLeft: "1.1rem" }}>
             <li>Your privacy choices above</li>
@@ -381,7 +381,7 @@ export function PrivacyPage() {
 
         <Tile span={6} title="Delete your data">
           <p className="ov-body">
-            Takes your name out of every forwarding rule in {scopeLabel}. This cannot be
+            Takes your user ID out of every forwarding rule in {scopeLabel}. This cannot be
             undone.
           </p>
           <p className="ov-body">
@@ -546,7 +546,7 @@ function DeleteConfirm({
           Delete your data in {scopeLabel}?
         </h2>
         <p id="privacy-delete-message" className="confirm-message">
-          This takes your name out of every forwarding rule in {scopeLabel}, which changes
+          This takes your user ID out of every forwarding rule in {scopeLabel}, which changes
           what those servers relay - a rule that was blocking you stops blocking you, and a
           rule that only copied a named few stops copying you. Messages already forwarded
           into a Discord channel stay there. Your privacy choices, your audit entries and

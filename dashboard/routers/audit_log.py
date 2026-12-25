@@ -16,6 +16,17 @@ _PAGE_SIZE = 50
 _MAX_PAGE_SIZE = 100
 
 
+def _browser_safe(value):
+    """Ids as text: a browser rounds any whole number past 2**53."""
+    if isinstance(value, dict):
+        return {k: _browser_safe(v) for k, v in value.items()}
+    if isinstance(value, list):
+        return [_browser_safe(v) for v in value]
+    if isinstance(value, int) and abs(value) > 2 ** 53:
+        return str(value)
+    return value
+
+
 def _serialize_entry(doc: dict) -> dict:
     out = {
         "id": str(doc["_id"]),
@@ -23,7 +34,7 @@ def _serialize_entry(doc: dict) -> dict:
         "guild_id": str(doc.get("guild_id", "")),
         "actor_id": str(doc.get("actor_id", "")),
         "action": doc.get("action", ""),
-        "payload": doc.get("payload") or {},
+        "payload": _browser_safe(doc.get("payload") or {}),
         "created_at": None,
     }
     ts = doc.get("created_at")

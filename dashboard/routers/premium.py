@@ -1,7 +1,7 @@
 """Premium status API (read-only; entitlement-backed).
 
 Codes are retired: premium comes from Discord entitlements (real purchases) or the bot owner's
-`/premium grant`. The dashboard only reports status.
+`/premium-admin grant`. The dashboard only reports status.
 """
 
 import logging

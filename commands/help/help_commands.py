@@ -31,8 +31,8 @@ from commands.help.help_content import (
 
 logger = logging.getLogger("Help")
 
-# Relay ships no help artwork yet, so every category sets thumbnail=None and
-# falls back to the bot avatar. The path is here for when assets are added.
+# Each category names its picture here; one with none, or whose file is missing, shows the
+# bot's avatar instead.
 ASSETS_DIR = Path(__file__).parent.parent.parent / "assets"
 
 
@@ -101,14 +101,12 @@ class RelayHelpView(SupportAwareViewMixin, ui.LayoutView):
     def _populate(self) -> None:
         category = CATEGORIES[self.current_key]
 
+        picture = None
         if category.thumbnail and self.can_attach:
+            picture = art_path(category.thumbnail, self.holiday) or ASSETS_DIR / category.thumbnail
+        if picture is not None and picture.is_file():
             media = f"attachment://{category.thumbnail}"
-            self.files = [
-                discord.File(
-                    art_path(category.thumbnail, self.holiday) or ASSETS_DIR / category.thumbnail,
-                    filename=category.thumbnail,
-                )
-            ]
+            self.files = [discord.File(picture, filename=category.thumbnail)]
         else:
             media = str(self.bot.user.display_avatar.url)
             self.files = []

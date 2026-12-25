@@ -2,7 +2,7 @@
 
 Reads the derived ``premium_state`` doc that the bot's PremiumManager maintains from
 entitlements. The dashboard never writes premium - grants happen in Discord (real entitlements)
-or via the bot's owner `/premium grant` command.
+or via the bot's owner `/premium-admin grant` command.
 """
 
 from __future__ import annotations

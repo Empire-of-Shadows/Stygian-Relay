@@ -506,7 +506,7 @@ def build_features(
         state, detail = "on", "Posts a notice when the daily cap is reached"
     features.append({
         "key": "notify_on_error",
-        "label": "Error notices",
+        "label": "Daily Limit Notice",
         "state": state,
         "detail": detail,
         "settings_key": "forwarding",

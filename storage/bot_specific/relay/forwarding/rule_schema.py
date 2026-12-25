@@ -48,6 +48,7 @@ fresh rules never need migrating.
 
 from __future__ import annotations
 
+import copy
 import logging
 from typing import Callable, Dict
 
@@ -133,7 +134,7 @@ def _migrate_to_4(rule: dict) -> dict:
     """
     settings = rule.setdefault("settings", {})
     settings.setdefault("message_types", dict(DEFAULT_MESSAGE_TYPES))
-    settings.setdefault("filters", dict(DEFAULT_FILTERS))
+    settings.setdefault("filters", copy.deepcopy(DEFAULT_FILTERS))  # it holds lists
     settings.setdefault("formatting", dict(DEFAULT_FORMATTING))
     settings.setdefault("advanced_options", dict(DEFAULT_ADVANCED_OPTIONS))
     settings.setdefault("author_filters", {k: list(v) for k, v in DEFAULT_AUTHOR_FILTERS.items()})
@@ -160,7 +161,10 @@ def migrate_rule(rule: dict) -> dict:
     """
     if not isinstance(rule, dict):
         return rule
-    version = int(rule.get("schema_version", 0))
+    try:
+        version = int(rule.get("schema_version", 0))
+    except (TypeError, ValueError):
+        version = 0  # unreadable: every step only fills what is missing
     while version < CURRENT_RULE_SCHEMA_VERSION:
         target = version + 1
         step = _MIGRATIONS.get(target)
