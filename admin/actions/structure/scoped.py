@@ -46,6 +46,13 @@ Optional arguments:
                or on failure the failure notice body.
       audit    optional value recorded as the audit entry's new value; without it the
                entry records the rest of the dict (every key but ``ok`` and ``message``).
+               Also read on a failure (2026-12-24), for example the counts of a partial
+               delete; without it a failure records ``INCOMPLETE_AUDIT_VALUE``.
+      refused  exactly True (2026-12-24) when the runner decided not to start and changed
+               nothing; it wins whatever ``ok`` holds. Logged at info level, answered with
+               one private plain notice (``message``, or a default line), and nothing else:
+               no audit entry, no cache invalidation, no redraw. Any other value is ignored.
+               Read from a runner's result only, never from an ``after`` hook's dict.
 
   A runner that raises is a failure too, logged with its traceback.
 - ``pre_check=``: handed to the ``PanelNode`` (so the engine checks it when the entry is
@@ -59,15 +66,17 @@ Optional arguments:
   ``message``). A ``specs`` wipe's result is ``mutate_scoped``'s counts plus whatever
   ``after`` returned, so the member variant records which member only when ``after``
   returns it (the engine does not decide what an audit entry keeps about a member). A run
-  that raised or reported a failure is recorded too, with the same action and the new value
-  ``INCOMPLETE_AUDIT_VALUE``, because it may have changed part of the data before it
-  stopped. A refusal, a wrong typed text and "Not Configured" ran nothing and record
-  nothing.
+  that raised or reported a failure is recorded too, with the same action, because it may
+  have changed part of the data before it stopped: the new value is a reported failure's
+  own ``audit`` when the result holds one (2026-12-24), else ``INCOMPLETE_AUDIT_VALUE``
+  (always for a run that raised). A refusal (by ``pre_check`` or by the runner's
+  ``refused``), a wrong typed text and "Not Configured" ran nothing and record nothing.
 
 Every call also runs the panel's per-member cooldown before the work, binds each screen it
 draws (the confirm screen, the member picker) to the panel session, invalidates the bot's
 per-server caches (``cog._invalidate_guild_caches``) after every attempt, failed ones too
-since a run that stopped part way may have changed some data, logs every failure, redraws
+since a run that stopped part way may have changed some data (not after a runner's
+``refused``, which ran nothing), logs every failure, redraws
 through the deferred interaction (a top-level entry with no parent page closes in place),
 then sends the result as a private followup. A ``ValueError`` from ``mutate_scoped`` (a
 missing required scope, no specs or an unknown mode, checked before anything is written)
@@ -140,8 +149,8 @@ def _typed_modal(label, expected, on_pass, gate):
 # has given no verdict and must be reported as a failure.
 _ANSWERED = object()
 
-# The audit entry's new value for a run that raised or reported a failure: it may have
-# changed or deleted part of the data before it stopped.
+# The audit entry's new value for a run that raised, or reported a failure without its own
+# ``audit`` value: it may have changed or deleted part of the data before it stopped.
 INCOMPLETE_AUDIT_VALUE = "did not complete: some data may have been changed or deleted"
 
 
@@ -178,13 +187,14 @@ def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner
         except Exception:
             logger.exception("cache invalidation after %s failed in guild %s", label, guild.id)
 
-    async def _audit_incomplete(ci):
+    async def _audit_incomplete(ci, value=INCOMPLETE_AUDIT_VALUE):
         # A run that failed may still have changed or deleted some of the data, so the
-        # attempt is on the audit trail too, marked as not completed.
+        # attempt is on the audit trail too, marked as not completed unless the runner
+        # gave its own value.
         if audit_action is None:
             return
         await cog._audit(
-            ci, guild.id, node_ref[0], old_value=None, new_value=INCOMPLETE_AUDIT_VALUE,
+            ci, guild.id, node_ref[0], old_value=None, new_value=value,
             action=audit_action, parent_node=ctx.parent_node,
         )
 
@@ -233,6 +243,17 @@ def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner
             return
         if result is _ANSWERED:
             return
+        # Only a runner can refuse: a specs wipe has already run by the time ``after`` answers.
+        if runner is not None and isinstance(result, dict) and result.get("refused") is True:
+            logger.info(
+                "%s refused by its runner in guild %s (run by user %s)",
+                label, guild.id, ci.user.id,
+            )
+            await ci.followup.send(
+                view=build_notice_layout(label, result.get("message") or f"**{label}** was not run."),
+                ephemeral=True,
+            )
+            return
         _invalidate()
 
         if not isinstance(result, dict) or result.get("ok") is not True:
@@ -240,7 +261,10 @@ def _make_checked_runner(cog, guild, ctx, node_ref, *, key, label, specs, runner
                 "%s did not complete in guild %s (run by user %s): %r",
                 label, guild.id, ci.user.id, result,
             )
-            await _audit_incomplete(ci)
+            if isinstance(result, dict) and "audit" in result:
+                await _audit_incomplete(ci, result["audit"])
+            else:
+                await _audit_incomplete(ci)
             body = result.get("message") if isinstance(result, dict) else None
             await _fail(ci, body or failure_body)
             return
