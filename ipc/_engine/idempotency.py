@@ -20,6 +20,11 @@ shop inventory ``instance_id``, say). The server then:
   2. remembers the answer, so the retry gets the ORIGINAL verdict replayed
      rather than doing the work again.
 
+Both steps use the key SCOPED by the server to the caller and the capability
+(``server._stored_key``, owner ruling 2026-12-24), so the stores below receive
+that scoped key, never the caller's bare key: two bots, or two capabilities,
+that send the same key never share an answer or wait on each other.
+
 Serialization is an in-process ``asyncio.Lock`` because every IPC call for a bot
 lands in that bot's single process - the entrypoint holds a ``SingletonLock``
 precisely so a second one cannot exist. The remembered answers need to outlive a
@@ -98,7 +103,9 @@ class MemoryIdempotencyStore(IdempotencyStore):
 class MongoIdempotencyStore(IdempotencyStore):
     """Durable store. Survives a restart, which is what currency needs.
 
-    ``collection`` is a raw driver collection. The seam is responsible for
+    ``collection`` is a raw driver collection. Each document's ``_id`` is the
+    scoped key the server hands in (JSON text of caller, capability and key).
+    The seam is responsible for
     declaring it with a TTL index on ``expires_at``; without that index the
     documents simply accumulate, which is a housekeeping problem rather than a
     correctness one.

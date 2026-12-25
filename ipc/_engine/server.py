@@ -24,7 +24,7 @@ Request handling, in order:
   1. shared secret, constant-time compared, plus an optional caller allowlist,
   2. capability lookup,
   3. body parse (bounded),
-  4. idempotency replay, under a per-key lock,
+  4. idempotency replay, under a lock per caller, capability and key,
   5. the handler,
   6. remember the answer.
 
@@ -69,6 +69,22 @@ APP_IDEMPOTENCY: web.AppKey[IdempotencyStore] = web.AppKey("ipc_idempotency")
 
 _runner: Optional[web.AppRunner] = None
 _single_flight = SingleFlight()
+
+
+def _stored_key(caller: str, capability: str, key: str) -> str:
+    """The key a once-only answer is locked and remembered under.
+
+    Owner ruling 2026-12-24: the receiving bot remembers an answer by CALLER plus
+    CAPABILITY plus the caller's KEY, never by the key alone, so two bots (or two
+    capabilities) that happen to send the same key never share a lock or an
+    answer. The caller's key is unchanged; only this side scopes it.
+
+    A JSON array of the three strings: JSON escapes quotes and backslashes inside
+    each one, so no choice of names can make two different triples produce the
+    same text (``("a", "b:c", k)`` and ``("a:b", "c", k)`` stay apart). The raw
+    key is still what the capability sees in its context and what is logged here.
+    """
+    return json.dumps([caller, capability, key], separators=(",", ":"))
 
 
 def _error(status: int, code: str, reason: str) -> web.Response:
@@ -153,7 +169,9 @@ async def _run_capability(
 
     payload = result.to_payload()
     if ctx.idempotency_key:
-        await app[APP_IDEMPOTENCY].put(ctx.idempotency_key, payload)
+        await app[APP_IDEMPOTENCY].put(
+            _stored_key(ctx.caller, ctx.capability, ctx.idempotency_key), payload
+        )
     return web.json_response(payload, status=200)
 
 
@@ -184,13 +202,15 @@ async def _handle_call(request: web.Request) -> web.Response:
     if not ctx.idempotency_key:
         return await _run_capability(app, handler, ctx, params)
 
-    # Serialize on the key so a retry waits for its original instead of racing
-    # it, then replay the original verdict if there is one.
+    # Serialize on the caller, capability and key so a retry waits for its
+    # original instead of racing it, then replay the original verdict if there
+    # is one.
     store = app[APP_IDEMPOTENCY]
-    lock = _single_flight.lock_for(ctx.idempotency_key)
+    stored_key = _stored_key(ctx.caller, ctx.capability, ctx.idempotency_key)
+    lock = _single_flight.lock_for(stored_key)
     try:
         async with lock:
-            replayed = await store.get(ctx.idempotency_key)
+            replayed = await store.get(stored_key)
             if replayed is not None:
                 logger.info(
                     f"IPC replaying stored answer for {capability_key!r} "
@@ -199,7 +219,7 @@ async def _handle_call(request: web.Request) -> web.Response:
                 return web.json_response(replayed, status=200)
             return await _run_capability(app, handler, ctx, params)
     finally:
-        _single_flight.release(ctx.idempotency_key)
+        _single_flight.release(stored_key)
 
 
 async def _handle_catalogue(request: web.Request) -> web.Response:

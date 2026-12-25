@@ -31,7 +31,9 @@ The envelope::
 
 ``Idempotency-Key`` is how a retry after a timeout stops being dangerous. The
 server serializes calls sharing a key, remembers the answer, and replays it
-instead of doing the work twice. Give it a value that is unique to the unit of
+instead of doing the work twice. It scopes the key to the calling service and
+the capability (since 2026-12-24), so the same key from another caller or for
+another capability is a different unit of work. Give it a value that is unique to the unit of
 work, never to the attempt - a shop inventory ``instance_id``, not a fresh uuid
 per request.
 """
