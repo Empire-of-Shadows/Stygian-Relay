@@ -73,6 +73,16 @@ class PanelNode:
                       check is not caught (as ``pre_check``): the form's error handler
                       answers and nothing is written. None keeps every submit exactly as
                       before.
+        clear_check:  opt-in, default None. async (interaction, guild_id) ->
+                      LayoutView|None, asked before a Clear writes, on every engine
+                      path that clears or removes (the picker's Clear, the text form's
+                      Clear button and its empty submit, the inline form's empty
+                      submit, the upload's Clear, a map entry's removal), after the
+                      lock backstop and before ``clear_values`` /
+                      ``dict_remove_value``. A returned view is sent as a private
+                      notice the way that path sends a lock refusal: nothing is
+                      written and nothing audited. A raising check is not caught (as
+                      ``submit_check``). None keeps every Clear exactly as before.
         post_save_hook: Optional async (interaction, guild_id, saved_values) -> None.
         options:      (option_select only) list of (value, label) or
                       (value, label, description) tuples.
@@ -159,11 +169,15 @@ class PanelNode:
     clear_values: Optional[Callable] = None  # async (guild_id) -> bool
     pre_check: Optional[Callable] = None       # async (interaction, guild_id) -> LayoutView|None
     submit_check: Optional[Callable] = None    # modal_input: async (interaction, guild_id, value) -> LayoutView|None
+    clear_check: Optional[Callable] = None     # async (interaction, guild_id) -> LayoutView|None, before a Clear writes
     post_save_hook: Optional[Callable] = None  # async (interaction, guild_id, saved_values) -> None
     # role/channel/option_select only - optional async (guild, values) -> error_str | None,
     # run on save (after permission checks, before set_values). Return an error string to
     # reject the selection with a notice; None to allow. For validating a selection against
     # live guild state (e.g. "this channel must sit inside the configured category").
+    # The refusal is titled "Invalid Selection" ("Created but not saved" on the Create
+    # path) unless the validator carries a ``title`` attribute, a non-empty str, which
+    # is then the title (opt-in, 2026-12-24, as its optional ``missing_permissions``).
     value_validator: Optional[Callable] = None
 
     # channel_select only

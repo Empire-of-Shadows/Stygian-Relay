@@ -225,6 +225,27 @@ def _validator_missing(validator, guild: discord.Guild, values: list):
     return lambda: names_of(guild, values)
 
 
+def _validator_title(validator, default: str) -> str:
+    """The title of a ``value_validator`` refusal: the validator's own ``title``
+    attribute when it is a non-empty str (2026-12-24, opt-in, the same pattern as
+    ``missing_permissions``), else ``default``, the engine's title at that place."""
+    title = getattr(validator, "title", None)
+    if isinstance(title, str) and title:
+        return title
+    return default
+
+
+async def clear_refusal(node: PanelNode, interaction: discord.Interaction,
+                        guild: discord.Guild):
+    """The node's clear gate (``PanelNode.clear_check``, 2026-12-24, opt-in): the view
+    refusing this Clear, or None to let it write. Asked on every engine path that
+    clears or removes, after the lock backstop and before the write; a node without
+    the field is never asked. A raising check is not caught (as ``submit_check``)."""
+    if node.clear_check is None:
+        return None
+    return await node.clear_check(interaction, guild.id)
+
+
 class _InlinePickerPage:
     """The value picker drawn open on one menu page (``PanelNode.inline_pickers``).
 
@@ -1520,7 +1541,7 @@ class AdminCog(commands.Cog):
                 err = await node.value_validator(guild, values)
                 if err:
                     await _refuse(await _grant_notice(
-                        self, guild, "Invalid Selection", err,
+                        self, guild, _validator_title(node.value_validator, "Invalid Selection"), err,
                         _validator_missing(node.value_validator, guild, values),
                     ))
                     return
@@ -1615,6 +1636,10 @@ class AdminCog(commands.Cog):
                 locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
                 if locked_view is not None:
                     await clear_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
+                refused_view = await clear_refusal(node, clear_interaction, guild)
+                if refused_view is not None:
+                    await clear_interaction.followup.send(view=refused_view, ephemeral=True)
                     return
                 old_vals = list(await node.get_values(guild.id)) if node.get_values else []
                 success = await node.clear_values(guild.id)
@@ -1839,16 +1864,18 @@ class AdminCog(commands.Cog):
                     else:
                         perm_ok, err = check_channel_permissions(node, guild, entity.id)
                         missing = lambda: channel_missing_permissions(node, guild, entity.id)  # noqa: E731
+                    refused_title = "Created but not saved"
                     if perm_ok and node.value_validator:
                         err = await node.value_validator(guild, new_vals)
                         missing = _validator_missing(node.value_validator, guild, new_vals)
+                        refused_title = _validator_title(node.value_validator, refused_title)
                     elif perm_ok:
                         err = None
                     if err:
                         # Retyping the name will not help here - plain notice, no retry.
                         await mi.followup.send(
                             view=await _grant_notice(
-                                self, guild, "Created but not saved",
+                                self, guild, refused_title,
                                 f"{_entity_display(entity)} was created, but it cannot be "
                                 f"saved to **{node.label}**: {err}",
                                 missing,
@@ -2062,6 +2089,12 @@ class AdminCog(commands.Cog):
             if locked_view is not None:
                 await modal_interaction.followup.send(view=locked_view, ephemeral=True)
                 return
+            # The node's clear gate (opt-in): an emptied field is a Clear.
+            if cleared:
+                refused_view = await clear_refusal(node, modal_interaction, guild)
+                if refused_view is not None:
+                    await modal_interaction.followup.send(view=refused_view, ephemeral=True)
+                    return
             try:
                 if cleared:
                     success = await node.clear_values(guild.id)
@@ -2138,6 +2171,10 @@ class AdminCog(commands.Cog):
                 locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
                 if locked_view is not None:
                     await clear_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
+                refused_view = await clear_refusal(node, clear_interaction, guild)
+                if refused_view is not None:
+                    await clear_interaction.followup.send(view=refused_view, ephemeral=True)
                     return
                 old_vals = list(await node.get_values(guild.id)) if node.get_values else []
                 success = await node.clear_values(guild.id)
@@ -2378,6 +2415,10 @@ class AdminCog(commands.Cog):
                 locked_view = await lock_save_refusal(node, parent_node, guild, clearing=True)
                 if locked_view is not None:
                     await clear_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
+                refused_view = await clear_refusal(node, clear_interaction, guild)
+                if refused_view is not None:
+                    await clear_interaction.followup.send(view=refused_view, ephemeral=True)
                     return
                 success = await node.clear_values(guild.id)
                 if success:
@@ -2898,6 +2939,10 @@ class AdminCog(commands.Cog):
             if locked_view is not None:
                 await remove_interaction.followup.send(view=locked_view, ephemeral=True)
                 return
+            refused_view = await clear_refusal(node, remove_interaction, guild)
+            if refused_view is not None:
+                await remove_interaction.followup.send(view=refused_view, ephemeral=True)
+                return
             old_map = await fetch_current()
             success = await node.dict_remove_value(guild.id, target_key) if node.dict_remove_value else False
             if success:
@@ -3309,6 +3354,10 @@ class AdminCog(commands.Cog):
                 locked_view = await lock_save_refusal(child, parent_menu, guild, clearing=True)
                 if locked_view is not None:
                     await modal_interaction.followup.send(view=locked_view, ephemeral=True)
+                    return
+                refused_view = await clear_refusal(child, modal_interaction, guild)
+                if refused_view is not None:
+                    await modal_interaction.followup.send(view=refused_view, ephemeral=True)
                     return
                 old_vals = list(await child.get_values(guild.id)) if child.get_values else []
                 success = await child.clear_values(guild.id)
