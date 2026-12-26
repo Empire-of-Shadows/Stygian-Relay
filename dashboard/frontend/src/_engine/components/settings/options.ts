@@ -15,6 +15,15 @@
  * together, never one alone.
  */
 
+/**
+ * The words for a setting with no value, the same two the admin panel uses (owner ruling
+ * 2026-12-26; `NOT_SET` and `EMPTY` in the admin engine's `views/panel_engine.py`): an unset
+ * single value (a channel, a role, a text, a number, a choice) reads "Not set", a list or
+ * map that holds nothing reads "Empty".
+ */
+export const NOT_SET = "Not set";
+export const EMPTY = "Empty";
+
 export const TIMEZONE_OPTIONS: [string, string][] = [
   ["America/New_York", "US Eastern"],
   ["America/Chicago", "US Central"],

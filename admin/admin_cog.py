@@ -100,6 +100,9 @@ from .actions.discord_objects.create import (
 )
 from .settings.panel_configs import MAIN_PANEL
 from .views.panel_engine import (
+    EMPTY,
+    NOT_SET,
+    ONLY_CHILD_VALUES,
     PanelNode,
     ActionContext,
     PanelInputModal,
@@ -3480,15 +3483,17 @@ class AdminCog(commands.Cog):
             # the "__self__" sentinel so the overview can show its state
             # instead of a bare label. Honors summary_builder via _leaf_summary.
             if not cat_node.children and cat_node.kind != "menu":
-                summary = await self._leaf_summary(cat_node, guild_id, guild)
-                if summary and summary != "Not configured":
+                # A node with no value to show (a screen or a command) keeps its bare
+                # label; a setting that is merely unset says so.
+                summary = await self._leaf_summary(cat_node, guild_id, guild, no_value="")
+                if summary:
                     cat_data["__self__"] = summary
                 result[cat_key] = cat_data
                 continue
             for child_key, child_node in cat_node.children.items():
                 if child_node.kind == "menu":
                     # Pure feature-toggle menu (a switch with no sub-settings):
-                    # report its on/off state, never "Not configured".
+                    # report its on/off state, never "Not set".
                     if child_node.toggle_get and not child_node.children:
                         try:
                             enabled = await child_node.toggle_get(guild_id)
@@ -3497,7 +3502,7 @@ class AdminCog(commands.Cog):
                         cat_data[child_key] = (
                             ("Enabled" if enabled else "Disabled")
                             if enabled is not None
-                            else "Not configured"
+                            else NOT_SET
                         )
                         continue
                     # Sub-menu: gather each sub-child
@@ -3511,9 +3516,10 @@ class AdminCog(commands.Cog):
         return result
 
     async def _leaf_summary(
-        self, node: PanelNode, guild_id: int, guild: discord.Guild,
+        self, node: PanelNode, guild_id: int, guild: discord.Guild, *, no_value: str = NOT_SET,
     ) -> str:
-        """Produce a guild-aware summary string for a single leaf node."""
+        """Produce a guild-aware summary string for a single leaf node. ``no_value`` is
+        what a node answers that has no value to read, or whose read failed."""
         # A custom summary_builder wins here as it does in _gather_summaries, so the
         # overview (message 1) and the category menu (message 2) describe a node the
         # same way. This also decides "configured" for the category badge, which tests
@@ -3530,29 +3536,27 @@ class AdminCog(commands.Cog):
 
         if node.kind == "paginated_list":
             count = await self._paginated_list_count(node, guild_id)
-            return f"{count} item(s)" if count else "Empty"
+            return f"{count} item(s)" if count else EMPTY
 
         if node.kind == "dict_editor" and node.dict_get_values:
             # Dict editors have dict_get_values, not get_values - without this
-            # branch they read "Not configured" forever regardless of content.
+            # branch they read "Not set" forever regardless of content.
             try:
                 entries = await node.dict_get_values(guild_id) or {}
             except Exception:
                 entries = {}
             n = len(entries)
-            return f"{n} entr{'y' if n == 1 else 'ies'}" if n else "Not set"
+            return f"{n} entr{'y' if n == 1 else 'ies'}" if n else NOT_SET
 
         if not node.get_values:
-            return "Not configured"
+            return no_value
         try:
             vals = list(await node.get_values(guild_id))
         except Exception:
-            return "Not configured"
+            return no_value
 
         if not vals:
-            if node.kind == "role_select":
-                return "Not assigned"
-            return "Not set"
+            return NOT_SET
 
         if node.kind == "channel_select":
             names = []
@@ -3582,7 +3586,7 @@ class AdminCog(commands.Cog):
             return label
 
         if node.kind in ("modal_input", "dual_modal_input"):
-            return str(vals[0]) if vals[0] else "Not set"
+            return str(vals[0]) if vals[0] else NOT_SET
 
         return _child_summary(node, vals)
 
@@ -3623,13 +3627,13 @@ class AdminCog(commands.Cog):
                 continue
             if child.kind == "dict_editor" and child.dict_get_values:
                 # Dict editors expose dict_get_values, not get_values - without
-                # this branch the menu row reads "Not configured" forever.
+                # this branch the menu row reads "Not set" forever.
                 try:
                     entries = await child.dict_get_values(guild_id) or {}
                 except Exception:
                     entries = {}
                 n = len(entries)
-                text = f"{n} entr{'y' if n == 1 else 'ies'}" if n else "Not set"
+                text = f"{n} entr{'y' if n == 1 else 'ies'}" if n else NOT_SET
                 summary_map[key] = [f"__summary__:{text}"]
                 continue
             if child.get_values:
@@ -3640,7 +3644,7 @@ class AdminCog(commands.Cog):
             elif child.kind == "menu":
                 # A menu that exists purely to host a feature toggle (no
                 # sub-settings) is summarized by its on/off state, never
-                # "Not configured" - a toggle is always enabled or disabled.
+                # "Not set" - a toggle is always enabled or disabled.
                 if child.toggle_get and not child.children:
                     try:
                         enabled = await child.toggle_get(guild_id)
@@ -3684,6 +3688,12 @@ class AdminCog(commands.Cog):
                             else:
                                 summary_map[key] = [label]
                             continue
+                    elif customized and only_child.kind != "action":
+                        # Any other kind: hand on what that child's own row is drawn
+                        # from, so this row reads the same (a name, a text, a count).
+                        (own,) = (await self._gather_summaries(child, guild_id)).values()
+                        summary_map[key] = [ONLY_CHILD_VALUES, *own]
+                        continue
 
                 if customized:
                     summary_map[key] = customized

@@ -1,5 +1,13 @@
 # Changelog
 
+## [Unreleased] - 2026-12-26 (one word for a setting that is not set)
+
+### Changed
+- **A setting that has no value yet now always reads "Not set",** in the admin panel and in the
+  dashboard's pickers. A role nobody picked, such as the Manager Role, used to read "Not
+  assigned" in the panel and "-- not set --" on the dashboard. Only the words changed, no
+  setting did.
+
 ## [Unreleased] - 2026-12-25 (dashboard, privacy, premium and help corrections)
 
 ### Fixed

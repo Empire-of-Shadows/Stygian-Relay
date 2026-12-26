@@ -7,6 +7,7 @@ import { createContext, useContext, useId, type ReactNode } from "react";
 import type { Channel, Role } from "../../api/types";
 import { CreateEntityControl } from "./create";
 import { creatableKinds } from "./names";
+import { NOT_SET } from "./options";
 
 /*
  * Field renderers for the admin settings form.
@@ -210,7 +211,7 @@ export function ChannelField({
         )}
         onChange={(e) => onChange(e.target.value || null)}
       >
-        <option value="">-- not set --</option>
+        <option value="">{NOT_SET}</option>
         {channelsFailed && value && <option value={value}>Already set</option>}
         {options.map((c) => (
           <option key={c.id} value={c.id}>
@@ -280,7 +281,7 @@ export function RoleField({
         )}
         onChange={(e) => onChange(e.target.value || null)}
       >
-        <option value="">-- not set --</option>
+        <option value="">{NOT_SET}</option>
         {rolesFailed && value && <option value={value}>Already set</option>}
         {sorted.map((r) => (
           <option key={r.id} value={r.id}>

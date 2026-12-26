@@ -669,6 +669,11 @@ def _option_summary(node: PanelNode, values: list, guild: discord.Guild | None) 
     return "Configured - see the summary above"
 
 
+# First entry of a one-setting page's summary values: the rest are that setting's own values
+# (see AdminCog._gather_summaries), drawn by _child_summary as the setting's own row.
+ONLY_CHILD_VALUES = "__only_child__"
+
+
 def _child_summary(
     node: PanelNode, values: list, guild: discord.Guild | None = None, *, markdown: bool = True,
 ) -> str:
@@ -693,7 +698,7 @@ def _child_summary(
     n = len(values)
     if kind == "role_select":
         if not n:
-            return "Not assigned"
+            return NOT_SET
         if guild is None:
             return f"{n} role(s) assigned"
         names = []
@@ -709,7 +714,7 @@ def _child_summary(
         )
         noun = "category" if is_category_only else "channel"
         if not n:
-            return "Not set"
+            return NOT_SET
         if guild is None:
             return f"{noun.capitalize()} configured"
         names = []
@@ -724,23 +729,27 @@ def _child_summary(
         return ", ".join(names)
     if kind == "option_select":
         if not n:
-            return "Not set"
+            return NOT_SET
         default_val = _get_default_option_value(node)
         if n == 1 and default_val is not None and str(values[0]) == default_val:
             return "Default"
         label = _option_label(node, str(values[0])) if n == 1 else f"{n} selected"
         return label
     if kind == "modal_input":
-        return str(values[0]) if values else "Not set"
+        return str(values[0]) if values else NOT_SET
     if kind == "dual_modal_input":
         val1 = values[0] if len(values) > 0 else ""
-        return str(val1) if val1 else "Not set"
+        return str(val1) if val1 else NOT_SET
     if kind == "menu":
         # Feature-toggle menu (a menu whose only purpose is an on/off switch):
-        # always report its state, never "Not configured".
+        # always report its state, never "Not set".
         if n == 1 and values[0] in ("__toggle_on__", "__toggle_off__"):
             return "Enabled" if values[0] == "__toggle_on__" else "Disabled"
-        # Single-child menus pass a pre-formatted display string
+        # A page of one setting that holds a value: the row reads as that setting's own
+        if n and values[0] == ONLY_CHILD_VALUES:
+            only_child = next(iter(node.children.values()))
+            return _child_summary(only_child, values[1:], guild, markdown=markdown)
+        # A page of one choice passes a pre-formatted display string
         if n == 1 and len(node.children) == 1:
             return str(values[0])
         if n:
@@ -748,14 +757,18 @@ def _child_summary(
             if n == 1 and values[0] == "__defaults__":
                 return "Default settings"
             return f"{n} setting(s) customized"
-        return "Not configured"
+        # A page of several settings is a group, not a value; a page of one setting (or a
+        # switch that could not be read) stands for that one value. A command holds none.
+        settings = [c for c in node.children.values()
+                    if c.kind != "action" or c.counts_as_setting]
+        return _GROUP_UNSET if node.children and len(settings) != 1 else NOT_SET
     if kind == "paginated_list":
-        return f"{n} item(s)" if n else "Empty"
+        return f"{n} item(s)" if n else EMPTY
     if kind == "grouped_paginated_select":
-        return str(values[0]) if values else "Not set"
+        return str(values[0]) if values else NOT_SET
     if kind == "action":
         return ""
-    return f"{n} configured" if n else "Not set"
+    return f"{n} configured" if n else NOT_SET
 
 
 # -- Generic view builders -----------------------------------------------------
@@ -1558,8 +1571,18 @@ class _PanelDualInputModal(SupportAwareModal):
         )
 
 
-# Summary strings that mean "this setting has no value yet".
-_UNSET_SUMMARIES = ("Not configured", "Not set", "Not assigned", "Empty")
+# The two words for "this setting has no value yet" (owner ruling 2026-12-26): an unset
+# single value (a channel, a role, a text, a number, a choice) is NOT_SET, a list or map
+# that holds nothing is EMPTY. A bot's summary_builder and status screens import these,
+# so the "N of M configured" badge below always recognises what they return.
+NOT_SET = "Not set"
+EMPTY = "Empty"
+_UNSET_SUMMARIES = (NOT_SET, EMPTY)
+
+# A GROUP (a category or a page of SEVERAL settings) in which nothing is set; one of a single
+# setting reads that setting's own word. Not a value, so
+# not in _UNSET_SUMMARIES: no counted setting ever reads it.
+_GROUP_UNSET = "Not configured"
 
 
 def _counts_toward_progress(node: PanelNode) -> bool:
@@ -1587,6 +1610,16 @@ def _counts_toward_progress(node: PanelNode) -> bool:
     return True
 
 
+def _holds_one_setting(node: PanelNode) -> bool:
+    """Whether a category or page holds exactly one setting, counting an inner page by what
+    it holds. A command is no setting; a page that is only a switch is one."""
+    settings = [c for c in node.children.values() if c.kind != "action" or c.counts_as_setting]
+    if len(settings) != 1:
+        return False
+    only = settings[0]
+    return only.kind != "menu" or not only.children or _holds_one_setting(only)
+
+
 def _compact_category_summary(
     cat_node: PanelNode,
     cat_summaries: dict[str, str | dict[str, str]],
@@ -1605,6 +1638,7 @@ def _compact_category_summary(
 
     configured = 0
     total = 0
+    unset_word = NOT_SET  # the word of the last counted setting that holds nothing
     for child_key, child_node in cat_node.children.items():
         val = cat_summaries.get(child_key)
         if isinstance(val, dict):
@@ -1615,17 +1649,23 @@ def _compact_category_summary(
                 total += 1
                 if sub_val not in _UNSET_SUMMARIES:
                     configured += 1
+                else:
+                    unset_word = sub_val
         else:
             if not _counts_toward_progress(child_node):
                 continue
             total += 1
-            if (val or "Not configured") not in _UNSET_SUMMARIES:
+            if (val or NOT_SET) not in _UNSET_SUMMARIES:
                 configured += 1
+            else:
+                unset_word = val or NOT_SET
 
     if total == 0:
         return ""
     if configured == 0:
-        return "Not configured"
+        # A category of one setting stands for that one value and reads its word; only a
+        # category of several is a group (owner ruling 2026-12-26).
+        return unset_word if total == 1 and _holds_one_setting(cat_node) else _GROUP_UNSET
     return f"{configured} of {total} configured"
 
 
@@ -1712,7 +1752,7 @@ def build_overview_view(
 
             lines = [header]
             for child_key, child_node in cat_node.children.items():
-                val = cat_summaries.get(child_key, "Not configured")
+                val = cat_summaries.get(child_key, NOT_SET)
                 child_label_2 = _effective_label(child_node, is_premium)
                 if isinstance(val, dict):
                     lines.append(f"  {child_label_2}:")
@@ -1722,7 +1762,7 @@ def build_overview_view(
                         if sub_node.kind == "action":
                             lines.append(f"    \u2022 {sub_label}")
                             continue
-                        sub_val = val.get(sub_key, "Not configured")
+                        sub_val = val.get(sub_key, NOT_SET)
                         lines.append(f"    \u2022 {sub_label}: {sub_val}")
                 elif child_node.kind == "action":
                     lines.append(f"  \u2022 {child_label_2}")
