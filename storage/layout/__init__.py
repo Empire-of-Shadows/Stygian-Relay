@@ -79,7 +79,17 @@ that mark: the panel writes it after the label, so a label never spells it out i
 setting that takes several options says ``multiple``. ``Layout.option_labels(path)`` gives the
 words to any other code naming a stored value. An item declaring none changes nothing.
 
-    from storage.layout import Layout, Feature, Divider, Item, Option, Part, PANEL, DASHBOARD, BOTH
+Readouts (round J6b, 2026-12-25, owner ruling the same day: the name beside a number or a
+fact a status screen shows, "Total Suggestions" or "Posted in", is declared once too). Any
+``Feature`` or ``Item`` may own some in ``readouts``, in order: ``Readout(key, label)``. A
+readout is not a setting: it has no stored path, nothing saves it, and ``paths``, ``claims``,
+``stored``, ``walk`` and the change history never see it. ``Layout.readout_label(path, key)``
+gives one label, ``Layout.readout_labels(path)`` all of an entry's. Keys are unique on their
+own entry; give them distinct names within a feature too, because a dashboard page looks one
+up by its feature (``readoutLabel``). An entry declaring none changes nothing.
+
+    from storage.layout import (
+        Layout, Feature, Divider, Item, Option, Part, Readout, PANEL, DASHBOARD, BOTH)
 """
 
 from __future__ import annotations
@@ -134,6 +144,16 @@ class Option:
 
 
 @dataclass(frozen=True)
+class Readout:
+    """The name beside a number or fact a status screen shows (round J6b). Not a setting:
+    nothing is stored or saved under it."""
+
+    #: How code asks for it; unique on its entry.
+    key: str
+    label: str
+
+
+@dataclass(frozen=True)
 class Item:
     """A setting, switch, group, action, status screen or link, in its parent's order."""
 
@@ -158,6 +178,8 @@ class Item:
     options: tuple[Option, ...] = ()
     #: Whether several of ``options`` may be chosen at once.
     multiple: bool = False
+    #: The names of the numbers and facts it shows, in order; () = none (round J6b).
+    readouts: tuple[Readout, ...] = ()
 
     def on(self, side: str) -> bool:
         return side in self.sides
@@ -184,6 +206,8 @@ class Feature:
     #: The ``(section, key)`` pairs its changes are stored under in the change history when
     #: neither side's own rule gives them; () = none (round J3).
     history: tuple[tuple[str, str], ...] = ()
+    #: The names of the numbers and facts it shows, in order; () = none (round J6b).
+    readouts: tuple[Readout, ...] = ()
 
     @property
     def children(self) -> tuple[Item, ...]:
@@ -336,6 +360,19 @@ class Layout:
         none); KeyError when nothing is declared there."""
         return {option.value: option.label for option in getattr(self.find(path), "options", ())}
 
+    def readout_label(self, path: str, key: str) -> str:
+        """The label of the readout ``key`` the entry at ``path`` itself declares; KeyError
+        when the path or the key is not declared."""
+        for readout in self.find(path).readouts:
+            if readout.key == key:
+                return readout.label
+        raise KeyError(f"{path}: {key}")
+
+    def readout_labels(self, path: str) -> dict[str, str]:
+        """Key -> label of every readout declared at ``path``, in order ({} when none);
+        KeyError when nothing is declared there."""
+        return {readout.key: readout.label for readout in self.find(path).readouts}
+
     def walk(self, side: str | None = None) -> Iterator[tuple[str, Node]]:
         """Every feature and item as ``(path, node)``, depth first, in order. With
         ``side``, an entry not drawn on that side is left out together with its children."""
@@ -426,7 +463,7 @@ class Layout:
         a child or part on an entry that cannot hold one, a part that is not a dotted path,
         a stored path claimed twice, a change history pair declared twice or not a pair of
         two texts, two dividers in a row or a divider at the very end, and a list of options
-        that is unsound (``_check_options``)."""
+        or readouts that is unsound (``_check_options``, ``_check_readouts``)."""
         problems: list[str] = []
         seen_top: set[str] = set()
         previous: Entry | None = None
@@ -443,6 +480,7 @@ class Layout:
             if isinstance(entry, Feature):
                 problems += self._check_sides(entry.key, entry.sides)
                 problems += self._check_parts(entry.key, self._switch_parts(entry) + entry.parts)
+                problems += self._check_readouts(entry.key, entry.readouts)
                 problems += self._check_items(entry.key, entry.items)
             previous = entry
         if isinstance(previous, Divider):
@@ -515,6 +553,29 @@ class Layout:
             problems.append(f"{path}: more than one default on a single choice")
         return problems
 
+    @staticmethod
+    def _check_readouts(path: str, readouts) -> list[str]:
+        """Readouts that are no tuple (a lone ``Readout`` missing its comma), a member that
+        is no ``Readout``, a key or label that is empty or no text, a key declared twice."""
+        if not isinstance(readouts, (tuple, list)):
+            return [f"{path}: readouts {readouts!r} is not a tuple"]
+        problems: list[str] = []
+        seen: set[str] = set()
+        for readout in readouts:
+            if not isinstance(readout, Readout):
+                problems.append(f"{path}: {readout!r} is not a Readout")
+                continue
+            key = readout.key
+            if not isinstance(key, str) or not key:
+                problems.append(f"{path}: a readout has an empty key")
+            elif key in seen:
+                problems.append(f"{path}: readout {key!r} is declared twice")
+            else:
+                seen.add(key)
+            if not isinstance(readout.label, str) or not readout.label:
+                problems.append(f"{path}: readout {key!r} has an empty label")
+        return problems
+
     def _check_items(self, parent: str, items) -> list[str]:
         problems: list[str] = []
         seen: set[str] = set()
@@ -538,6 +599,7 @@ class Layout:
             problems += self._check_sides(path, item.sides)
             problems += self._check_parts(path, self._switch_parts(item) + item.parts)
             problems += self._check_options(path, item)
+            problems += self._check_readouts(path, item.readouts)
             problems += self._check_items(path, item.children)
         return problems
 
@@ -559,6 +621,7 @@ __all__ = [
     "Option",
     "PANEL",
     "Part",
+    "Readout",
     "SIDES",
     "VALUE_KINDS",
 ]

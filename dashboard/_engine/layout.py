@@ -22,11 +22,13 @@ Payload::
      "entries": [{"type": "divider", "key", "label"} |
                  {"type": "feature", "key", "label", "group", "kind": "feature",
                   "description", "extra", "locks": [], "switch": PART | None,
-                  "parts": [PART], "items": [NODE]}],
+                  "parts": [PART], "items": [NODE],
+                  "readouts": {key: label}  # only on an entry that declares some}],
      "locks": {switch_path: label}}
     NODE = {"key", "label", "kind", "description", "extra", "locks",
             "switch": PART | None, "parts": [PART], "items": [NODE],
-            "options": [OPTION]  # only on an item that declares some}
+            "options": [OPTION],  # only on an item that declares some
+            "readouts": {key: label}  # only on an item that declares some}
     PART = {"path", "label", "locks"}
     OPTION = {"value", "label", "description", "default"}
 
@@ -41,6 +43,12 @@ are the small Discord markdown the panel draws; the frontend draws them with
 keeps its stored type, ``description`` is a plain line ("" when none), ``default`` a bool.
 The key is left out for an item that declares none, so a layout without options answers
 exactly what it did before.
+
+``readouts`` are the names of the numbers and facts a status screen shows, in declared order
+(round J6b, 2026-12-25: the panel and the dashboard read the same words). They are not
+settings, so they carry no path and no locks. The key is left out for a feature or item that
+declares none, and an item another side draws takes its readouts with it: names both sides
+need belong on an entry both sides draw (the feature, usually).
 
 ``locks`` on a part are the master switch paths whose settings lock covers it, outermost
 first; the page draws the part only while every one of them is on. The rules:
@@ -121,6 +129,12 @@ def _options(node: Any) -> dict:
                         for o in options]}
 
 
+def _readouts(node: Any) -> dict:
+    """``{"readouts": {key: label}}`` for an entry that declares some, else {}."""
+    readouts = tuple(getattr(node, "readouts", ()) or ())
+    return {"readouts": {r.key: r.label for r in readouts}} if readouts else {}
+
+
 def _part(path: str, label: str, inherited: list[str], locks: _Locks) -> dict:
     return {"path": path, "label": label,
             "locks": _dedupe(inherited + [locks.covering(path) or ""])}
@@ -153,6 +167,7 @@ def _node(node: Any, side: str, locks: _Locks, inherited: list[str],
         "parts": parts,
         "items": children,
         **_options(node),
+        **_readouts(node),
     }
 
 
@@ -174,6 +189,7 @@ def _feature(feature: Any, group: str, side: str, locks: _Locks) -> dict:
         "switch": switch,
         "parts": parts,
         "items": items,
+        **_readouts(feature),
     }
 
 

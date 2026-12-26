@@ -23,6 +23,10 @@
  * declares none. Hand them to `OptionSelect` / `MultiOptionField` through `textOptions` /
  * `numberOptions`, and name a stored value elsewhere with `optionText`.
  *
+ * Readouts (round J6b, 2026-12-25: the panel and the dashboard name the numbers and facts a
+ * status screen shows in the same words): an entry carries `readouts`, {} when the layout
+ * declares none. They are not settings; read one with `readoutLabel`.
+ *
  * Opt-in: a dashboard that imports none of this is unchanged.
  */
 
@@ -61,6 +65,8 @@ export interface LayoutNode {
   items: LayoutNode[];
   /** The choices of a setting picked from a fixed list, in order ([] when none). */
   options: LayoutOption[];
+  /** The names of the numbers and facts it shows, by key ({} when none). */
+  readouts: Record<string, string>;
 }
 
 /** A top-level entry: one rail entry. `group` is the divider above it ("main" first). */
@@ -112,6 +118,15 @@ function asOption(v: unknown): LayoutOption | null {
   };
 }
 
+/** Key -> label; a label that is no text, or an empty one, is dropped. */
+function asReadouts(v: unknown): Record<string, string> {
+  const out: Record<string, string> = {};
+  if (isObject(v)) {
+    for (const [key, label] of Object.entries(v)) if (typeof label === "string" && label) out[key] = label;
+  }
+  return out;
+}
+
 function asNode(v: unknown): LayoutNode | null {
   if (!isObject(v) || typeof v.key !== "string" || !v.key || typeof v.label !== "string") return null;
   return {
@@ -125,6 +140,7 @@ function asNode(v: unknown): LayoutNode | null {
     parts: Array.isArray(v.parts) ? v.parts.map(asPart).filter((p): p is LayoutPart => p !== null) : [],
     items: Array.isArray(v.items) ? v.items.map(asNode).filter((n): n is LayoutNode => n !== null) : [],
     options: Array.isArray(v.options) ? v.options.map(asOption).filter((o): o is LayoutOption => o !== null) : [],
+    readouts: asReadouts(v.readouts),
   };
 }
 
@@ -202,6 +218,23 @@ export function numberOptions(options: LayoutOption[]): [number, string, string?
 /** A stored value's own words, the raw value when no option holds it. */
 export function optionText(options: LayoutOption[], value: string | number): string {
   return options.find((o) => o.value === value)?.label ?? String(value);
+}
+
+/**
+ * The label of the readout `key` under the feature `featureKey`: the feature's own first,
+ * then its items', depth first. `fallback` (the key itself by default) when the layout is
+ * not loaded or declares no such feature or readout, so a page never breaks on a missing
+ * declaration.
+ */
+export function readoutLabel(
+  layout: SettingsLayout | null | undefined,
+  featureKey: string,
+  key: string,
+  fallback: string = key,
+): string {
+  const feature = layout ? findFeature(layout, featureKey) : undefined;
+  const owner = feature && walkNodes(feature).find((n) => Object.prototype.hasOwnProperty.call(n.readouts ?? {}, key));
+  return owner ? owner.readouts[key] : fallback;
 }
 
 /**

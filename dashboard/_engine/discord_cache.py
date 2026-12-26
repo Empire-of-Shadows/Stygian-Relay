@@ -75,6 +75,12 @@ Invite and grant freshness (added 2026-12-20, additive; nothing above changes)::
     # shows at once. At most once per _FORGET_MIN_INTERVAL (10 s) per server;
     # False when it was skipped for that reason.
     discord_cache.forget_guild(guild_id)
+
+Age restriction (added 2026-12-25, additive; the picker payloads do not carry it)::
+
+    # True / False, or None when the channel list could not be read or the channel
+    # is not in it (Discord's channel list holds no threads, so a thread is None).
+    restricted = await discord_cache.channel_is_age_restricted(guild_id, channel_id)
 """
 
 from __future__ import annotations
@@ -115,6 +121,10 @@ _FORGET_MIN_INTERVAL = 10.0
 # Discord's answers to GET /guilds/{id} that mean "the bot is not in that server":
 # 403 Missing Access (a real server the bot is not in), 404 Unknown Guild.
 _NOT_IN_GUILD_STATUSES = (403, 404)
+# What a cached channel row keeps that the picker payload (guild_channels) does not carry.
+_INTERNAL_CHANNEL_KEYS = ("permission_overwrites", "nsfw")
+# Discord's thread channel types: announcement, public and private threads.
+_THREAD_TYPES = (10, 11, 12)
 
 
 # Discord permission bits used by settings validation (discord.com/developers/docs/topics/permissions).
@@ -589,15 +599,17 @@ class DiscordApiCache:
                             "parent_id": ch.get("parent_id"),
                             "position": ch.get("position", 0),
                             "permission_overwrites": ch.get("permission_overwrites") or [],
+                            "nsfw": bool(ch.get("nsfw", False)),
                         }
                         for ch in resp.json()
                     ]
                     self._channels.set(guild_id, raw)
 
-        # Overwrites stay internal (bot_channel_permissions); the picker payload
-        # keeps its original shape.
+        # Overwrites (bot_channel_permissions) and the age restriction
+        # (channel_is_age_restricted) stay internal; the picker payload keeps its
+        # original shape.
         channels = [
-            {k: v for k, v in ch.items() if k != "permission_overwrites"}
+            {k: v for k, v in ch.items() if k not in _INTERNAL_CHANNEL_KEYS}
             for ch in raw if ch["type"] in types
         ]
         channels.sort(key=lambda c: c["position"])
@@ -762,11 +774,25 @@ class DiscordApiCache:
     # the way the admin panel's inline Create button does. Nothing above changes.
 
     async def guild_channels_raw(self, guild_id: str) -> List[dict]:
-        """Every channel of every type, WITH ``permission_overwrites``. A copy, so
-        callers cannot mutate the cache. Empty list on failure."""
+        """Every channel of every type, WITH ``permission_overwrites`` and ``nsfw``
+        (age-restricted, a bool). A copy, so callers cannot mutate the cache. Empty
+        list on failure."""
         guild_id = str(guild_id)
         await self.guild_channels(guild_id, types=())  # warm the raw cache
         return [dict(c) for c in (self._channels.get(guild_id) or [])]
+
+    async def channel_is_age_restricted(self, guild_id: str, channel_id: str) -> Optional[bool]:
+        """Whether a channel is age-restricted ("nsfw"), as Discord says now (off the
+        same up-to-60 s channel list as the pickers). None when the list could not be
+        read or the channel is not in it. Discord's channel list holds no threads, so
+        a thread answers None today; a thread row, should one ever be listed, answers
+        its parent's flag (a thread follows its parent channel), and None when the
+        parent is not in the list."""
+        rows = {str(c["id"]): c for c in await self.guild_channels_raw(guild_id)}
+        channel = rows.get(str(channel_id))
+        if channel and channel["type"] in _THREAD_TYPES and not channel["nsfw"]:
+            channel = rows.get(str(channel["parent_id"]))
+        return channel["nsfw"] if channel else None
 
     async def guild_roles_raw(self, guild_id: str) -> List[dict]:
         """Every role, @everyone included, with ``managed`` / ``permissions``. A copy.
