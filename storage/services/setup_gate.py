@@ -22,6 +22,7 @@ from __future__ import annotations
 from typing import Any, Awaitable, Callable, Mapping, Sequence
 
 from ..helpers.lru_cache import TimedLRUCache
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("SetupGate")
@@ -84,7 +85,7 @@ class SetupGate:
         try:
             result = await self._evaluate(guild_id)
         except Exception as e:
-            logger.error(f"SetupGate check failed for guild {guild_id}, failing open: {e}")
+            logger.error(f"SetupGate check failed for guild {guild_id}, failing open: {describe_error(e)}", exc_info=traceback_for(e))
             return True
         self._cache.set(key, result)
         return result
@@ -96,7 +97,7 @@ class SetupGate:
         try:
             result = await self._evaluate(guild_id)
         except Exception as e:
-            logger.error(f"SetupGate evaluate failed for guild {guild_id}: {e}", exc_info=True)
+            logger.error(f"SetupGate evaluate failed for guild {guild_id}: {describe_error(e)}", exc_info=traceback_for(e))
             result = False
         self._cache.set(str(guild_id), result)
         return result

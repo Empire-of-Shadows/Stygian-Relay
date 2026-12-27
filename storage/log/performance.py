@@ -100,5 +100,5 @@ def log_context(logger: logging.Logger, operation_name: str, level: int = loggin
         logger.log(level, f"Completed: {operation_name} (took {duration:.4f}s)")
     except Exception as e:
         duration = time.perf_counter() - start
-        logger.error(f"Failed: {operation_name} after {duration:.4f}s - {e}")
+        logger.error(f"Failed: {operation_name} after {duration:.4f}s - {type(e).__name__}")
         raise

@@ -18,13 +18,22 @@ forced here (preferences are user-scoped); the id is used as given and cached by
 
 from __future__ import annotations
 
+import time
 from typing import Any, Mapping, Optional, Sequence
 
 from ..helpers.lru_cache import TimedLRUCache
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error
 from ..logging_compat import get_logger
 
 logger = get_logger("UserPreferenceCache")
+
+
+class _UnknownFlags(dict):
+    """The flag map of a user whose preferences could not be read (``unknown_opts_out``).
+
+    A type of its own rather than a reserved key, so no stored flag can be taken for it.
+    """
 
 
 class UserPreferenceCache:
@@ -44,6 +53,18 @@ class UserPreferenceCache:
             per-guild ``opted_out_guilds`` map, not a key inside it). ``None`` to
             disable. Either/both of global_key and global_field may be set.
         max_size / ttl: bound and freshness (seconds) of the per-user cache.
+        unknown_opts_out: what a FAILED read answers. ``False`` (default): "not opted out",
+            cached for the TTL like any answer. ``True``: opted out of every key, and not
+            cached for that user. A member with no document is not a failed read: nothing is
+            saved for them, so they are not opted out either way.
+        unknown_window: only with ``unknown_opts_out``. Seconds after a failed read during
+            which every user without a cached answer is answered "opted out" at once, with
+            no read, so a database that is down costs its timeouts only to the calls already
+            reading when it fails, not to every click. When the window has passed ONE call reads again (the others keep the quick
+            answer while it does); a read that succeeds closes the window for everyone. A
+            user's own cached answer is still served inside the window: it was read from the
+            database less than ``ttl`` ago, so it is better than "unknown". ``0``: no window,
+            every call reads.
     """
 
     # Reserved cache-map key holding the top-level global flag's value.
@@ -63,6 +84,8 @@ class UserPreferenceCache:
         guilds_field: Optional[str] = "guilds",
         max_size: int = 5000,
         ttl: int = 60,
+        unknown_opts_out: bool = False,
+        unknown_window: float = 15.0,
     ):
         self._mgr = manager
         self._id_field = id_field
@@ -72,6 +95,10 @@ class UserPreferenceCache:
         self._global_key = global_key
         self._global_field = global_field
         self._guilds_field = guilds_field
+        self._unknown_opts_out = unknown_opts_out
+        self._unknown_window = unknown_window
+        # Until when (monotonic) an unread user is answered "unknown" without a read.
+        self._unknown_until: Optional[float] = None
         self._cache = TimedLRUCache(max_size=max_size, timeout=ttl)
 
     def _empty(self) -> dict:
@@ -84,13 +111,39 @@ class UserPreferenceCache:
             flags[self._GUILDS_SLOT] = {}
         return flags
 
+    def _unknown(self) -> dict:
+        """Every known switch on, for a reader of ``get_flags``; the checks go by the type."""
+        flags = _UnknownFlags(self._empty())
+        for slot in flags:
+            if slot != self._GUILDS_SLOT:
+                flags[slot] = True
+        return flags
+
+    def _inside_unknown_window(self) -> bool:
+        """Whether to answer "unknown" without reading. The first call after the window has
+        passed is told no, and moves the window on so the calls beside it do not all wait."""
+        if self._unknown_until is None:
+            return False
+        now = time.monotonic()
+        if now < self._unknown_until:
+            return True
+        self._unknown_until = now + self._unknown_window
+        return False
+
     async def _load(self, user_id: Any) -> dict:
         flags = self._empty()
         try:
             doc = await self._mgr.find_one({self._id_field: user_id})
         except Exception as e:
-            logger.error(f"Failed to load preferences for {user_id}: {e}", exc_info=True)
-            return flags
+            # No id, no exception text and no traceback: the user may have asked not to be
+            # recorded, and a driver error can repeat the query. The collection manager logs
+            # the error itself.
+            logger.error(f"Failed to load a user's preferences ({describe_error(e)})")
+            if not self._unknown_opts_out:
+                return flags
+            self._unknown_until = time.monotonic() + self._unknown_window
+            return self._unknown()
+        self._unknown_until = None
         if not doc:
             return flags
         if self._global_field:
@@ -128,19 +181,27 @@ class UserPreferenceCache:
 
     async def get_flags(self, user_id: Any) -> dict:
         """Capability: cached preference flags. Returns the user's flag map, served from cache
-        when fresh (defaults to all-``False`` when no document or on error)."""
+        when fresh (defaults to all-``False`` when no document or on error; on error all
+        ``True`` with ``unknown_opts_out``, for everyone unread, for ``unknown_window``)."""
         ck = str(user_id)
         cached = self._cache.get(ck)
         if cached is not None:
             return cached
+        if self._inside_unknown_window():
+            return self._unknown()
         flags = await self._load(user_id)
+        if isinstance(flags, _UnknownFlags):
+            return flags
         self._cache.set(ck, flags)
         return flags
 
     async def is_opted_out(self, user_id: Any, key: str, guild_id: Any = None) -> bool:
         """Capability: opt-out check. ``True`` if the user set ``key`` or either global flag,
-        account-wide or (when ``guild_id`` is given) for that specific server."""
+        account-wide or (when ``guild_id`` is given) for that specific server. Also ``True``
+        when the read failed and the cache was built with ``unknown_opts_out``."""
         flags = await self.get_flags(user_id)
+        if isinstance(flags, _UnknownFlags):
+            return True
         if self._global_key and flags.get(self._global_key):
             return True
         if self._global_field and flags.get(self._GLOBAL_FIELD_SLOT):
@@ -157,8 +218,11 @@ class UserPreferenceCache:
         return False
 
     async def is_globally_opted_out(self, user_id: Any, guild_id: Any = None) -> bool:
-        """``True`` if the user set either global opt-out (account-wide, or for ``guild_id``)."""
+        """``True`` if the user set either global opt-out (account-wide, or for ``guild_id``),
+        or when the read failed and the cache was built with ``unknown_opts_out``."""
         flags = await self.get_flags(user_id)
+        if isinstance(flags, _UnknownFlags):
+            return True
         if self._global_key and flags.get(self._global_key):
             return True
         if self._global_field and flags.get(self._GLOBAL_FIELD_SLOT):

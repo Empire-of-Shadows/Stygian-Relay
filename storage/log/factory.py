@@ -517,6 +517,10 @@ def _configure_sinks(
                 retention="10 days",
                 encoding="utf-8",
                 enqueue=True,
+                backtrace=backtrace,
+                # loguru defaults this to True, which writes the values of the variables on
+                # each line of a traceback (member ids, tokens) into the file.
+                diagnose=diagnose,
             )
         )
 

@@ -20,6 +20,7 @@ Exposes the module-level singletons the rest of the bot imports (same names the 
 import logging
 from typing import Any, Dict
 
+from ...error_text import describe_error, traceback_for
 from ...settings.collections import db_manager
 from ...premium import PremiumManager, PremiumState, SCOPE_GUILD
 from .guild.guild_manager import GuildManager
@@ -49,7 +50,7 @@ async def _on_premium_state_change(scope: str, scope_id: str) -> None:
     try:
         await guild_manager.check_premium_lapse(str(scope_id))
     except Exception as e:
-        logger.warning(f"Premium lapse check after a state change failed for guild {scope_id}: {e}")
+        logger.warning(f"Premium lapse check after a state change failed for guild {scope_id}: {describe_error(e)}", exc_info=traceback_for(e))
 
 
 # Entitlement-backed premium (per-guild today, per-user ready). Recompute invalidates the

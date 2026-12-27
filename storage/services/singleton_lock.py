@@ -34,6 +34,7 @@ from typing import Optional
 from pymongo.errors import DuplicateKeyError
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("SingletonLock")
@@ -99,7 +100,7 @@ class SingletonLock:
             except Exception as e:
                 logger.error(
                     f"Singleton lock acquire errored; proceeding WITHOUT the lock "
-                    f"(no heartbeat, no mutual-exclusion guarantee): {e}", exc_info=True
+                    f"(no heartbeat, no mutual-exclusion guarantee): {describe_error(e)}", exc_info=traceback_for(e)
                 )
                 self._fail_open = True
                 return True
@@ -116,7 +117,7 @@ class SingletonLock:
             except Exception as e:
                 logger.error(
                     f"Singleton lock steal errored; proceeding WITHOUT the lock "
-                    f"(no heartbeat, no mutual-exclusion guarantee): {e}", exc_info=True
+                    f"(no heartbeat, no mutual-exclusion guarantee): {describe_error(e)}", exc_info=traceback_for(e)
                 )
                 self._fail_open = True
                 return True
@@ -162,7 +163,7 @@ class SingletonLock:
                         self._held = False
                         await self.acquire(wait_timeout=0.0)
                 except Exception as e:
-                    logger.error(f"Singleton lock heartbeat failed: {e}", exc_info=True)
+                    logger.error(f"Singleton lock heartbeat failed: {describe_error(e)}", exc_info=traceback_for(e))
         except asyncio.CancelledError:
             pass
 
@@ -180,5 +181,5 @@ class SingletonLock:
                 await self._col.delete_one({"_id": self._lock_id, "owner": self._instance_id})
                 logger.info(f"Singleton lock '{self._lock_id}' released")
             except Exception as e:
-                logger.warning(f"Failed to release singleton lock: {e}", exc_info=True)
+                logger.warning(f"Failed to release singleton lock: {describe_error(e)}", exc_info=traceback_for(e))
             self._held = False

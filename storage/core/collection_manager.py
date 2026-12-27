@@ -5,6 +5,7 @@
 # Drift is enforced by:  python tools/sync_storage_engine.py --check
 # ---------------------------------------------------------------------------
 import copy
+import sys
 import time
 from datetime import datetime, timezone
 from functools import wraps
@@ -18,6 +19,7 @@ from pymongo.errors import BulkWriteError, ConnectionFailure, OperationFailure
 from .collection_config import CollectionConfig
 from ..cache.backend import CacheBackend, collection_namespace
 from ..cache.local import LocalCache
+from ..error_text import describe_error
 from ..logging_compat import get_logger
 
 logger = get_logger("CollectionManager")
@@ -42,14 +44,39 @@ def _is_retryable(exc: Exception) -> bool:
     return False
 
 
+def _describe_bulk_error(bwe: BulkWriteError) -> str:
+    """A partly failed bulk write for a log line: counts and codes. ``details`` itself holds
+    every failed operation, documents and filters included."""
+    details = bwe.details or {}
+    errors = details.get("writeErrors") or []
+    codes = sorted({err["code"] for err in errors
+                    if isinstance(err, dict) and isinstance(err.get("code"), int)})
+    text = f"{len(errors)} write error(s), codes {codes}"
+    concern = details.get("writeConcernErrors") or []
+    return f"{text}, {len(concern)} write concern error(s)" if concern else text
+
+
 def with_retry(max_retries: int = 3, backoff_factor: float = 1.0):
     """Decorator for database operations with exponential backoff retry.
 
     Retries only transient failures (see ``_is_retryable``); deterministic errors
-    surface immediately on the first attempt.
+    surface immediately on the first attempt. Each retry and the final failure are logged
+    here, not by the ``backoff`` library: its own lines hold the exception's text, which can
+    repeat the query (see ``error_text``).
     """
 
     def decorator(func):
+        name = getattr(func, "__name__", "operation")
+
+        # Both run inside the library's ``except`` block, so the error is the current one.
+        def log_retry(details):
+            logger.info(f"Retrying {name} in {details['wait']:.1f}s after try "
+                        f"{details['tries']} ({describe_error(sys.exc_info()[1])})")
+
+        def log_giveup(details):
+            logger.error(f"Giving up {name} after {details['tries']} tries "
+                         f"({describe_error(sys.exc_info()[1])})")
+
         @wraps(func)
         async def wrapper(*args, **kwargs):
             @backoff.on_exception(
@@ -59,6 +86,9 @@ def with_retry(max_retries: int = 3, backoff_factor: float = 1.0):
                 factor=backoff_factor,
                 jitter=backoff.random_jitter,
                 giveup=lambda e: not _is_retryable(e),
+                logger=None,
+                on_backoff=log_retry,
+                on_giveup=log_giveup,
             )
             async def _execute():
                 return await func(*args, **kwargs)
@@ -146,7 +176,7 @@ class CollectionManager:
             await self._ainvalidate_cache()
             return result.inserted_id
         except Exception as e:
-            logger.error(f"Error creating document in {self.name}: {e}")
+            logger.error(f"Error creating document in {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=3)
@@ -168,14 +198,14 @@ class CollectionManager:
             await self._ainvalidate_cache()
             return result.inserted_ids
         except BulkWriteError as bwe:
-            logger.error(f"Bulk write error in {self.name}: {bwe.details}")
+            logger.error(f"Bulk write error in {self.name}: {_describe_bulk_error(bwe)}")
             inserted = [oid for oid in bwe.details.get('insertedIds', {}).values()]
             # Partial success still wrote documents -> the cache must be invalidated.
             if inserted:
                 await self._ainvalidate_cache()
             return inserted
         except Exception as e:
-            logger.error(f"Error creating documents in {self.name}: {e}")
+            logger.error(f"Error creating documents in {self.name}: {describe_error(e)}")
             raise
 
     # READ Operations
@@ -206,7 +236,7 @@ class CollectionManager:
 
             return result
         except Exception as e:
-            logger.error(f"Error finding document in {self.name}: {e}")
+            logger.error(f"Error finding document in {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=2)
@@ -249,7 +279,7 @@ class CollectionManager:
 
             return documents
         except Exception as e:
-            logger.error(f"Error finding documents in {self.name}: {e}")
+            logger.error(f"Error finding documents in {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=2)
@@ -260,7 +290,7 @@ class CollectionManager:
             count = await self.collection.count_documents(filter_dict, **kwargs)
             return count
         except Exception as e:
-            logger.error(f"Error counting documents in {self.name}: {e}")
+            logger.error(f"Error counting documents in {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=2)
@@ -272,7 +302,7 @@ class CollectionManager:
             logger.debug(f"Aggregation returned {len(results)} results from {self.name}")
             return results
         except Exception as e:
-            logger.error(f"Error in aggregation for {self.name}: {e}")
+            logger.error(f"Error in aggregation for {self.name}: {describe_error(e)}")
             raise
 
     # UPDATE Operations
@@ -296,7 +326,7 @@ class CollectionManager:
 
             return success
         except Exception as e:
-            logger.error(f"Error updating document in {self.name}: {e}")
+            logger.error(f"Error updating document in {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=3)
@@ -315,7 +345,7 @@ class CollectionManager:
 
             return result.modified_count
         except Exception as e:
-            logger.error(f"Error updating documents in {self.name}: {e}")
+            logger.error(f"Error updating documents in {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=3)
@@ -339,7 +369,7 @@ class CollectionManager:
 
             return success
         except Exception as e:
-            logger.error(f"Error replacing document in {self.name}: {e}")
+            logger.error(f"Error replacing document in {self.name}: {describe_error(e)}")
             raise
 
     # DELETE Operations
@@ -357,7 +387,7 @@ class CollectionManager:
 
             return False
         except Exception as e:
-            logger.error(f"Error deleting document from {self.name}: {e}")
+            logger.error(f"Error deleting document from {self.name}: {describe_error(e)}")
             raise
 
     @with_retry(max_retries=3)
@@ -372,7 +402,7 @@ class CollectionManager:
 
             return result.deleted_count
         except Exception as e:
-            logger.error(f"Error deleting documents from {self.name}: {e}")
+            logger.error(f"Error deleting documents from {self.name}: {describe_error(e)}")
             raise
 
     # BULK Operations
@@ -424,7 +454,7 @@ class CollectionManager:
                 'upserted_ids': result.upserted_ids
             }
         except BulkWriteError as bwe:
-            logger.warning(f"Bulk write error in {self.name}: {bwe.details}")
+            logger.warning(f"Bulk write error in {self.name}: {_describe_bulk_error(bwe)}")
             result = bwe.details
             return {
                 'inserted_count': result.get('nInserted', 0),
@@ -434,7 +464,7 @@ class CollectionManager:
                 'errors': result.get('writeErrors', [])
             }
         except Exception as e:
-            logger.error(f"Error in bulk write for {self.name}: {e}")
+            logger.error(f"Error in bulk write for {self.name}: {describe_error(e)}")
             raise
 
     # CONVENIENCE CAPABILITIES
@@ -562,10 +592,10 @@ class CollectionManager:
                     f"skipping index creation. Collection reads/writes still proceed."
                 )
                 return []
-            logger.error(f"Error creating indexes for {self.name}: {e}")
+            logger.error(f"Error creating indexes for {self.name}: {describe_error(e)}")
             raise
         except Exception as e:
-            logger.error(f"Error creating indexes for {self.name}: {e}")
+            logger.error(f"Error creating indexes for {self.name}: {describe_error(e)}")
             raise
 
     async def _recreate_conflicting_indexes(self) -> List[str]:
@@ -613,7 +643,7 @@ class CollectionManager:
                 await self.collection.drop_indexes()
                 logger.info(f"Dropped all indexes from {self.name}")
         except Exception as e:
-            logger.error(f"Error dropping indexes from {self.name}: {e}")
+            logger.error(f"Error dropping indexes from {self.name}: {describe_error(e)}")
             raise
 
     async def get_stats(self) -> Dict[str, Any]:
@@ -629,7 +659,7 @@ class CollectionManager:
                 'totalIndexSize': stats.get('totalIndexSize', 0)
             }
         except Exception as e:
-            logger.warning(f"Error getting stats for {self.name}: {e}")
+            logger.warning(f"Error getting stats for {self.name}: {describe_error(e)}")
             return {}
 
     # CACHE Management

@@ -49,6 +49,7 @@ from .cache.backend import CacheBackend
 from .cache.local import LocalCache
 from .cache.coherency import ChangeStreamWatcher
 from .buffer.batch_writer import BatchWriter
+from .error_text import describe_error, traceback_for
 from .logging_compat import get_logger
 
 
@@ -407,7 +408,7 @@ class DatabaseManagerBase:
             try:
                 await manager.create_indexes()
             except Exception as e:
-                logger.warning(f"Error creating indexes for {config_key}: {e}")
+                logger.warning(f"Error creating indexes for {config_key}: {describe_error(e)}")
 
     async def _start_coherency(self):
         """Attach change-stream coherency to the configured watched collections.
@@ -487,7 +488,7 @@ class DatabaseManagerBase:
                 if inspect.isawaitable(result):
                     await result
             except Exception as e:
-                logger.error(f"Change listener for {key!r} failed: {e}", exc_info=True)
+                logger.error(f"Change listener for {key!r} failed: {describe_error(e)}", exc_info=traceback_for(e))
 
     def _ensure_initialized(self):
         """Ensure the database manager is initialized."""
@@ -576,8 +577,8 @@ class DatabaseManagerBase:
                     cleanup_results[collection_key] = deleted_count
                     logger.info(f"Cleaned up {deleted_count} old records from {collection_key}")
                 except Exception as e:
-                    logger.error(f"Error cleaning up {collection_key}: {e}")
-                    cleanup_results[collection_key] = f"Error: {e}"
+                    logger.error(f"Error cleaning up {collection_key}: {describe_error(e)}")
+                    cleanup_results[collection_key] = f"Error: {describe_error(e)}"
 
         return cleanup_results
 
@@ -646,7 +647,7 @@ class DatabaseManagerBase:
                     await manager.count_documents({})
                     health_status['collections'][collection_key] = 'healthy'
                 except Exception as e:
-                    logger.warning(f"Health check failed for collection {collection_key}: {e}")
+                    logger.warning(f"Health check failed for collection {collection_key}: {describe_error(e)}")
                     health_status['collections'][collection_key] = f'error: {type(e).__name__}'
                     health_status['status'] = 'degraded'
 

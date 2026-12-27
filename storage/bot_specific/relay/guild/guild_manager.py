@@ -30,6 +30,7 @@ from .constants import (
 )
 from ..forwarding.rule_schema import CURRENT_RULE_SCHEMA_VERSION, migrate_rule, migrate_rules
 from ....config.guild_config_store import GuildConfigStore
+from ....error_text import describe_error, traceback_for
 
 logger = logging.getLogger("GuildManager")
 
@@ -526,7 +527,7 @@ class GuildManager:
                 else:
                     listener(guild_id, guild_name)
             except Exception as e:
-                logger.error(f"Error in guild join listener {listener.__name__}: {e}")
+                logger.error(f"Error in guild join listener {listener.__name__}: {describe_error(e)}", exc_info=traceback_for(e))
 
     async def _notify_guild_leave(self, guild_id: str, guild_name: str):
         """Internal method to notify all registered listeners about a guild leave."""
@@ -541,7 +542,7 @@ class GuildManager:
                 else:
                     listener(guild_id, guild_name)
             except Exception as e:
-                logger.error(f"Error in guild leave listener {listener.__name__}: {e}")
+                logger.error(f"Error in guild leave listener {listener.__name__}: {describe_error(e)}", exc_info=traceback_for(e))
 
     async def initialize_default_settings(self):
         """
@@ -641,7 +642,7 @@ class GuildManager:
             except Exception as e:
                 failed += 1
                 logger.warning(
-                    f"Failed to ensure index {collection} {keys} {options} (non-fatal): {e}"
+                    f"Failed to ensure index {collection} {keys} {options} (non-fatal): {describe_error(e)}"
                 )
         if failed:
             logger.warning(f"Database indexes: {failed} of {len(specs)} could not be ensured")
@@ -779,14 +780,14 @@ class GuildManager:
                     await collection.delete_many({"_id": {"$in": old_ids}})
                     merged_count += 1
                 except Exception as e:
-                    logger.error(f"Migration failed for guild {gid_str}: {e}", exc_info=True)
+                    logger.error(f"Migration failed for guild {gid_str}: {describe_error(e)}", exc_info=traceback_for(e))
 
             logger.info(
                 f"✅ guild_id migration complete: {merged_count} guild(s) rewritten, "
                 f"{collisions} duplicate-set(s) merged"
             )
         except Exception as e:
-            logger.warning(f"_migrate_guild_id_field failed (non-fatal): {e}", exc_info=True)
+            logger.warning(f"_migrate_guild_id_field failed (non-fatal): {describe_error(e)}", exc_info=traceback_for(e))
 
     async def setup_new_guild(self, guild_id: str, guild_name: str) -> Dict[str, Any]:
         """
@@ -837,8 +838,8 @@ class GuildManager:
                 return default_settings
         except Exception as e:
             self.metrics["setup_errors"] += 1
-            logger.error(f"❌ Failed to set up guild {guild_name}: {e}")
-            raise DatabaseOperationError(f"Failed to set up guild: {e}") from e
+            logger.error(f"❌ Failed to set up guild {guild_name}: {describe_error(e)}")
+            raise DatabaseOperationError(f"Failed to set up guild: {describe_error(e)}") from e
 
     @property
     def _settings_store(self) -> GuildConfigStore:
@@ -878,7 +879,7 @@ class GuildManager:
             logger.info(f"✅ Successfully removed data for guild: {guild_name}")
             return True
         except Exception as e:
-            logger.error(f"❌ Failed to remove guild data for {guild_name}: {e}")
+            logger.error(f"❌ Failed to remove guild data for {guild_name}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def get_guild_settings(self, guild_id: str, use_cache: bool = True) -> Dict[str, Any]:
@@ -1058,7 +1059,7 @@ class GuildManager:
             self._settings_store.invalidate(gid)
             return result.modified_count > 0
         except Exception as e:
-            logger.error(f"Error permanently deleting rule {rule_id} from guild {guild_id}: {e}", exc_info=True)
+            logger.error(f"Error permanently deleting rule {rule_id} from guild {guild_id}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def log_forwarded_message(self, log_data: Dict[str, Any]):
@@ -1099,7 +1100,7 @@ class GuildManager:
             # ordered=False already lets Mongo skip duplicates / per-doc errors;
             # any exception here is a connectivity-class failure worth logging
             # but not raising - forwarding shouldn't fail because the audit log did.
-            logger.warning(f"log_forwarded_messages insert_many failed: {e}")
+            logger.warning(f"log_forwarded_messages insert_many failed: {describe_error(e)}")
             return
 
         if not successes:
@@ -1144,7 +1145,7 @@ class GuildManager:
                     seeded_counter, {"$inc": {"lifetime_forwarded": delta}}
                 )
             except Exception as e:
-                logger.warning(f"lifetime_forwarded update failed for {gid}: {e}")
+                logger.warning(f"lifetime_forwarded update failed for {gid}: {describe_error(e)}")
 
     async def record_denial(self, guild_id: str, reason: str, delta: int = 1) -> None:
         """
@@ -1183,7 +1184,7 @@ class GuildManager:
                 upsert=True,
             )
         except Exception as e:
-            logger.warning(f"denial_counters update failed for {gid}/{reason}: {e}")
+            logger.warning(f"denial_counters update failed for {gid}/{reason}: {describe_error(e)}")
 
     async def get_daily_message_count(self, guild_id: str, date: datetime = None) -> int:
         """
@@ -1230,7 +1231,7 @@ class GuildManager:
                 upsert=True,
             )
         except Exception as e:
-            logger.warning(f"daily_counters seed failed for {key}: {e}")
+            logger.warning(f"daily_counters seed failed for {key}: {describe_error(e)}")
             return seeded
 
         # Re-read in case a concurrent $inc raced our seed and produced a
@@ -1284,7 +1285,8 @@ class GuildManager:
             return
         error = task.exception()
         if error is not None:
-            logger.warning(f"daily_counters reservation failed after its message was cancelled: {error}")
+            logger.warning(f"daily_counters reservation failed after its message was cancelled: "
+                           f"{describe_error(error)}")
             return
         slots = task.result()
         if slots.granted > 0:
@@ -1362,7 +1364,7 @@ class GuildManager:
             )
         except Exception as e:
             logger.warning(
-                f"daily_counters refund of {n} failed for {slots.guild_id}:{slots.day}: {e}"
+                f"daily_counters refund of {n} failed for {slots.guild_id}:{slots.day}: {describe_error(e)}"
             )
 
     async def is_premium_guild(self, guild_id: str, use_cache: bool = True) -> bool:
@@ -1418,7 +1420,8 @@ class GuildManager:
             logger.warning(
                 f"Premium read failed for guild {gid}, using the "
                 f"{'last known' if 'unknown' not in fallback else 'unknown (nothing held back)'} "
-                f"state for {PREMIUM_READ_RETRY_SECONDS}s: {e}"
+                f"state for {PREMIUM_READ_RETRY_SECONDS}s: {describe_error(e)}",
+                exc_info=traceback_for(e),
             )
             return fallback
         self._premium_retry_at.pop(gid, None)
@@ -1483,7 +1486,7 @@ class GuildManager:
                 logger.warning(
                     f"bot_settings read failed, using the "
                     f"{'last known' if self._caps_last_known is not None else 'default'} plan caps "
-                    f"for {PREMIUM_READ_RETRY_SECONDS}s: {e}"
+                    f"for {PREMIUM_READ_RETRY_SECONDS}s: {describe_error(e)}"
                 )
                 if self._caps_last_known is not None:
                     return self._caps_last_known
@@ -1996,7 +1999,7 @@ class GuildManager:
                 ts = ts.replace(tzinfo=timezone.utc)
             return ts
         except Exception as e:
-            logger.warning(f"get_runtime_state failed ({guild_id}/{key}): {e}")
+            logger.warning(f"get_runtime_state failed ({guild_id}/{key}): {describe_error(e)}")
             return None
 
     async def touch_runtime_state(self, guild_id: str, key: str) -> None:
@@ -2015,7 +2018,7 @@ class GuildManager:
                 upsert=True
             )
         except Exception as e:
-            logger.warning(f"touch_runtime_state failed ({guild_id}/{key}): {e}")
+            logger.warning(f"touch_runtime_state failed ({guild_id}/{key}): {describe_error(e)}")
 
     async def claim_runtime_state(
         self, guild_id: str, key: str, cooldown: timedelta, *, now: datetime = None
@@ -2050,7 +2053,7 @@ class GuildManager:
         except DuplicateKeyError:
             return False
         except Exception as e:
-            logger.warning(f"claim_runtime_state failed ({guild_id}/{key}): {e}")
+            logger.warning(f"claim_runtime_state failed ({guild_id}/{key}): {describe_error(e)}")
             return False
 
     async def add_rule(self, guild_id, rule_name: str, source_channel_id: int,
@@ -2144,7 +2147,7 @@ class GuildManager:
             logger.error(f"add_rule update reported no modification for guild {gid} despite cap not reached")
             return False, "error"
         except Exception as e:
-            logger.error(f"❌ Error adding forwarding rule: {e}", exc_info=True)
+            logger.error(f"❌ Error adding forwarding rule: {describe_error(e)}", exc_info=traceback_for(e))
             return False, "error"
 
     # ==================== Cross-guild inbound allowlist ====================

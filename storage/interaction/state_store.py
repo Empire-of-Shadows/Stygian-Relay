@@ -28,6 +28,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, AsyncIterator, Dict, List, Optional
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("InteractionStateStore")
@@ -93,7 +94,7 @@ class InteractionStateStore:
         try:
             return await self._mgr.update_one({"message_id": mid}, update, upsert=True)
         except Exception as e:
-            logger.error(f"record failed for message {mid}: {e}", exc_info=True)
+            logger.error(f"record failed for message {mid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def get_record(self, message_id: Any, use_cache: bool = True) -> Optional[Dict[str, Any]]:
@@ -128,7 +129,7 @@ class InteractionStateStore:
         try:
             return await self._mgr.delete_one({"message_id": mid})
         except Exception as e:
-            logger.error(f"delete failed for message {mid}: {e}", exc_info=True)
+            logger.error(f"delete failed for message {mid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     def invalidate(self, message_id: Any) -> None:

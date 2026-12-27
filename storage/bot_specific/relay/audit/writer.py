@@ -14,6 +14,8 @@ import logging
 from datetime import datetime, timezone
 from typing import Any, Dict, Optional
 
+from ....error_text import describe_error, traceback_for
+
 logger = logging.getLogger("AuditLog")
 
 
@@ -49,4 +51,4 @@ class AuditLog:
             })
         except Exception as e:
             # Audit failures must never break the user-facing operation.
-            logger.error(f"Failed to write audit entry ({category}/{action}): {e}", exc_info=True)
+            logger.error(f"Failed to write audit entry ({category}/{action}): {describe_error(e)}", exc_info=traceback_for(e))

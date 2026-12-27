@@ -28,6 +28,7 @@ from __future__ import annotations
 from typing import Any, Callable, Dict, List, Optional
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("GuildConfigStore")
@@ -133,7 +134,7 @@ class GuildConfigStore:
                 {self._id_field: gid}, {"$set": updates}, upsert=upsert
             )
         except Exception as e:
-            logger.error(f"update failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"update failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def set_setting(self, path: str, value: Any, guild_id: Any) -> bool:
@@ -156,7 +157,7 @@ class GuildConfigStore:
                 {self._id_field: gid}, {"$unset": {k: "" for k in keys}}, upsert=False
             )
         except Exception as e:
-            logger.error(f"unset failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"unset failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def apply(
@@ -195,7 +196,7 @@ class GuildConfigStore:
                 flt.update({k: v for k, v in where.items() if k != self._id_field})
             return await self._mgr.update_one(flt, update, upsert=upsert)
         except Exception as e:
-            logger.error(f"apply failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"apply failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def save_doc(self, guild_id: Any, doc: Dict[str, Any]) -> bool:
@@ -209,7 +210,7 @@ class GuildConfigStore:
                 {self._id_field: gid}, {"$set": payload}, upsert=True
             )
         except Exception as e:
-            logger.error(f"save_doc failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"save_doc failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def delete(self, guild_id: Any) -> bool:
@@ -218,7 +219,7 @@ class GuildConfigStore:
         try:
             return await self._mgr.delete_one({self._id_field: gid})
         except Exception as e:
-            logger.error(f"delete failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"delete failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     # ── canonical panel roles (admin_engine contract shape) ──────────────────
@@ -247,7 +248,7 @@ class GuildConfigStore:
             )
             return True
         except Exception as e:
-            logger.error(f"add_role failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"add_role failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def remove_role(self, guild_id: Any, role_id: int) -> bool:
@@ -265,7 +266,7 @@ class GuildConfigStore:
             )
             return True
         except Exception as e:
-            logger.error(f"remove_role failed for guild {gid}: {e}", exc_info=True)
+            logger.error(f"remove_role failed for guild {gid}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     # ── cache control ────────────────────────────────────────────────────────

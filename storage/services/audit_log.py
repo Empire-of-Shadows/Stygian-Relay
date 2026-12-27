@@ -22,6 +22,7 @@ from datetime import datetime, timezone
 from typing import Any, Iterable, Optional
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("AuditLog")
@@ -59,7 +60,9 @@ class AuditLog:
             await self._mgr.create_one(doc)
             return True
         except Exception as e:
-            logger.error(f"Failed to write audit entry {fields!r}: {e}", exc_info=True)
+            # The entry's field names only: its values are who did what, ids included.
+            logger.error(f"Failed to write audit entry (fields: {', '.join(fields)}): "
+                         f"{describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     async def log_config_change(

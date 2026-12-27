@@ -35,6 +35,7 @@ from typing import Any, Callable, Dict, List, Optional, Sequence
 from pymongo import UpdateOne
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 from .spec import SnapshotSpec
 
@@ -187,7 +188,9 @@ class SnapshotStore:
             for object_type, result in zip(types, results):
                 if isinstance(result, Exception):
                     logger.error(
-                        f"Snapshot of {object_type!r} for partition {partition_id} failed: {result}"
+                        f"Snapshot of {object_type!r} for partition {partition_id} failed: "
+                        f"{describe_error(result)}",
+                        exc_info=traceback_for(result),
                     )
             return True
 
@@ -206,7 +209,9 @@ class SnapshotStore:
             for object_type, result in zip(types, results):
                 if isinstance(result, Exception):
                     logger.error(
-                        f"Delete of {object_type!r} for partition {partition_id} failed: {result}"
+                        f"Delete of {object_type!r} for partition {partition_id} failed: "
+                        f"{describe_error(result)}",
+                        exc_info=traceback_for(result),
                     )
                     counts[object_type] = 0
                 else:

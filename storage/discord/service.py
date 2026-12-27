@@ -21,6 +21,7 @@ from __future__ import annotations
 from datetime import timedelta
 from typing import Any, Awaitable, Callable, Dict, List, Optional
 
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 from ..snapshots.event_log import SnapshotEventLog
 from ..snapshots.spec import SnapshotSpec
@@ -103,7 +104,8 @@ class GuildSnapshotService:
             return {str(value) for value in (result or ())}
         except Exception as e:
             logger.error(
-                f"member_exclude failed for guild {getattr(guild, 'id', '?')}: {e}"
+                f"member_exclude failed for guild {getattr(guild, 'id', '?')}: {describe_error(e)}",
+                exc_info=traceback_for(e),
             )
             return set()
 
@@ -153,7 +155,7 @@ class GuildSnapshotService:
         try:
             return await self._store.upsert_one("analytics", await self._extract("analytics", guild))
         except Exception as e:
-            logger.error(f"Error caching guild analytics for {getattr(guild, 'id', '?')}: {e}")
+            logger.error(f"Error caching guild analytics for {getattr(guild, 'id', '?')}: {describe_error(e)}", exc_info=traceback_for(e))
             return False
 
     # ── reads ────────────────────────────────────────────────────────────────
@@ -188,19 +190,25 @@ class GuildSnapshotService:
         empty. ``analytics_available`` says which case you are in without the caller
         having to know any of that: call ``cache_guild_analytics(guild)`` (or
         ``cache_all``) if it is False and you wanted the data.
+
+        A count read from a member field this bot does not store
+        (``GuildSnapshotConfig.member_fields``) is ``None``, never a 0 nobody counted.
         """
+        stores = self._config.stores_member_field
         try:
             gid = self._sid(guild_id)
             stats: Dict[str, Any] = {
                 "total_channels": await self._store.count("channels", {"guild_id": gid}),
                 "total_roles": await self._store.count("roles", {"guild_id": gid}),
                 "total_members": await self._store.count("members", {"guild_id": gid}),
-                "bot_members": await self._store.count("members", {"guild_id": gid, "bot": True}),
-                "human_members": await self._store.count("members", {"guild_id": gid, "bot": False}),
+                "bot_members": await self._store.count(
+                    "members", {"guild_id": gid, "bot": True}) if stores("bot") else None,
+                "human_members": await self._store.count(
+                    "members", {"guild_id": gid, "bot": False}) if stores("bot") else None,
                 "suspicious_members": await self._store.count("members", {
                     "guild_id": gid,
                     "suspicious_indicators": {"$exists": True, "$not": {"$size": 0}},
-                }),
+                }) if stores("suspicious_indicators") else None,
             }
             channel_types = await self._store.aggregate("channels", [
                 {"$match": {"guild_id": gid}},
@@ -218,31 +226,42 @@ class GuildSnapshotService:
             stats["analytics_date"] = latest[0].get("date") if latest else None
             return stats
         except Exception as e:
-            logger.error(f"Error getting guild statistics for {guild_id}: {e}")
+            logger.error(f"Error getting guild statistics for {guild_id}: {describe_error(e)}", exc_info=traceback_for(e))
             return {}
 
     async def get_member_insights(self, guild_id: int) -> Dict[str, Any]:
+        """Figures over the stored member rows. One read from a member field this bot does
+        not store (``GuildSnapshotConfig.member_fields``) is left out of the answer."""
         try:
+            group = {
+                "_id": None,
+                "total_members": {"$sum": 1},
+                "bot_count": {"$sum": {"$cond": ["$bot", 1, 0]}},
+                "avg_account_age": {"$avg": "$account_age_days"},
+                "new_accounts": {"$sum": {"$cond": [{"$lte": ["$account_age_days", 7]}, 1, 0]}},
+                "suspicious_count": {"$sum": {"$cond": [{"$gt": [{"$size": "$suspicious_indicators"}, 0]}, 1, 0]}},
+                "premium_members": {"$sum": {"$cond": ["$premium_since", 1, 0]}},
+            }
+            for figure, source in (
+                ("bot_count", "bot"), ("avg_account_age", "account_age_days"),
+                ("new_accounts", "account_age_days"),
+                ("suspicious_count", "suspicious_indicators"), ("premium_members", "premium_since"),
+            ):
+                if not self._config.stores_member_field(source):
+                    del group[figure]
             pipeline = [
                 {"$match": {"guild_id": self._sid(guild_id)}},
-                {"$group": {
-                    "_id": None,
-                    "total_members": {"$sum": 1},
-                    "bot_count": {"$sum": {"$cond": ["$bot", 1, 0]}},
-                    "avg_account_age": {"$avg": "$account_age_days"},
-                    "new_accounts": {"$sum": {"$cond": [{"$lte": ["$account_age_days", 7]}, 1, 0]}},
-                    "suspicious_count": {"$sum": {"$cond": [{"$gt": [{"$size": "$suspicious_indicators"}, 0]}, 1, 0]}},
-                    "premium_members": {"$sum": {"$cond": ["$premium_since", 1, 0]}},
-                }},
+                {"$group": group},
             ]
             result = await self._store.aggregate("members", pipeline)
             if result:
                 insights = result[0]
-                insights["human_count"] = insights["total_members"] - insights["bot_count"]
+                if "bot_count" in insights:
+                    insights["human_count"] = insights["total_members"] - insights["bot_count"]
                 return insights
             return {}
         except Exception as e:
-            logger.error(f"Error getting member insights for {guild_id}: {e}")
+            logger.error(f"Error getting member insights for {guild_id}: {describe_error(e)}", exc_info=traceback_for(e))
             return {}
 
     # ── events ───────────────────────────────────────────────────────────────

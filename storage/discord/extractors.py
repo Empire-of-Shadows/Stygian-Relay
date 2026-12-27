@@ -14,6 +14,9 @@ field-for-field, except timestamps are stored as BSON datetimes (not ISO-8601 st
 Discord snowflake IDs are stored as STRINGS, per the ecosystem ID/timestamp ruling (the
 per-bot int->str normalization migrations convert pre-existing docs). The datetimes are what
 the engine's own ``delete_before_date`` / ``cleanup_old_data`` cutoffs compare against.
+
+A bot may store less about members through ``GuildSnapshotConfig.member_fields`` and
+``store_channel_members``; the defaults store everything.
 """
 
 from __future__ import annotations
@@ -90,6 +93,8 @@ async def extract_channels(guild: "discord.Guild", config: GuildSnapshotConfig) 
             permissions = []
             try:
                 for target, overwrite in (channel.overwrites or {}).items():
+                    if not config.store_channel_members and not isinstance(target, discord.Role):
+                        continue
                     try:
                         allow = discord.Permissions.none()
                         deny = discord.Permissions.none()
@@ -155,8 +160,9 @@ async def extract_channels(guild: "discord.Guild", config: GuildSnapshotConfig) 
                     "user_limit": channel.user_limit,
                     "rtc_region": str(channel.rtc_region) if channel.rtc_region else None,
                     "current_users": len(channel.members),
-                    "user_list": [str(member.id) for member in channel.members],
                 })
+                if config.store_channel_members:
+                    channel_data["user_list"] = [str(member.id) for member in channel.members]
 
             elif hasattr(discord, "ForumChannel") and isinstance(channel, discord.ForumChannel):
                 channel_data.update({
@@ -216,7 +222,9 @@ def extract_members(
     *,
     now_utc: Optional[datetime] = None,
 ) -> List[Dict[str, Any]]:
-    """Snapshot members with account age + suspicious indicators (threshold from config)."""
+    """Snapshot members with account age + suspicious indicators (threshold from config).
+
+    ``config.member_fields`` limits what each row keeps."""
     now_utc = now_utc or datetime.now(timezone.utc)
     members: List[Dict[str, Any]] = []
     for member in guild.members:
@@ -234,7 +242,7 @@ def extract_members(
             if len(member.roles) <= 1:  # only @everyone
                 suspicious_indicators.append("no_roles")
 
-            members.append({
+            row = {
                 "guild_id": str(guild.id),
                 "id": str(member.id),
                 "username": member.name,
@@ -257,7 +265,10 @@ def extract_members(
                 "is_owner": member.id == guild.owner_id,
                 "guild_permissions_value": member.guild_permissions.value,
                 "voice_channel_id": str(member.voice.channel.id) if member.voice and member.voice.channel else None,
-            })
+            }
+            if config.member_fields is not None:
+                row = {name: value for name, value in row.items() if config.stores_member_field(name)}
+            members.append(row)
         except Exception as member_error:
             logger.error(f"Error processing member {getattr(member, 'name', '?')}: {member_error}")
             continue

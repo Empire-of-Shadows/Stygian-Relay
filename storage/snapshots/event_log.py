@@ -24,6 +24,7 @@ from datetime import datetime, timedelta, timezone
 from typing import Any, Callable, Deque, Dict, List
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error
 from ..logging_compat import get_logger
 
 logger = get_logger("SnapshotEventLog")
@@ -63,7 +64,7 @@ class SnapshotEventLog:
         try:
             await self._mgr.create_one(dict(record))
         except Exception as e:
-            logger.error(f"Failed to log event {event_type!r} for {partition_id}: {e}")
+            logger.error(f"Failed to log event {event_type!r} for {partition_id}: {describe_error(e)}")
             return False
         ring = self._recent.get(partition_id)
         if ring is None:
@@ -84,7 +85,7 @@ class SnapshotEventLog:
                 {self._partition_field: partition_id, "created_at": {"$gte": cutoff}}
             )
         except Exception as e:
-            logger.error(f"Failed to summarize activity for {partition_id}: {e}")
+            logger.error(f"Failed to summarize activity for {partition_id}: {describe_error(e)}")
             return {}
         breakdown: Dict[str, int] = defaultdict(int)
         for event in events:

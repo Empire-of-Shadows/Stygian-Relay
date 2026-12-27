@@ -14,6 +14,7 @@ the designated manager role.
 import discord
 from typing import Optional
 from .. import guild_manager
+from ....error_text import describe_error, traceback_for
 import logging
 
 logger = logging.getLogger(__name__)
@@ -68,7 +69,7 @@ async def can_manage_guild_settings(
                 )
                 return True
     except Exception as e:
-        logger.error(f"Error checking manager role: {e}", exc_info=True)
+        logger.error(f"Error checking manager role: {describe_error(e)}", exc_info=traceback_for(e))
 
     return False
 
@@ -104,7 +105,7 @@ async def get_permission_error_message(
                 f"role to manage server settings."
             )
     except Exception as e:
-        logger.error(f"Error getting permission error message: {e}", exc_info=True)
+        logger.error(f"Error getting permission error message: {describe_error(e)}", exc_info=traceback_for(e))
 
     # Default message if no manager role is configured
     return "❌ You need to be a server administrator to manage server settings."

@@ -59,6 +59,7 @@ from bson.errors import BSONError
 from pymongo.errors import OperationFailure, PyMongoError
 
 from ..cache.backend import CacheBackend
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("ChangeStreamWatcher")
@@ -345,18 +346,20 @@ class ChangeStreamWatcher:
                 # privilege can be granted.
                 token_unusable = (e.code in RESUME_TOKEN_LOST_CODES
                                   or e.code in UNDELIVERABLE_EVENT_CODES)
-                reason = f"{type(e).__name__} code {e.code}: {e}"
+                reason = describe_error(e)
             except PyMongoError as e:
                 # Transient (primary stepdown, network blip): resume from the last token.
-                reason = f"{type(e).__name__}: {e}"
+                reason = describe_error(e)
                 token_unusable = False
             except BSONError as e:
                 # An event the driver cannot decode (a date out of range, bad BSON): it
                 # would be read again on every resume from the same token.
-                reason = f"an unreadable change event ({type(e).__name__}: {e})"
+                reason = f"an unreadable change event ({describe_error(e)})"
                 token_unusable = True
             except Exception as e:  # never let a watcher crash take down the bot
-                reason = f"unexpected {type(e).__name__}: {e}"
+                reason = f"unexpected {describe_error(e)}"
+                logger.debug(f"Change stream on {name!r} failed unexpectedly",
+                             exc_info=traceback_for(e))
                 token_unusable = False
             if opened_at is not None and _monotonic() - opened_at >= HEALTHY_STREAM_SECONDS:
                 # It worked for a good while before this: whatever just happened is a new
@@ -527,14 +530,14 @@ class ChangeStreamWatcher:
                 if inspect.isawaitable(result):
                     await result
             except Exception as e:
-                logger.error(f"on_change hook failed for {name!r}: {e}", exc_info=True)
+                logger.error(f"on_change hook failed for {name!r}: {describe_error(e)}", exc_info=traceback_for(e))
 
     def _notify_degraded(self, name: str) -> None:
         if self._on_degraded is not None:
             try:
                 self._on_degraded(name)
             except Exception as e:
-                logger.error(f"on_degraded hook failed for {name!r}: {e}", exc_info=True)
+                logger.error(f"on_degraded hook failed for {name!r}: {describe_error(e)}", exc_info=traceback_for(e))
 
     async def stop(self) -> None:
         """Cancel all watch loops."""

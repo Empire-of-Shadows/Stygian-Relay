@@ -46,6 +46,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pymongo import UpdateOne
 from pymongo.errors import BulkWriteError
 
+from ..error_text import describe_error, traceback_for
 from ._time import ensure_utc
 from .constants import (
     DISCORD_SOURCES,
@@ -134,7 +135,7 @@ class PremiumManager:
                 if migrated:
                     logger.info(f"Migrated {migrated} legacy premium subscription(s) into entitlements")
             except Exception as e:
-                logger.warning(f"Legacy premium-subscription migration failed (non-fatal): {e}", exc_info=True)
+                logger.warning(f"Legacy premium-subscription migration failed (non-fatal): {describe_error(e)}", exc_info=traceback_for(e))
 
     async def _ensure_indexes(self) -> None:
         try:
@@ -153,7 +154,7 @@ class PremiumManager:
             await state.create_index("scope_id")
             logger.info("✅ Premium indexes verified")
         except Exception as e:
-            logger.warning(f"Failed to ensure premium indexes (non-fatal): {e}")
+            logger.warning(f"Failed to ensure premium indexes (non-fatal): {describe_error(e)}")
 
     # ── normalization ─────────────────────────────────────────────────────────────
 
@@ -487,7 +488,7 @@ class PremiumManager:
                 upsert=True,
             )
         except Exception as e:
-            logger.warning(f"Failed to write reconcile health (non-fatal): {e}")
+            logger.warning(f"Failed to write reconcile health (non-fatal): {describe_error(e)}")
 
     async def get_reconcile_health(self) -> Optional[Dict[str, Any]]:
         doc = await self._bot_settings().find_one({"_id": "global_config"}, {RECONCILE_HEALTH_KEY: 1})
@@ -518,7 +519,7 @@ class PremiumManager:
             if hasattr(result, "__await__"):
                 await result
         except Exception as e:
-            logger.debug(f"on_state_change hook failed for {scope}:{scope_id}: {e}")
+            logger.debug(f"on_state_change hook failed for {scope}:{scope_id}: {describe_error(e)}", exc_info=traceback_for(e))
 
     async def get_state(self, scope: str, scope_id: str) -> PremiumState:
         """Read the stored premium_state for a scope (free-tier default when absent)."""

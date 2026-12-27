@@ -31,6 +31,7 @@ from typing import Any, Callable, Dict, List, Optional
 from pymongo import UpdateOne
 
 from ..core.collection_manager import CollectionManager
+from ..error_text import describe_error, traceback_for
 from ..logging_compat import get_logger
 
 logger = get_logger("BatchWriter")
@@ -192,7 +193,7 @@ class BatchWriter:
                 errors += len(writes)
                 # Failed writes are dropped (not re-queued) to avoid an infinite retry loop;
                 # buffered data is non-critical counters by contract.
-                logger.error(f"Batch flush error for {collection_key} ({len(writes)} ops): {e}", exc_info=True)
+                logger.error(f"Batch flush error for {collection_key} ({len(writes)} ops): {describe_error(e)}", exc_info=traceback_for(e))
 
         self.stats["total_flushed"] += flushed
         self.stats["total_errors"] += errors
@@ -222,7 +223,7 @@ class BatchWriter:
                 except asyncio.CancelledError:
                     break
                 except Exception as e:
-                    logger.error(f"BatchWriter auto-flush error: {e}", exc_info=True)
+                    logger.error(f"BatchWriter auto-flush error: {describe_error(e)}", exc_info=traceback_for(e))
 
         self._flush_task = asyncio.create_task(_loop())
 
