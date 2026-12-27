@@ -32,6 +32,7 @@ than as "no".
 from __future__ import annotations
 
 import asyncio
+import json
 from typing import Any, Dict, Optional
 
 import aiohttp
@@ -62,6 +63,20 @@ _RETRY_BACKOFF_SECONDS = 0.25
 _NEVER_RAN_CODES = {Reason.UNREACHABLE, Reason.NOT_READY}
 
 
+def _aiohttp_errors(*names: str) -> tuple[type, ...]:
+    """The named aiohttp exception classes this aiohttp version has.
+
+    Several bots do not pin aiohttp, and older versions lack some of these. A
+    missing class matches nothing, instead of raising AttributeError while an
+    error is being handled.
+    """
+    return tuple(cls for cls in (getattr(aiohttp, name, None) for name in names) if cls)
+
+
+_BEFORE_SENDING = _aiohttp_errors("ClientConnectorError", "InvalidURL", "NonHttpUrlClientError")
+_IN_A_REDIRECT = _aiohttp_errors("RedirectClientError")
+
+
 def _never_ran(result: IpcResult) -> bool:
     """True when this try proves the capability was not run by it.
 
@@ -81,10 +96,20 @@ def _nothing_was_sent(exc: aiohttp.ClientError) -> bool:
     payload) can come after the request was sent. A bad URL in a REDIRECT is
     such a case too: something had already received the request.
     """
-    return isinstance(
-        exc,
-        (aiohttp.ClientConnectorError, aiohttp.InvalidURL, aiohttp.NonHttpUrlClientError),
-    ) and not isinstance(exc, aiohttp.RedirectClientError)
+    return isinstance(exc, _BEFORE_SENDING) and not isinstance(exc, _IN_A_REDIRECT)
+
+
+async def _read_text(response: aiohttp.ClientResponse) -> str:
+    """The body as text, whatever its bytes are.
+
+    A body that is not valid text for its declared charset, or a charset that is
+    not a text one, must not hide the status that came with it. A connection lost
+    while reading still raises its ``aiohttp.ClientError``.
+    """
+    try:
+        return await response.text()
+    except (UnicodeError, LookupError):
+        return (await response.read()).decode("utf-8", errors="replace")
 
 
 class IpcClient:
@@ -135,7 +160,16 @@ class IpcClient:
         if idempotency_key:
             headers[HEADER_IDEMPOTENCY] = str(idempotency_key)
 
-        body = {"params": dict(params or {})}
+        try:
+            body = {"params": dict(params or {})}
+            json.dumps(body)
+        except (TypeError, ValueError, RecursionError) as exc:
+            # Checked here, where it is certain that nothing was sent.
+            logger.error(
+                f"IPC {service}/{capability} not sent: its params are not valid JSON "
+                f"({type(exc).__name__})"
+            )
+            return unanswered(Reason.UNREACHABLE, "That request could not be sent.")
         client_timeout = aiohttp.ClientTimeout(total=timeout or config.default_timeout())
         attempts = 2 if idempotency_key else 1
 
@@ -181,7 +215,7 @@ class IpcClient:
                         )
                     return IpcResult.from_payload(payload)
 
-                text = (await response.text())[:500]
+                text = (await _read_text(response))[:500]
                 definitive = response.status in _DEFINITIVE_REFUSALS
                 code, reason = _decode_error(text, response.status)
                 logger.error(
@@ -200,6 +234,16 @@ class IpcClient:
                 return unanswered(Reason.UNREACHABLE, "That service could not be reached.")
             return unanswered(
                 Reason.UNCLEAR, "The connection to that service was lost before it answered."
+            )
+        except Exception as exc:
+            # Last resort, for an error no branch above knows, so that ``call`` keeps
+            # its promise not to raise. It also catches a bug in this method, which is
+            # why the type is logged with the traceback. The request may have been sent.
+            logger.exception(
+                f"IPC {service}/{capability} failed unexpectedly ({type(exc).__name__})"
+            )
+            return unanswered(
+                Reason.UNCLEAR, "Something went wrong while waiting for that service."
             )
 
     async def capabilities(
@@ -228,8 +272,12 @@ class IpcClient:
                         f"IPC catalogue for {service!r} -> HTTP {response.status}"
                     )
                     return None
-                return await response.json()
-        except (asyncio.TimeoutError, aiohttp.ClientError) as exc:
+                catalogue = await response.json()
+                if not isinstance(catalogue, dict):
+                    logger.warning(f"IPC catalogue for {service!r} is not a JSON object")
+                    return None
+                return catalogue
+        except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, LookupError) as exc:
             logger.warning(f"IPC catalogue for {service!r} unavailable: {exc}")
             return None
 
@@ -237,8 +285,6 @@ class IpcClient:
 def _decode_error(text: str, status: int) -> tuple[str, str]:
     """Pull ``code``/``reason`` out of an error body, with sane fallbacks."""
     try:
-        import json
-
         payload = json.loads(text)
         if isinstance(payload, dict):
             return (

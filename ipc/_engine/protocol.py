@@ -129,7 +129,7 @@ class IpcResult:
     @classmethod
     def from_payload(cls, payload: Dict[str, Any]) -> "IpcResult":
         """Parse a provider's body. Malformed bodies are NOT answers."""
-        if not isinstance(payload, dict) or "ok" not in payload:
+        if not isinstance(payload, dict) or not isinstance(payload.get("ok"), bool):
             return cls(
                 ok=False,
                 code=Reason.BAD_RESPONSE,
