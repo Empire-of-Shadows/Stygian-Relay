@@ -382,9 +382,10 @@ class Outbox:
         except asyncio.CancelledError:
             raise
         except Exception as exc:
-            # client.call never raises by contract; a broken client is still no answer.
+            # client.call never raises by contract; a broken client is still no answer,
+            # and nothing says whether the request had been sent.
             logger.error(f"IPC outbox call {service}/{capability} (key={key!r}) raised {_err(exc)}")
-            return unanswered(Reason.UNREACHABLE, "That service could not be reached.")
+            return unanswered(Reason.UNCLEAR, "That service gave no readable answer.")
 
     # ---- send now, keep if unanswered ----
 

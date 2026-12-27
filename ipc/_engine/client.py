@@ -19,6 +19,10 @@ Retry policy, which is the only interesting decision in this file:
   * A NON-VERDICT is retried once, and ONLY when the call carries an
     idempotency key. Without that key a retry could do the work twice, which is
     strictly worse than reporting an unknown outcome.
+  * AN UNCLEAR TRY STAYS UNCLEAR. When one try may have done the work (a timeout,
+    a connection lost after sending) and the other proves only that IT never ran
+    (the peer restarting), the caller gets the unclear result. Only a verdict on
+    the retry replaces it.
 
 So the caller's contract is simple: pass a stable idempotency key for anything
 that changes state, and treat ``answered=False`` as "we do not know" rather
@@ -42,6 +46,7 @@ from .protocol import (
     ROUTE_PREFIX,
     IpcResult,
     Reason,
+    is_engine_code,
     unanswered,
 )
 
@@ -52,6 +57,34 @@ logger = get_logger("IPC")
 _DEFINITIVE_REFUSALS = {400, 401, 404}
 
 _RETRY_BACKOFF_SECONDS = 0.25
+
+# Unanswered codes that still prove the work never ran.
+_NEVER_RAN_CODES = {Reason.UNREACHABLE, Reason.NOT_READY}
+
+
+def _never_ran(result: IpcResult) -> bool:
+    """True when this try proves the capability was not run by it.
+
+    Nothing was sent, or the provider's ENGINE refused the request before any
+    capability saw it (HTTP 400, 401, 404, or 503 not ready).
+    """
+    if result.answered:
+        return not result.ok and is_engine_code(result.code)
+    return result.code in _NEVER_RAN_CODES
+
+
+def _nothing_was_sent(exc: aiohttp.ClientError) -> bool:
+    """True only for errors raised before any byte of the request left this bot.
+
+    No connection was made (refused, DNS, TLS), or the peer's URL is unusable.
+    Every other client error (the server disconnected, a reset, a broken
+    payload) can come after the request was sent. A bad URL in a REDIRECT is
+    such a case too: something had already received the request.
+    """
+    return isinstance(
+        exc,
+        (aiohttp.ClientConnectorError, aiohttp.InvalidURL, aiohttp.NonHttpUrlClientError),
+    ) and not isinstance(exc, aiohttp.RedirectClientError)
 
 
 class IpcClient:
@@ -107,14 +140,21 @@ class IpcClient:
         attempts = 2 if idempotency_key else 1
 
         last: IpcResult = unanswered(Reason.UNREACHABLE, "That service did not respond.")
+        unclear: Optional[IpcResult] = None
         for attempt in range(attempts):
             if attempt:
                 await asyncio.sleep(_RETRY_BACKOFF_SECONDS)
                 logger.info(f"IPC retrying {service}/{capability} (key={idempotency_key!r})")
             last = await self._attempt(url, headers, body, client_timeout, service, capability)
-            if last.answered:
+            if _never_ran(last):
+                if last.answered:
+                    break  # refused by the provider's engine: a retry changes nothing
+            elif last.answered:
                 return last
-        return last
+            else:
+                unclear = last
+        # A try that never ran says nothing about an earlier one that may have.
+        return unclear if unclear is not None else last
 
     async def _attempt(
         self,
@@ -156,7 +196,11 @@ class IpcClient:
             return unanswered(Reason.TIMEOUT, "That service did not respond in time.")
         except aiohttp.ClientError as exc:
             logger.error(f"IPC {service}/{capability} transport failure: {exc}")
-            return unanswered(Reason.UNREACHABLE, "That service could not be reached.")
+            if _nothing_was_sent(exc):
+                return unanswered(Reason.UNREACHABLE, "That service could not be reached.")
+            return unanswered(
+                Reason.UNCLEAR, "The connection to that service was lost before it answered."
+            )
 
     async def capabilities(
         self, service: str, *, timeout: Optional[float] = None

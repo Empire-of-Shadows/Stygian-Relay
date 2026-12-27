@@ -70,11 +70,14 @@ class Reason:
     UNKNOWN_CAPABILITY = "unknown_capability"
     BAD_REQUEST = "bad_request"
 
-    # Not answered.
+    # Not answered. UNREACHABLE: nothing was sent (no connection was made), so the
+    # work never ran. UNCLEAR: the connection failed once the request may have been
+    # sent, so the work may have run. A TIMEOUT is unclear in the same way.
     UNAUTHORIZED = "unauthorized"
     NOT_READY = "not_ready"
     HANDLER_ERROR = "handler_error"
     UNREACHABLE = "unreachable"
+    UNCLEAR = "unclear"
     TIMEOUT = "timeout"
     UNKNOWN_SERVICE = "unknown_service"
     BAD_RESPONSE = "bad_response"
