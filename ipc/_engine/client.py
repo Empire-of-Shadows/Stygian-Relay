@@ -281,8 +281,13 @@ class IpcClient:
                     logger.warning(f"IPC catalogue for {service!r} is not a JSON object")
                     return None
                 return catalogue
-        except (asyncio.TimeoutError, aiohttp.ClientError, ValueError, LookupError) as exc:
-            logger.warning(f"IPC catalogue for {service!r} unavailable: {exc}")
+        except (
+            asyncio.TimeoutError, aiohttp.ClientError,
+            ValueError, LookupError, RuntimeError,  # not JSON, or nested too deep to read
+        ) as exc:
+            logger.warning(
+                f"IPC catalogue for {service!r} unavailable ({type(exc).__name__}): {exc}"
+            )
             return None
 
 
