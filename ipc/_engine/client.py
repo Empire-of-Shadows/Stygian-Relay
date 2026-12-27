@@ -201,8 +201,11 @@ class IpcClient:
     ) -> IpcResult:
         try:
             session = await self._get_session()
+            # No peer redirects. Following one would hand the shared secret to another
+            # address, and a failure there would read as if this peer never got the call.
             async with session.post(
-                url, json=body, headers=headers, timeout=client_timeout
+                url, json=body, headers=headers, timeout=client_timeout,
+                allow_redirects=False,
             ) as response:
                 if response.status == 200:
                     try:
@@ -265,7 +268,8 @@ class IpcClient:
         try:
             session = await self._get_session()
             async with session.get(
-                f"{base}{ROUTE_PREFIX}/capabilities", headers=headers, timeout=client_timeout
+                f"{base}{ROUTE_PREFIX}/capabilities", headers=headers, timeout=client_timeout,
+                allow_redirects=False,  # the headers carry the shared secret
             ) as response:
                 if response.status != 200:
                     logger.warning(
