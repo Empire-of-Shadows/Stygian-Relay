@@ -249,6 +249,35 @@ async def clear_refusal(node: PanelNode, interaction: discord.Interaction,
     return await node.clear_check(interaction, guild.id)
 
 
+async def upload_refusal(node: PanelNode, interaction: discord.Interaction,
+                         guild: discord.Guild, parsed):
+    """The node's upload check (``PanelNode.upload_check``, 2026-12-26, opt-in): the view
+    refusing this upload, or None to let it save. Fails closed: only an answer of
+    ``(True, ...)`` saves. A check that raises, or answers no pair, refuses the upload; the
+    exception's type is logged, never its text."""
+    if node.upload_check is None:
+        return None
+    stored = None
+    if node.get_values is not None:
+        try:
+            stored = list(await node.get_values(guild.id))
+        except Exception as exc:
+            logger.warning("Stored value unreadable for the upload check of node=%s (%s)",
+                           node.key, type(exc).__name__)
+    try:
+        ok, error = await node.upload_check(interaction, guild, parsed, stored)
+    except Exception as exc:
+        logger.error("Upload check failed for node=%s in guild %s (%s)",
+                     node.key, guild.id, type(exc).__name__)
+        return build_failure_notice_layout(
+            "Upload failed",
+            "The file could not be checked, so nothing was saved. Please try again in a moment.",
+        )
+    if ok is True:
+        return None
+    return build_notice_layout("Invalid file", error or "The file did not pass validation.")
+
+
 class _InlinePickerPage:
     """The value picker drawn open on one menu page (``PanelNode.inline_pickers``).
 
@@ -2315,7 +2344,8 @@ class AdminCog(commands.Cog):
             # Upload contract: the engine reads the attachment and hands set_values the
             # decoded UTF-8 text (str) -- never the raw discord.Attachment. When the node
             # declares a schema_validator it runs against the PARSED JSON payload here,
-            # before anything is persisted (see PanelNode.schema_validator).
+            # before anything is persisted (see PanelNode.schema_validator), and then the
+            # node's upload_check, which judges the same payload in this server.
             try:
                 raw_bytes = await attachment.read()
                 text = raw_bytes.decode("utf-8")
@@ -2335,7 +2365,7 @@ class AdminCog(commands.Cog):
                 )
                 return
 
-            if node.schema_validator:
+            if node.schema_validator or node.upload_check:
                 try:
                     parsed = json.loads(text)
                 except json.JSONDecodeError as json_exc:
@@ -2344,12 +2374,17 @@ class AdminCog(commands.Cog):
                         ephemeral=True,
                     )
                     return
-                ok, error = node.schema_validator(parsed)
-                if not ok:
-                    await modal_interaction.followup.send(
-                        view=build_notice_layout("Invalid file", error or "The file did not pass validation."),
-                        ephemeral=True,
-                    )
+                if node.schema_validator:
+                    ok, error = node.schema_validator(parsed)
+                    if not ok:
+                        await modal_interaction.followup.send(
+                            view=build_notice_layout("Invalid file", error or "The file did not pass validation."),
+                            ephemeral=True,
+                        )
+                        return
+                refused_view = await upload_refusal(node, modal_interaction, guild, parsed)
+                if refused_view is not None:
+                    await modal_interaction.followup.send(view=refused_view, ephemeral=True)
                     return
 
             try:

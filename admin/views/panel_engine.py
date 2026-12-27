@@ -83,6 +83,20 @@ class PanelNode:
                       notice the way that path sends a lock refusal: nothing is
                       written and nothing audited. A raising check is not caught (as
                       ``submit_check``). None keeps every Clear exactly as before.
+        upload_check: (file_upload only) opt-in, default None. async (interaction,
+                      guild, parsed, stored) -> (ok, error_msg), for what
+                      ``schema_validator`` cannot judge because it depends on the
+                      server (a role the file hands out). Asked after
+                      ``schema_validator`` passed and before ``set_values``, with the
+                      submit's own interaction, the parsed JSON and what
+                      ``get_values`` answers now (None when it could not be read or
+                      the node has no ``get_values``: judge everything then). A
+                      refusal is shown exactly as a schema refusal, ``error_msg``
+                      included, so keep it under a notice's 4000 characters. Only
+                      ``ok`` True saves: a check that raises or answers anything else
+                      saves nothing (a raise reads "could not be checked", its type
+                      logged and its text nowhere). None keeps every upload exactly as
+                      before.
         post_save_hook: Optional async (interaction, guild_id, saved_values) -> None.
         options:      (option_select only) list of (value, label) or
                       (value, label, description) tuples.
@@ -335,6 +349,8 @@ class PanelNode:
     # discord.Attachment. Uploads are text/JSON only; binary payloads are out of
     # contract.
     schema_validator: Optional[Callable] = None
+    # file_upload only: async (interaction, guild, parsed, stored) -> (ok, error_msg)
+    upload_check: Optional[Callable] = None
 
     # paginated_list only - a generic, scrollable list of items with an optional
     # per-item action. The engine paginates: each page shows up to
