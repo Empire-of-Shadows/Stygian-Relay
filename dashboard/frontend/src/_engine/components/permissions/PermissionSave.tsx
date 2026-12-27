@@ -154,15 +154,19 @@ export function usePermissionSave<
       if (slugRef.current === target) setWarnings({ slug: target, detail: found });
     } else {
       setWarnings((prev) => (prev && prev.slug === target ? null : prev));
-      const names = featuresRef.current[target] ?? [];
-      if (names.length > 0) {
-        fetchPermissionWarnings(guildId, names)
-          .then((r) => {
-            const detail = asPermissionDetail(r.warnings);
-            if (detail && slugRef.current === target) setWarnings({ slug: target, detail });
-          })
-          .catch(() => undefined);
-      }
+    }
+    const names = featuresRef.current[target] ?? [];
+    if (names.length > 0) {
+      fetchPermissionWarnings(guildId, names)
+        .then((r) => {
+          const detail = asPermissionDetail(r.warnings);
+          // The save's own warnings stay, unless the section has something worse to say
+          // (a feature on that the bot cannot do, 2026-12-27).
+          if (detail && slugRef.current === target) {
+            if (!found || detail.problems.length > 0) setWarnings({ slug: target, detail });
+          }
+        })
+        .catch(() => undefined);
     }
     void refreshIncidents();
   }, [guildId, refreshIncidents]);

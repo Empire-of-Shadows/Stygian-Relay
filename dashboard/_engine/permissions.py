@@ -123,6 +123,9 @@ logger = logging.getLogger("dashboard.permissions")
 PROBLEM_MESSAGE = "The bot cannot do this yet."
 #: The ``message`` of a detail that carries only warnings.
 WARNING_MESSAGE = "The bot can do this, but not all of it yet."
+#: The ``message`` for a feature that is on while the bot cannot honour a saved setting of
+#: it (2026-12-27, manifests declaring ``saved_never_blocks``: nothing refused it).
+SWITCHED_ON_MESSAGE = "This is on, but the bot cannot do it yet."
 #: The 422 ``message`` when every problem is about a setting that grants access (a
 #: ``grant_access`` role need, such as Panel Access Roles): the title the admin panel gives
 #: the same refusal (``admin_engine/permission_checks.ACCESS_ROLE_SAVE_TITLE``).
@@ -1191,6 +1194,12 @@ def add_permission_warnings_route(router: APIRouter, *,
     key the manifest does not hold is ignored; nothing named (or nothing on) answers None
     without reading the settings or Discord.
 
+    For a manifest declaring ``saved_never_blocks`` the answer carries the PROBLEMS of those
+    features too (2026-12-27): nothing refused them when the feature went on, so this is
+    where the page says them, as the panel's page does (``switched_on_option_notes``,
+    ``switch_page_note``). A check that could not run (scope "unknown") is left out. Any
+    other manifest answers warnings only, as before.
+
     - ``current_user``: the bot's session dependency (401 otherwise).
     - ``read_gate(session, guild_id)``: the bot's READ gate (cached panel access), awaited
       first, raising its own 403.
@@ -1225,10 +1234,15 @@ def add_permission_warnings_route(router: APIRouter, *,
             need_channels=any(item.channels for item in chain),
         )
         verdicts = [await check_feature(manifest, key, values, gid, facts=facts) for key in on]
-        warnings = Verdict.merge(*verdicts).warnings
-        if not warnings:
+        found = Verdict.merge(*verdicts)
+        problems = ()
+        if manifest.saved_never_blocks:
+            problems = tuple(p for p in found.problems if p.scope != "unknown")
+        if not problems and not found.warnings:
             return {"warnings": None}
-        return {"warnings": await detail_for(Verdict(warnings=warnings), gid, facts=facts)}
+        return {"warnings": await detail_for(
+            Verdict(problems=problems, warnings=found.warnings), gid, facts=facts,
+            message=SWITCHED_ON_MESSAGE if problems else None)}
 
     return get_permission_warnings
 
