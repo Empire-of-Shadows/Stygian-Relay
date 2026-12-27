@@ -77,24 +77,38 @@ def permission_sections(manifest: Manifest) -> Tuple[str, ...]:
     """Every config section a manifest setting, switch path or (round E1, 2026-12-22) lock
     path sits in (the part before the first dot), in manifest order, each once: what a
     dashboard resolves before a save and snapshots as stored."""
-    paths = (*manifest.settings(), *switch_paths(manifest), *manifest.lock_settings())
-    return tuple(dict.fromkeys(path.partition(".")[0] for path in paths))
+    return tuple(dict.fromkeys(path.partition(".")[0] for path in _manifest_paths(manifest)))
+
+
+def _manifest_paths(manifest: Manifest) -> Tuple[str, ...]:
+    """Every dotted path the manifest reads: settings, switches and lock paths, each once."""
+    return tuple(dict.fromkeys(
+        (*manifest.settings(), *switch_paths(manifest), *manifest.lock_settings())))
 
 
 def resolve_sections(manifest: Manifest, stored: Any, sent: Any = None, *,
-                     defaults: Optional[Mapping[str, Any]] = None) -> Dict[str, dict]:
+                     defaults: Optional[Mapping[str, Any]] = None) -> Dict[str, Any]:
     """Each section of ``permission_sections(manifest)`` as the bot resolves it: its
     ``defaults`` entry (when given), then the stored section, then (for the state once the
     save lands) the sent section, each laid over the last.
 
     ``stored`` and ``sent`` map a section name to its dict (a guild config document, or a
     save's payload). A section that is missing or not a dict adds nothing. Returns a new
-    dict per section; nothing given is changed."""
+    dict per section; nothing given is changed.
+
+    A setting stored at the TOP level of the document (2026-12-27: a manifest path without
+    a dot, such as EcomRebuild's ``level_roles``) is one value and is saved whole, so it is
+    never merged: the newest layer that holds it is its value (an entry the save dropped is
+    gone), None when no layer does."""
     stored = stored if isinstance(stored, Mapping) else {}
     sent = sent if isinstance(sent, Mapping) else {}
     defaults = defaults if isinstance(defaults, Mapping) else {}
-    out: Dict[str, dict] = {}
+    out: Dict[str, Any] = {}
+    whole = {path for path in _manifest_paths(manifest) if "." not in path}
     for name in permission_sections(manifest):
+        if name in whole:
+            out[name] = next((layer[name] for layer in (sent, stored, defaults) if name in layer), None)
+            continue
         merged: dict = {}
         for layer in (defaults.get(name), stored.get(name), sent.get(name)):
             if isinstance(layer, Mapping):
@@ -131,17 +145,24 @@ def permission_values(manifest: Manifest, sections: Any, *,
     (``Manifest.lock_settings``) are included too, so ``enforce_settings(switched=)`` can
     judge a locked change; nothing more for a manifest without ``locks``.
 
-    A section that is missing or not a dict reads every one of its paths as None."""
+    A section that is missing or not a dict reads every one of its paths as None. A path
+    without a dot (2026-12-27) is a setting at the top level: its value is the section
+    itself, a switch there reading its default when it is missing."""
     switches = set(switch_paths(manifest))
     switch_defaults = switch_defaults or {}
     resolvers = resolvers or {}
     sections = sections if isinstance(sections, Mapping) else {}
     values: Dict[str, Any] = {}
-    for path in dict.fromkeys((*manifest.settings(), *switch_paths(manifest),
-                               *manifest.lock_settings())):
+    for path in _manifest_paths(manifest):
         name, _, key = path.partition(".")
         section = sections.get(name)
-        if not isinstance(section, Mapping):
+        if not key:
+            if path in switches:
+                section = bool(switch_defaults.get(path, False) if section is None else section)
+            elif path in resolvers:
+                section = resolvers[path](section)
+            values[path] = section
+        elif not isinstance(section, Mapping):
             values[path] = None
         elif path in switches:
             values[path] = bool(_lookup(section, key, switch_defaults.get(path, False)))
@@ -209,6 +230,9 @@ def judged_settings(manifest: Manifest, settings: Iterable[str], sent: Any, stor
       Roles, counting channels, house roles);
     - a mapping sent: only the buckets whose id changed (``changed_buckets``), when there
       are any (TheCodex's drops tracker channels);
+    - a mapping sent whose KEYS are the ids (``ids="keys"``, 2026-12-27: EcomRebuild's level
+      roles and channel multipliers): only the keys it ADDS, so another level or multiplier
+      on a stored id is not judged again;
     - anything else: the id sent, when it changed (``id_changed``).
 
     ``sent`` and ``stored`` map a section name to its dict (the save's payload and the
@@ -219,10 +243,12 @@ def judged_settings(manifest: Manifest, settings: Iterable[str], sent: Any, stor
     judged: Dict[str, Any] = {}
     for path in settings:
         name, _, key = path.partition(".")
-        value = sent.get(name)
+        if key:
+            value, existing = sent.get(name), stored.get(name)
+        else:  # stored at the top level (2026-12-27)
+            key, value, existing = name, sent, stored
         if not isinstance(value, Mapping) or key not in value:
             continue
-        existing = stored.get(name)
         existing = existing if isinstance(existing, Mapping) else {}
         new = value[key]
         if isinstance(new, (list, tuple)):
@@ -230,7 +256,11 @@ def judged_settings(manifest: Manifest, settings: Iterable[str], sent: Any, stor
             if added:
                 judged[path] = added
         elif isinstance(new, Mapping):
-            changed = changed_buckets(new, existing.get(key))
+            if manifest.ids_mode(path) == "keys":
+                kept = {str(k) for k in (existing.get(key) or {})}
+                changed = {k: v for k, v in new.items() if str(k) not in kept}
+            else:
+                changed = changed_buckets(new, existing.get(key))
             if changed:
                 judged[path] = changed
         elif id_changed(new, existing.get(key)):
