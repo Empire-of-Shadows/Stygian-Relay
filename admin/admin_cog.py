@@ -89,6 +89,7 @@ from .permission_checks import (
     switch_path_refusal,
     switch_page_note,
     switched_on_option_notes,
+    usable_grant_link,
     with_grant_sentence,
 )
 from .actions.discord_objects.create import (
@@ -253,8 +254,10 @@ async def upload_refusal(node: PanelNode, interaction: discord.Interaction,
                          guild: discord.Guild, parsed):
     """The node's upload check (``PanelNode.upload_check``, 2026-12-26, opt-in): the view
     refusing this upload, or None to let it save. Fails closed: only an answer of
-    ``(True, ...)`` saves. A check that raises, or answers no pair, refuses the upload; the
-    exception's type is logged, never its text."""
+    ``(True, ...)`` saves. A check that raises, or answers neither ``(ok, error_msg)`` nor
+    ``(ok, error_msg, grant_url)``, refuses the upload; the exception's type is logged,
+    never its text. A ``grant_url`` puts the grant sentence and the Grant permissions
+    button on the refusal; one that is no such link is left off, the refusal stands."""
     if node.upload_check is None:
         return None
     stored = None
@@ -265,7 +268,11 @@ async def upload_refusal(node: PanelNode, interaction: discord.Interaction,
             logger.warning("Stored value unreadable for the upload check of node=%s (%s)",
                            node.key, type(exc).__name__)
     try:
-        ok, error = await node.upload_check(interaction, guild, parsed, stored)
+        answer = await node.upload_check(interaction, guild, parsed, stored)
+        if isinstance(answer, tuple) and len(answer) == 3:
+            ok, error, link = answer
+        else:
+            (ok, error), link = answer, None
     except Exception as exc:
         logger.error("Upload check failed for node=%s in guild %s (%s)",
                      node.key, guild.id, type(exc).__name__)
@@ -275,7 +282,14 @@ async def upload_refusal(node: PanelNode, interaction: discord.Interaction,
         )
     if ok is True:
         return None
-    return build_notice_layout("Invalid file", error or "The file did not pass validation.")
+    body = error or "The file did not pass validation."
+    url = usable_grant_link(link)
+    if url is None:
+        if link is not None:
+            logger.warning("Upload check of node=%s answered an unusable grant link (%s)",
+                           node.key, type(link).__name__)
+        return build_notice_layout("Invalid file", body)
+    return build_notice_layout("Invalid file", with_grant_sentence(body), link_url=url)
 
 
 class _InlinePickerPage:

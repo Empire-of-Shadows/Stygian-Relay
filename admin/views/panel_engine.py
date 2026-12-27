@@ -92,7 +92,12 @@ class PanelNode:
                       ``get_values`` answers now (None when it could not be read or
                       the node has no ``get_values``: judge everything then). A
                       refusal is shown exactly as a schema refusal, ``error_msg``
-                      included, so keep it under a notice's 4000 characters. Only
+                      included, so keep it under a notice's 4000 characters. A
+                      refusal the bot's own missing permission explains may answer
+                      (ok, error_msg, grant_url) instead (2026-12-26): the link
+                      ``permission_checks.verdict_grant_link`` gives for the verdict,
+                      or None. The notice then ends with the grant sentence (about 90
+                      characters) and the Grant permissions button. Only
                       ``ok`` True saves: a check that raises or answers anything else
                       saves nothing (a raise reads "could not be checked", its type
                       logged and its text nowhere). None keeps every upload exactly as
@@ -349,7 +354,8 @@ class PanelNode:
     # discord.Attachment. Uploads are text/JSON only; binary payloads are out of
     # contract.
     schema_validator: Optional[Callable] = None
-    # file_upload only: async (interaction, guild, parsed, stored) -> (ok, error_msg)
+    # file_upload only: async (interaction, guild, parsed, stored) -> (ok, error_msg) or
+    # (ok, error_msg, grant_url)
     upload_check: Optional[Callable] = None
 
     # paginated_list only - a generic, scrollable list of items with an optional

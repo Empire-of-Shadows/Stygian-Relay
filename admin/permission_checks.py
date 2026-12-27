@@ -795,6 +795,19 @@ def grant_permissions_url(guild: discord.Guild, missing, client_id) -> str | Non
     )
 
 
+#: The most characters Discord takes in a link button's address.
+_MAX_BUTTON_URL = 512
+
+
+def usable_grant_link(url) -> str | None:
+    """``url`` when it is a Grant permissions link a notice can draw (Discord's authorize
+    page, as ``grant_permissions_url`` and ``verdict_grant_link`` build it), else None. For
+    a link that bot-owned code hands to the engine (``PanelNode.upload_check``)."""
+    if not isinstance(url, str) or len(url) > _MAX_BUTTON_URL:
+        return None
+    return url if url.startswith(_AUTHORIZE_URL.partition("?")[0] + "?") else None
+
+
 def with_grant_sentence(body: str) -> str:
     """``body`` followed by ``GRANT_LINK_SENTENCE``, for a notice that shows the link."""
     return f"{body}\n\n{GRANT_LINK_SENTENCE}" if body else GRANT_LINK_SENTENCE
