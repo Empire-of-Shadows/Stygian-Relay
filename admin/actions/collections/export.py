@@ -26,6 +26,22 @@ def _json_default(value):
     return str(value)
 
 
+# A spreadsheet reads a cell starting with one of these as a formula (a leading tab
+# or carriage return is skipped before it looks).
+_FORMULA_STARTS = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _csv_cell(value):
+    """``value`` as a csv cell that no spreadsheet runs as a formula.
+
+    Members write some of what is exported. Text that could start a formula gets a
+    leading single quote, which a spreadsheet reads as "this is text". Anything that
+    is not text (a number, so -5 too, a boolean, a date) is returned as it is."""
+    if isinstance(value, str) and value.startswith(_FORMULA_STARTS):
+        return "'" + value
+    return value
+
+
 async def export_documents(
     collection: str, query: dict, *, fmt: str = "json", filename: str = "export",
     fields: Optional[list[str]] = None, limit: Optional[int] = None,
@@ -33,16 +49,17 @@ async def export_documents(
     """Export matching documents as a ``discord.File`` in json or csv.
 
     ``fields`` limits both formats to those keys; ``_id`` is always excluded.
-    Datetimes serialize as ISO-8601 in json."""
+    Datetimes serialize as ISO-8601 in json. In csv, text that a spreadsheet could
+    run as a formula is neutralised (``_csv_cell``); json holds it as stored."""
     docs = await list_documents(collection, query, limit=limit)
     if fmt == "csv":
         import csv
         cols = fields or sorted({k for d in docs for k in d.keys() if k != "_id"})
         buf = io.StringIO()
         writer = csv.DictWriter(buf, fieldnames=cols, extrasaction="ignore")
-        writer.writeheader()
+        writer.writerow({c: _csv_cell(c) for c in cols})
         for d in docs:
-            writer.writerow({c: d.get(c, "") for c in cols})
+            writer.writerow({c: _csv_cell(d.get(c, "")) for c in cols})
         return discord.File(io.BytesIO(buf.getvalue().encode("utf-8")), filename=f"{filename}.csv")
     if fields:
         rows = [{k: d.get(k) for k in fields} for d in docs]
