@@ -46,7 +46,7 @@ MANAGER_ROLE_SETTING = "manager_role_id"
 FORWARDING_SWITCH = "features.forwarding_enabled"
 
 # View Channel: messages arrive at all. Read Message History: a message with a link is read
-# again until its preview is there; refused, the message is not forwarded.
+# again until its preview is there; refused, it is copied as it arrived.
 _SOURCE_NEEDS = ("view_channel", "read_message_history")
 
 # Send Messages posts the copy. Attach Files: attachments are uploaded again. Embed Links
@@ -76,7 +76,7 @@ _FORWARDING_ON = Switch(FORWARDING_SWITCH, on=(True, "true", "on", 1, None))
 FORWARDING_SOURCE = Feature(
     key="forwarding_source",
     # The only read the bot makes there is for a link's preview, so that is what fails.
-    label="Messages with links",
+    label="Link previews",
     when=(_FORWARDING_ON,),
     runtime_only=True,
     per_target=True,

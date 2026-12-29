@@ -16,12 +16,12 @@ export function ruleFailure(
     grant_url: combinedGrantUrl(incidents.map((i) => (i.fixable_by_grant ? i.grant_url : null))),
   });
   if (!detail) return null;
-  // The bot reads the source back only for a link's preview, so that side alone stops links.
+  // The bot reads the source back only for a link's preview, so that side alone stops no copy.
   const linksOnly = incidents.every((i) => i.feature === "forwarding_source");
   return {
     ...detail,
     message: linksOnly
-      ? "This rule is not copying messages with links: the bot is missing a permission."
+      ? "This rule may copy links without their preview: the bot is missing a permission."
       : "This rule stopped working: the bot is missing a permission.",
   };
 }

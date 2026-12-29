@@ -193,7 +193,8 @@ the fleet is vendored; relay matches it.
   `record_guild=message.guild`, same-server rules too, or a cross-server failure would land in the
   destination's server and show it another server's rule. `process_rule` clears the destination
   side only after a copy landed (`clear_on_success=False`, then `clear_incident`); the source side
-  (whose one failure is a refused re-read, so only messages with links are lost; the texts say so)
+  (whose one failure is a refused re-read: the message is still copied as the gateway delivered it,
+  owner ruling 2026-12-29, so only its link preview can be missing; the texts say so)
   is cleared by a successful re-read, or by any message once the cached permissions suffice. A
   failure in a destination server that withdrew its inbound consent is taken back at once, and
   the dashboard does not judge that side. All writes on this path are

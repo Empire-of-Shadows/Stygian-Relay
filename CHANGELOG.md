@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-29 (messages with links)
+
+### Fixed
+- **Messages with links are no longer lost when the bot may not read a channel's history.** They
+  are now copied, though the link preview can be missing. The admin panel and the dashboard still
+  say which permission to give so previews come back.
+
 ## [Unreleased] - 2026-12-29 (missing permissions are shown and explained)
 
 ### Added

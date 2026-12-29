@@ -37,7 +37,7 @@ logger = logging.getLogger(__name__)
 
 REFUSED_MESSAGE = "The rule was not saved. The bot is missing permissions it needs."
 CANNOT_RUN_MESSAGE = "The rule is on, but it cannot forward until this is fixed."
-LINKS_MESSAGE = "The rule is on, but messages with links are not copied until this is fixed."
+LINKS_MESSAGE = "The rule is on, but messages with links may be copied without their preview."
 POORER_MESSAGE = "The rule is on, but its copies will not be complete."
 
 _LABELS = {SOURCE_CHANNEL: "Channel to watch", DESTINATION_CHANNEL: "Destination channel"}

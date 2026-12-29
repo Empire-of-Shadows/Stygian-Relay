@@ -390,16 +390,18 @@ class Forwarding(commands.Cog):
                     # Normal and frequent - nothing to say about it.
                     return
                 except discord.Forbidden as e:
-                    # Missing Read Message History in the SOURCE channel. Every
-                    # link-bearing message from here is silently discarded until
-                    # it is fixed, so say so out loud rather than dropping it.
+                    # Missing Read Message History in the SOURCE channel. The message goes
+                    # on as the gateway delivered it, perhaps without its preview (owner
+                    # ruling 2026-12-29: better than losing it), and the failure is shown.
                     logger.warning(
                         f"[{gid_str}] cannot re-read messages in source channel "
                         f"{message.channel.id} (missing read_message_history at the "
-                        f"source); link-bearing messages are not being forwarded"
+                        f"source); link-bearing messages are forwarded without waiting for a preview"
                     )
                     await self._note_source_refusal(matching_rules, message, e)
-                    return
+                    if self.bot.get_guild(message.guild.id) is None:
+                        return  # refused because the bot was removed; its data is being deleted
+                    break
                 if not source_read:
                     # Read back, so the source works. A copy that lands says nothing about it.
                     source_read = True
@@ -542,7 +544,7 @@ class Forwarding(commands.Cog):
 
     async def _note_source_refusal(self, rules: list, message: discord.Message,
                                    error: discord.Forbidden) -> None:
-        """Record the refused read of the source channel for every rule it stopped, so the
+        """Record the refused read of the source channel for every rule it affects, so the
         panel and the dashboard show it. The guard is handed the refusal that already
         happened: it names what the bot lacks there, or says Discord refused when the bot's
         own view of the channel finds nothing missing. Nothing is asked of Discord again."""

@@ -138,7 +138,8 @@ is at [eosofficial.club/privacy](https://eosofficial.club/privacy).
 The bot asks for the first five when you add it. A new rule, or a changed channel, is refused while
 one it needs is missing, and the refusal names every one. A rule already running keeps
 copying as long as it can see the source and post in the destination. Without Read Message History in
-the source, messages with links are not copied; without the others, copies are less complete.
+the source, messages with links may arrive without their preview; without the others, copies are
+less complete too.
 
 | Permission | Where | Why |
 |---|---|---|

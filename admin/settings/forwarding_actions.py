@@ -80,7 +80,7 @@ _ADD_RULE_KEY = "relay_add_rule"
 # What a rule loses without them, said after the names the manifest check found.
 _SOURCE_WHY = (
     "A rule needs them to see new messages. Without Read Message History, messages with "
-    "links would not be copied."
+    "links could lose their preview."
 )
 _DESTINATION_WHY = (
     "A rule needs them to post copies whole. Without them, copies would be refused or lose "
@@ -216,7 +216,7 @@ def premium_cap_notes(rules: list, limits: dict) -> tuple[str | None, dict[int, 
 # Kept short: ten rules with the longest names, failing on both sides, must fit the list page
 # (test_permission_panel_2026_12_29.py measures it).
 _FAILED_SIDE = {
-    FORWARDING_SOURCE.key: ("links not copied", "links not copied: Discord refused"),
+    FORWARDING_SOURCE.key: ("no link previews", "no link previews: Discord refused"),
     FORWARDING_DESTINATION.key: ("cannot post", "Discord refused the last copy"),
 }
 
