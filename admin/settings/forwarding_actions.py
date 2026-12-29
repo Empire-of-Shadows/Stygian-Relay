@@ -28,6 +28,16 @@ import discord
 
 from storage.bot_specific.relay import audit_log, guild_manager
 from storage.bot_specific.relay.guild.guild_manager import rules_beyond_cap
+from storage.permissions import display, evaluate_action
+from storage.permissions.discord_facts import FORBIDDEN_TEXT
+from storage.settings.incidents import close_rule_incidents, get_incidents
+from storage.settings.permissions import (
+    FORWARDING_DESTINATION,
+    FORWARDING_SOURCE,
+    MANIFEST,
+    RULE_DESTINATION,
+    RULE_SOURCE,
+)
 from utils.assets import (
     ART_ACTIVE,
     ART_ERROR,
@@ -36,6 +46,12 @@ from utils.assets import (
     send_with_art,
 )
 
+from ..permission_checks import (
+    cog_client_id,
+    guild_facts,
+    verdict_grant_link,
+    with_grant_sentence,
+)
 from ..views.base import (
     AdminLayoutBuilder,
     build_failure_notice_layout,
@@ -61,60 +77,54 @@ _CROSS_CHANNEL_PAGE = 25
 # Cooldown key for the create action (shared per user via cog._check_cooldown).
 _ADD_RULE_KEY = "relay_add_rule"
 
-# Every permission the forwarder actually uses on a destination channel, paired
-# with the member-readable label Discord itself shows. Send Messages posts the
-# copy; Attach Files covers attachments, which are re-downloaded and re-uploaded
-# as files rather than linked; Embed Links is what keeps URL previews alive across
-# the hop, which is the point of the product; Read Message History is needed
-# because a forward too long for one message replies to its own first chunk.
-# Checking only Send Messages let an admin finish the wizard on a channel where
-# forwarding would then half-work, silently, forever.
-_REQUIRED_DEST_PERMS: tuple[tuple[str, str], ...] = (
-    ("send_messages", "Send Messages"),
-    ("attach_files", "Attach Files"),
-    ("embed_links", "Embed Links"),
-    ("read_message_history", "Read Message History"),
+# What a rule loses without them, said after the names the manifest check found.
+_SOURCE_WHY = (
+    "A rule needs them to see new messages. Without Read Message History, messages with "
+    "links would not be copied."
 )
-
-# The same four, spelled out for a refusal that has to explain the whole set.
-_REQUIRED_DEST_PERMS_TEXT = "Send Messages, Attach Files, Embed Links and Read Message History"
-
-# What the forwarder needs in a SOURCE channel: seeing it at all (no messages arrive
-# otherwise) and re-reading a message, which is how a link's preview is waited for.
-# Without these a rule saved fine and silently forwarded nothing.
-_REQUIRED_SOURCE_PERMS: tuple[tuple[str, str], ...] = (
-    ("view_channel", "View Channel"),
-    ("read_message_history", "Read Message History"),
+_DESTINATION_WHY = (
+    "A rule needs them to post copies whole. Without them, copies would be refused or lose "
+    "their attachments, link previews or later parts."
 )
 
 
-def _missing_dest_perms(channel, me) -> list[str]:
-    """Member-readable names of the destination permissions ``me`` lacks in ``channel``."""
-    perms = channel.permissions_for(me)
-    return [label for attr, label in _REQUIRED_DEST_PERMS if not getattr(perms, attr, False)]
+class _Refusal(str):
+    """A refusal text with the Grant permissions link for what the bot lacks in the whole
+    server, or None when a channel's own settings are to blame."""
+
+    grant_url: str | None = None
 
 
-def _missing_source_perms(channel, me) -> list[str]:
-    """Member-readable names of the source permissions ``me`` lacks in ``channel``."""
-    perms = channel.permissions_for(me)
-    return [label for attr, label in _REQUIRED_SOURCE_PERMS if not getattr(perms, attr, False)]
+def _pick_verdict(feature, guild: discord.Guild, channel):
+    """What the bot lacks to use ``channel`` as this side of a rule, judged in the server the
+    channel is in. The needs are the manifest's (``storage/settings/permissions.py``)."""
+    return evaluate_action(MANIFEST, feature.key, guild_facts(guild), channel_id=channel.id)
 
 
-def _join_perm_names(names: list[str]) -> str:
-    """Join names so they read in a sentence: A / A and B / A, B and C."""
-    if len(names) == 1:
-        return names[0]
+def _permission_refusal(cog, verdict, guild: discord.Guild, why: str) -> _Refusal:
+    body = f"{verdict.text()}\n\n{why}"
+    url = verdict_grant_link(verdict, guild, cog_client_id(cog), facts=guild_facts(guild))
+    refusal = _Refusal(with_grant_sentence(body) if url else body)
+    refusal.grant_url = url
+    return refusal
+
+
+def _needs_text(feature) -> str:
+    """The names of everything a picked channel needs, as a sentence part: A, B and C."""
+    names = [display(name, "channel") for name in feature.channels[0].perms]
     return ", ".join(names[:-1]) + " and " + names[-1]
 
 
 async def _send_art_notice(send, interaction: discord.Interaction, title: str, body: str, art: str) -> None:
     """The ephemeral ``build_notice_layout(title, body)`` notice with a relay crest beside its
-    text. Every notice is a new message, never edited later, so the picture is uploaded once.
+    text, and a Grant permissions button when ``body`` is a refusal that carries one. Every
+    notice is a new message, never edited later, so the picture is uploaded once.
     Without Attach Files here (or if Discord refuses the picture) the notice is sent exactly
     as it was without art."""
+    link = getattr(body, "grant_url", None)
     await send_with_art(
         send, art,
-        lambda: {"view": build_notice_layout(title, body), "ephemeral": True},
+        lambda: {"view": build_notice_layout(title, body, link_url=link), "ephemeral": True},
         can_attach=interaction_can_attach(interaction),
         guild_id=getattr(interaction, "guild_id", None),
     )
@@ -198,6 +208,53 @@ def premium_cap_notes(rules: list, limits: dict) -> tuple[str | None, dict[int, 
             + " and the rest forward again."
         )
     return " ".join([head, *sentences, tail]), notes
+
+
+# ─── Rules a missing permission stopped ──────────────────────────────────────
+
+# Per failing side: what the rule cannot do, and what Discord refused when it gave no reason.
+# Kept short: ten rules with the longest names, failing on both sides, must fit the list page
+# (test_permission_panel_2026_12_29.py measures it).
+_FAILED_SIDE = {
+    FORWARDING_SOURCE.key: ("links not copied", "links not copied: Discord refused"),
+    FORWARDING_DESTINATION.key: ("cannot post", "Discord refused the last copy"),
+}
+
+
+async def rule_failure_notes(guild_id, rules: list) -> dict[str, str]:
+    """What stopped each of these rules the last time it ran (rule id -> list line suffix),
+    from the open permission failures. Only rules that still exist, and only this server's own
+    rules: a rule of another server that posts here is not this server's to see. Empty when
+    the failures cannot be read, so the list always opens."""
+    try:
+        docs = await get_incidents().open_for(guild_id)
+    except Exception:
+        logger.warning("Could not read the permission failures of guild %s", guild_id, exc_info=True)
+        return {}
+    known = {str(rule.get("rule_id")) for rule in rules}
+    notes: dict[str, str] = {}
+    for doc in docs:
+        rule_id = str(doc.get("target") or "")
+        words = _FAILED_SIDE.get(str(doc.get("feature")))
+        if words is None or rule_id not in known:
+            continue
+        names = ", ".join(display(name, "channel") for name in doc.get("missing") or ())
+        # An unexplained refusal lists every permission it might be, so none is named here.
+        explained = names and FORBIDDEN_TEXT not in str(doc.get("text") or "")
+        note = f"{words[0]}: {names} missing" if explained else words[1]
+        notes[rule_id] = f"{notes.get(rule_id, '')} - {note}"
+    return notes
+
+
+def rule_failures_line(count: int) -> str | None:
+    """The section summary for ``count`` failing rules, None when there are none."""
+    if not count:
+        return None
+    rules, they = ("1 rule", "It is") if count == 1 else (f"{count} rules", "They are")
+    return (
+        f"**Missing permissions:** {rules} affected. {they} marked in the list. "
+        "**Feature Toggles** explains what the bot needs, and where."
+    )
 
 
 # ─── Add Rule: step wizard ───────────────────────────────────────────────────
@@ -541,13 +598,13 @@ class AddRuleFlow:
         # never offers a channel that the very next step would then refuse.
         channels = [
             c for c in target.text_channels
-            if not _missing_dest_perms(c, target.me)
+            if _pick_verdict(RULE_DESTINATION, target, c).ok
         ]
         if not channels:
             await self._notice(
                 interaction, "No writable channels",
                 f"I can't forward into any channel in **{target.name}**. Grant me "
-                f"{_REQUIRED_DEST_PERMS_TEXT} there, or pick another server.",
+                f"{_needs_text(RULE_DESTINATION)} there, or pick another server.",
                 art=ART_ERROR,
             )
             return
@@ -678,13 +735,9 @@ class AddRuleFlow:
         channel = self.guild.get_channel(channel_id) if channel_id else None
         if channel is None:
             return "That channel no longer exists or I cannot see it."
-        missing = _missing_source_perms(channel, self.guild.me)
-        if missing:
-            return (
-                f"I'm missing {_join_perm_names(missing)} in {channel.mention}. I need "
-                "View Channel and Read Message History there to see new messages and "
-                "keep their link previews - without them the rule would forward nothing."
-            )
+        verdict = _pick_verdict(RULE_SOURCE, self.guild, channel)
+        if not verdict.ok:
+            return _permission_refusal(self.cog, verdict, self.guild, _SOURCE_WHY)
         return None
 
     async def _validate_destination(self, channel_id: int) -> str | None:
@@ -696,14 +749,9 @@ class AddRuleFlow:
         channel = target.get_channel(channel_id)
         if channel is None or not isinstance(channel, discord.TextChannel):
             return "That channel no longer exists or isn't a text channel."
-        missing = _missing_dest_perms(channel, target.me)
-        if missing:
-            return (
-                f"I'm missing {_join_perm_names(missing)} in {channel.mention}. "
-                f"To forward properly I need {_REQUIRED_DEST_PERMS_TEXT} there - "
-                "without all four, attachments, link previews or long multi-part "
-                "messages would go missing."
-            )
+        verdict = _pick_verdict(RULE_DESTINATION, target, channel)
+        if not verdict.ok:
+            return _permission_refusal(self.cog, verdict, target, _DESTINATION_WHY)
         cross = target.id != self.guild.id
         if not cross and channel_id == self.source_id:
             return "Source and destination channels must be different."
@@ -869,10 +917,12 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         # Copies, so the note never reaches a cached settings document.
         limits = await guild_manager.get_guild_limits(str(guild_id))
         _summary, notes = premium_cap_notes(rules, limits)
+        failures = await rule_failure_notes(guild_id, rules)
         out = []
         for rule in rules:
             tag, suffix = notes.get(id(rule), ("", ""))
-            out.append({**rule, "_cap_tag": tag, "_cap_note": suffix})
+            failure = failures.get(str(rule.get("rule_id")), "")
+            out.append({**rule, "_cap_tag": tag, "_cap_note": suffix, "_failure": failure})
         return out
 
     async def _count(guild_id) -> int:
@@ -883,11 +933,16 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         src = item.get("source_channel_id")
         dst = item.get("destination_channel_id")
         status = "on" if item.get("is_active") else "off"
-        return f"**{name}** ({status}) - <#{src}> -> <#{dst}>{item.get('_cap_note', '')}"
+        return (
+            f"**{name}** ({status}) - <#{src}> -> <#{dst}>"
+            f"{item.get('_cap_note', '')}{item.get('_failure', '')}"
+        )
 
     def _option_label(item: dict, _abs_index: int) -> str:
         name = item.get("rule_name") or "(unnamed)"
         marker = item.get("_cap_tag", "") if item.get("is_active") else "[off] "
+        if item.get("_failure"):
+            marker += "[permission] "
         return f"{marker}{name}"[:100]
 
     def _item_value(item: dict) -> str:
@@ -898,7 +953,10 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         return f"Permanently delete rule **{name}**? This can't be undone."
 
     async def _delete(guild_id, rule_id: str) -> bool:
-        return await guild_manager.permanently_delete_rule(str(guild_id), rule_id)
+        deleted = await guild_manager.permanently_delete_rule(str(guild_id), rule_id)
+        if deleted:
+            await close_rule_incidents(guild_id, rule_id)
+        return deleted
 
     return PanelNode(
         key="forwarding_rules",

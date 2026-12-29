@@ -56,6 +56,9 @@ Each rule is a source channel, a destination channel, and what happens in betwee
 - **Link previews carry across**: the bot waits briefly for the source message's own preview so a
   video or article card is not lost.
 - **Rules can be paused** without being deleted, and one master switch pauses all forwarding.
+- **A missing permission is named.** When Discord stops a rule, the admin panel and the dashboard
+  show which rule, which channel and which permission, with a **Grant permissions** button when the
+  permission is missing in the whole server. It goes away by itself once the rule works.
 - **Broken rules speak up.** A rule that keeps failing, for example because the bot lost access to
   the destination, is switched off automatically and a notice goes to your log channel instead of
   messages silently disappearing.
@@ -132,12 +135,17 @@ is at [eosofficial.club/privacy](https://eosofficial.club/privacy).
 
 ## Permissions and intents
 
+The bot asks for the first five when you add it. A new rule, or a changed channel, is refused while
+one it needs is missing, and the refusal names every one. A rule already running keeps
+copying as long as it can see the source and post in the destination. Without Read Message History in
+the source, messages with links are not copied; without the others, copies are less complete.
+
 | Permission | Where | Why |
 |---|---|---|
-| View Channel | Source and destination | Receive and post. |
+| View Channel | Source, destination and log channel | Receive and post. |
 | Send Messages | Destination and log channel | Every forward, plus notices. |
-| Read Message History | Source | Re-reading a message whose preview arrives late. |
-| Embed Links | Destination | Not cosmetic: link and video previews die without it. |
+| Read Message History | Source and destination | Re-reading a message whose preview arrives late; a long copy replies to its own first part. |
+| Embed Links | Destination and log channel | Not cosmetic: link and video previews die without it, and the notices are embeds. |
 | Attach Files | Destination; log channel and where commands are used | Attachments are downloaded and re-uploaded. Elsewhere it shows the bot's pictures on `/help`, its notices and `/premium status`; without it they arrive without the picture. |
 | Manage Roles | The server owner's premium role | Only for the premium supporter role, which gives the server owner a role while the server has premium and takes it away when premium ends. That role is not switched on today, so nothing needs Manage Roles yet; without it the role is simply not given. The bot never gives any other role. |
 

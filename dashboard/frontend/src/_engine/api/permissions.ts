@@ -47,6 +47,10 @@ export interface PermissionIncident {
    *  it is about, and that role's name (null when the role is gone or unreadable). */
   target?: string;
   target_name?: string | null;
+  /** "custom" (2026-12-29) when the target is one of the bot's own things (a forwarding
+   *  rule), not a role: `target` is then its id and `target_name` the bot's name for it,
+   *  plain text, null when unknown. Absent on every other record. */
+  target_kind?: string;
   /** This record's own grant link (a backend mounted with `record_grant_urls`,
    *  2026-12-21): only what THIS record still lacks, or null. Absent otherwise. */
   grant_url?: string | null;
@@ -155,12 +159,14 @@ export async function resendRefused<T>(
 /**
  * The heading an incident is shown under: its feature label (the key when there is
  * none), and for a per-target record the target it is about (2026-12-21, "Notice per
- * role"): "Info Board (@Members)", or the id when the role's name is not known.
+ * role"): "Info Board (@Members)", or the id when the role's name is not known. A target
+ * of the bot's own (`target_kind` "custom", 2026-12-29) is no role, so it has no "@":
+ * "Message Forwarding (Announcements)".
  */
 export function incidentLabel(incident: PermissionIncident): string {
   const base = typeof incident.label === "string" && incident.label ? incident.label : incident.feature;
   const name = typeof incident.target_name === "string" ? incident.target_name.trim() : "";
-  if (name) return base + " (@" + name + ")";
+  if (name) return base + (incident.target_kind === "custom" ? " (" : " (@") + name + ")";
   const target = typeof incident.target === "string" ? incident.target.trim() : "";
   return target ? base + " (" + target + ")" : base;
 }

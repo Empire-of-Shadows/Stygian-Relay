@@ -80,6 +80,14 @@ def message_logs():
     return relay_client()["discord_forwarding_bot"]["message_logs"]
 
 
+def permission_incidents():
+    """discord_forwarding_bot.PermissionIncidents - the bot's open permission failures, one
+    record per server and feature, or per rule and side (``guild_id`` is a STRING). Written by
+    the bot (``storage/settings/incidents.py``); read here, and cleared by a save that changes
+    what a record was about."""
+    return relay_client()["discord_forwarding_bot"]["PermissionIncidents"]
+
+
 def entitlements():
     """discord_forwarding_bot.entitlements - raw premium entitlement records (per id)."""
     return relay_client()["discord_forwarding_bot"]["entitlements"]

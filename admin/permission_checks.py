@@ -17,6 +17,7 @@ declare different perms per node without editing this module.
 
 import importlib
 import logging
+import re
 from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import Any, Callable, Iterable, Optional
@@ -1362,10 +1363,84 @@ def _target_label(guild: discord.Guild, target: str) -> str:
     form, never a mention, so nothing pings), a channel as its mention, else its id."""
     kind, found = _target_object(guild, target)
     if kind == "role":
-        return f"**@{discord.utils.escape_markdown(str(getattr(found, 'name', '')))}**"
+        return f"**@{_typed(str(getattr(found, 'name', '')))}**"
     if kind == "channel":
         return f"<#{target}>"
     return f"the role or channel `{target}`"
+
+
+def _custom_targets(feature) -> bool:
+    """True when ``feature``'s targets are the bot's own things, not roles or channels
+    (``Feature.target_kind`` "custom", 2026-12-29)."""
+    return bool(getattr(feature, "per_target", False)) and getattr(feature, "target_kind", None) == "custom"
+
+
+def _failed_elsewhere(guild: discord.Guild, incident: Mapping) -> bool:
+    """True when the record is about ANOTHER server's permissions (``failed_in``,
+    2026-12-29: a call made there on this server's behalf). Nothing read from this server
+    can judge it, close it or offer a grant for it."""
+    origin = str(incident.get("failed_in") or "").strip()
+    return bool(origin) and origin != str(guild.id)
+
+
+def _record_target_gone(guild: discord.Guild, feature, incident: Mapping, target: str) -> bool:
+    """``_target_gone`` for a record whose target this server can look up: never for the
+    bot's own things (``_custom_targets``) or a failure in another server, whose roles and
+    channels are not this server's."""
+    if _custom_targets(feature) or _failed_elsewhere(guild, incident):
+        return False
+    return _target_gone(guild, target)
+
+
+#: The longest name a bot-supplied target name is drawn with.
+_MAX_TARGET_NAME = 100
+
+
+async def _custom_target_names(guild: discord.Guild, targets) -> dict:
+    """The names of the bot's own targets (``_custom_targets``) as panel text, from the
+    optional ``PERMISSION_TARGET_NAMES`` binding (async ``(guild_id, targets) ->
+    {target: name}``, 2026-12-29): on one line, at most ``_MAX_TARGET_NAME`` characters,
+    markdown escaped (a member may have typed it). Only the targets it named. Empty with no
+    targets, without the binding or on any failure (logged)."""
+    wanted = list(dict.fromkeys(t for t in targets if t))
+    reader = _seam_binding("PERMISSION_TARGET_NAMES")
+    if not wanted or not callable(reader):
+        return {}
+    try:
+        found = await reader(guild.id, wanted)
+        named = {str(k).strip(): " ".join(v.split()) for k, v in dict(found or {}).items()
+                 if isinstance(v, str)}
+    except Exception:
+        logger.warning("PERMISSION_TARGET_NAMES failed in guild %s", guild.id, exc_info=True)
+        return {}
+    return {t: _typed(_short_name(named[t])) for t in wanted if named.get(t)}
+
+
+def _typed(name: str) -> str:
+    """A name members can write, as it was typed: no bold, no mention and no link hidden
+    behind words. ``escape_markdown`` leaves a second ``[words](address)`` as a link."""
+    return re.sub(r"([\\_*~|`\[<])", r"\\\1", name)
+
+
+def _short_name(name: str) -> str:
+    return name if len(name) <= _MAX_TARGET_NAME else name[:_MAX_TARGET_NAME - 3] + "..."
+
+
+async def _incident_target_names(guild: discord.Guild, feature, incidents) -> dict:
+    """``_custom_target_names`` of the records of one feature, asked once; empty, with
+    nothing asked, for a feature whose targets are roles or channels."""
+    if not _custom_targets(feature):
+        return {}
+    return await _custom_target_names(guild, [_incident_target(doc) for doc in incidents])
+
+
+def _incident_target_label(guild: discord.Guild, feature, target: str, names: Mapping) -> str:
+    """``_target_label``, or for the bot's own things (2026-12-29) the name the bot gave
+    (``_custom_target_names``) in bold, else "the item `id`"."""
+    if not _custom_targets(feature):
+        return _target_label(guild, target)
+    name = names.get(target)
+    return f"**{name}**" if name else f"the item `{target}`"
 
 
 async def _current_targets(guild: discord.Guild, feature_key: str) -> Optional[set]:
@@ -1399,7 +1474,9 @@ async def _feature_incidents(guild: discord.Guild, feature, key: str, open_docs:
     channel deleted since) or that the bot no longer acts on (not among
     ``PERMISSION_TARGETS``, when the bot provides it: a role button taken out of the
     uploaded content). Nothing would ever close those records otherwise: nobody can
-    press a button for a role that is not offered."""
+    press a button for a role that is not offered. Only ``PERMISSION_TARGETS`` closes a
+    record whose targets are the bot's own things, or one about another server
+    (``_record_target_gone``, 2026-12-29)."""
     if not getattr(feature, "per_target", False):
         first = next((doc for doc in open_docs if doc.get("feature") == key), None)
         return [first] if first is not None else []
@@ -1410,7 +1487,7 @@ async def _feature_incidents(guild: discord.Guild, feature, key: str, open_docs:
     kept: list = []
     for doc in docs:
         target = _incident_target(doc)
-        if target is not None and (_target_gone(guild, target)
+        if target is not None and (_record_target_gone(guild, feature, doc, target)
                                    or (current is not None and target not in current)):
             await clear_feature_incident(guild, key, target=target)
             continue
@@ -1471,7 +1548,8 @@ async def _recheck_closes(feature_key: str, feature, guild: discord.Guild, targe
 
 async def _incident_block(state: _FeatureState, feature, incident: Mapping, verdict,
                           guild: discord.Guild, client_id, *,
-                          shown=None) -> Optional[tuple[str, Optional[str]]]:
+                          shown=None, target_names: Optional[Mapping] = None,
+                          ) -> Optional[tuple[str, Optional[str]]]:
     """The notice block for an open incident, or None when it is closed now.
 
     The recheck rule: when the feature's needs are all met (``verdict.ok``) AND the
@@ -1493,33 +1571,140 @@ async def _incident_block(state: _FeatureState, feature, incident: Mapping, verd
     (``PERMISSION_RETRIES``) has the failed action made again first and is closed only
     when the retry says it worked; a feature declaring ``recheck_closes=False`` is never
     closed here (only the runtime succeeding closes it); any other is closed as before.
-    Not closed, the block is drawn as usual."""
+    Not closed, the block is drawn as usual.
+
+    A record about another server (``_failed_elsewhere``, 2026-12-29) is never re-checked,
+    never retried, offers no grant link (this server's would be the wrong one), and is
+    drawn even when this server's own note says the same words: its text names the server
+    it is about. ``target_names``: ``_custom_target_names`` of the page's records."""
     target = _incident_target(incident) if getattr(feature, "per_target", False) else None
-    names = [n for n in incident.get("missing") or () if isinstance(n, str)]
-    lacking = _lacking_now(state.core, state.facts, names)
-    if verdict.ok and names and lacking == [] and incident.get("server_scope") is True:
+    names = _missing_names(incident)
+    elsewhere = _failed_elsewhere(guild, incident)
+    lacking = None if elsewhere else _lacking_now(state.core, state.facts, names)
+    if (not elsewhere and verdict.ok and names and lacking == []
+            and incident.get("server_scope") is True):
         if await _recheck_closes(state.key, feature, guild, target):
             return None
     text = str(incident.get("text") or "").strip()
     shown_problems = (shown if shown is not None else verdict).problems
-    if text and text in {p.text for p in shown_problems}:
+    if text and not elsewhere and text in {p.text for p in shown_problems}:
         return None
     label = getattr(feature, "label", "") or state.key
     if target is not None:
-        body = f"**{label}** stopped working for {_target_label(guild, target)} the last time it ran."
+        aimed = _incident_target_label(guild, feature, target, target_names or {})
+        body = f"**{label}** stopped working for {aimed} the last time it ran."
     else:
         body = f"**{label}** stopped working the last time it ran."
     if text:
         body = f"{body}\n\n{text}"
-    url = None
-    if client_id and lacking:
-        try:
-            url = state.core.grant_url(client_id, guild.id, _self_role_perms(state.facts), lacking)
-        except Exception:
-            logger.warning("Could not build a grant link", exc_info=True)
+    url = _incident_link(state, guild, client_id, lacking)
     if url:
         body = with_grant_sentence(body)
     return f"**{FEATURE_INCIDENT_TITLE}**\n\n{body}", url
+
+
+#: How much of one page the blocks of per-target records may take (2026-12-29). Discord
+#: refuses a message over 4000 characters or 40 components, and one lost permission can
+#: fail every rule of a server at once; the page must still open then.
+_MAX_TARGET_BLOCKS = 3
+_MAX_TARGET_BLOCK_CHARS = 1800
+#: How many targets a line names before "and N more".
+_MAX_NAMED_TARGETS = 5
+
+
+def _name_list(names: list) -> str:
+    """``A, B``, or the first ``_MAX_NAMED_TARGETS`` and how many more there are."""
+    if len(names) <= _MAX_NAMED_TARGETS:
+        return ", ".join(names)
+    return f"{', '.join(names[:_MAX_NAMED_TARGETS])} and {len(names) - _MAX_NAMED_TARGETS} more"
+
+
+class _TargetRoom:
+    """The room left on one page for the blocks of per-target records (2026-12-29)."""
+
+    def __init__(self) -> None:
+        self.blocks = _MAX_TARGET_BLOCKS
+        self.chars = _MAX_TARGET_BLOCK_CHARS
+
+    def take(self, text: str, *, first: bool = False) -> bool:
+        """True when a block may be drawn. A feature's ``first`` always is, so no feature
+        on the page is left without a reason."""
+        if not first and (self.blocks <= 0 or len(text) > self.chars):
+            return False
+        self.blocks -= 1
+        self.chars -= len(text)
+        return True
+
+
+async def _incident_blocks(state: _FeatureState, feature, incidents: list, verdict,
+                           guild: discord.Guild, client_id, room: _TargetRoom, *,
+                           shown=None) -> list[tuple[str, Optional[str]]]:
+    """``_incident_block`` of each of ``feature``'s records, in their order.
+
+    Every record is re-checked as always, but only as many target blocks as fit the page
+    (``room``) are drawn: first those whose reason is not drawn yet, then those with a
+    grant link. The rest are named together in one last block, whose link asks for what
+    they still lack, so neither a failure nor its fix is lost."""
+    names = await _incident_target_names(guild, feature, incidents)
+    per_target = getattr(feature, "per_target", False)
+    blocks: dict[int, tuple[str, Optional[str]]] = {}
+    waiting: list[int] = []
+    for at, incident in enumerate(incidents):
+        block = await _incident_block(state, feature, incident, verdict, guild, client_id,
+                                      shown=shown, target_names=names)
+        if block is None:
+            continue
+        blocks[at] = block
+        if per_target and _incident_target(incident) is not None:
+            waiting.append(at)
+
+    reasons: set[str] = set()
+    first = True
+    left_out: list[int] = []
+    while waiting:
+        at = min(waiting, key=lambda n: (_reason(incidents[n]) in reasons, blocks[n][1] is None, n))
+        waiting.remove(at)
+        if room.take(blocks[at][0], first=first):
+            reasons.add(_reason(incidents[at]))
+            first = False
+        else:
+            left_out.append(at)
+    if not left_out:
+        return list(blocks.values())
+
+    left_out.sort()
+    lacking: list[str] = []
+    for at in left_out:
+        if blocks.pop(at)[1] is not None:
+            lacking += _lacking_now(state.core, state.facts, _missing_names(incidents[at])) or []
+    labels = [_incident_target_label(guild, feature, _incident_target(incidents[at]), names)
+              for at in left_out]
+    body = (f"**{getattr(feature, 'label', '') or state.key}** also stopped working for "
+            f"{_name_list(labels)}. Only some failures are explained on this page. One leaves "
+            f"it when it works again, and another takes its place.")
+    url = _incident_link(state, guild, client_id, list(dict.fromkeys(lacking)))
+    if url:
+        body = with_grant_sentence(body)
+    return [*blocks.values(), (f"**{FEATURE_INCIDENT_TITLE}**\n\n{body}", url)]
+
+
+def _reason(incident: Mapping) -> str:
+    return str(incident.get("text") or "").strip()
+
+
+def _missing_names(incident: Mapping) -> list[str]:
+    return [n for n in incident.get("missing") or () if isinstance(n, str)]
+
+
+def _incident_link(state: _FeatureState, guild: discord.Guild, client_id, lacking) -> Optional[str]:
+    """The grant link for ``lacking``; None with nothing to grant or when it cannot be built."""
+    if not client_id or not lacking:
+        return None
+    try:
+        return state.core.grant_url(client_id, guild.id, _self_role_perms(state.facts), lacking)
+    except Exception:
+        logger.warning("Could not build a grant link", exc_info=True)
+        return None
 
 
 async def feature_page_note(
@@ -1562,6 +1747,7 @@ async def feature_page_note(
             return note
         verdict = state.core.evaluate(state.manifest, feature_key, state.values, state.facts)
         notices: list[tuple[str, Optional[str]]] = []
+        room = _TargetRoom()
         if not verdict.ok:
             text = verdict.text()
             url = _verdict_link(verdict, guild, client_id, state.facts)
@@ -1576,12 +1762,11 @@ async def feature_page_note(
             if url:
                 body = with_grant_sentence(body)
             notices.append((f"**{FEATURE_WARNINGS_TITLE}**\n\n{body}", url))
-        for incident in await _feature_incidents(guild, feature, feature_key, open_docs):
-            block = await _incident_block(state, feature, incident, verdict, guild, client_id)
-            if block is not None:
-                notices.append(block)
+        incidents = await _feature_incidents(guild, feature, feature_key, open_docs)
+        notices.extend(await _incident_blocks(state, feature, incidents, verdict, guild,
+                                              client_id, room))
         notices.extend(await _related_incident_blocks(node, feature_key, open_docs, guild,
-                                                      client_id, shown=verdict))
+                                                      client_id, shown=verdict, room=room))
     except Exception:
         logger.exception("Permission note of %s failed in guild %s", feature_key, guild.id)
         return {"permission_warning": None}
@@ -1619,8 +1804,8 @@ async def related_incident_notices(cog, node: PanelNode,
 
 
 async def _related_incident_blocks(node: PanelNode, feature_key: Optional[str], open_docs: list,
-                                   guild: discord.Guild, client_id, *,
-                                   shown) -> list[tuple[str, Optional[str]]]:
+                                   guild: discord.Guild, client_id, *, shown,
+                                   room: Optional[_TargetRoom] = None) -> list[tuple[str, Optional[str]]]:
     """The blocks of the open incidents of ``node.permission_incident_features``
     (empty by default), in that order, each by ``_incident_block`` under its own
     feature's label. ``feature_key`` is the page's own feature (skipped in the
@@ -1633,6 +1818,7 @@ async def _related_incident_blocks(node: PanelNode, feature_key: Optional[str], 
     (``shown``) is not repeated. A feature the manifest lacks, or a read that
     fails, is logged and skipped; the other blocks still come."""
     blocks: list[tuple[str, Optional[str]]] = []
+    room = room or _TargetRoom()
     manifest = permission_manifest()
     for key in dict.fromkeys(getattr(node, "permission_incident_features", ()) or ()):
         if key == feature_key:
@@ -1655,13 +1841,12 @@ async def _related_incident_blocks(node: PanelNode, feature_key: Optional[str], 
                 if not switch.is_on(forced.get(switch.path)):
                     forced[switch.path] = switch.on[0]
             verdict = state.core.evaluate(state.manifest, key, forced, state.facts)
-            # One block per record: a per-target feature's targets each get their own
-            # (2026-12-21); any other feature has one record, as before.
-            for incident in await _feature_incidents(guild, related, key, open_docs):
-                block = await _incident_block(state, related, incident, verdict, guild, client_id,
-                                              shown=shown if shown is not None else state.core.Verdict())
-                if block is not None:
-                    blocks.append(block)
+            # A per-target feature's targets each get their own block (2026-12-21), as many
+            # as fit the page (2026-12-29); any other feature has one record.
+            incidents = await _feature_incidents(guild, related, key, open_docs)
+            blocks.extend(await _incident_blocks(
+                state, related, incidents, verdict, guild, client_id, room,
+                shown=shown if shown is not None else state.core.Verdict()))
         except Exception:
             logger.exception("Permission incident of %s failed in guild %s", key, guild.id)
             continue
@@ -1674,9 +1859,12 @@ async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
     longer has it). None without incidents, a manifest or an incident store, and
     on any failure. A feature's page closes an incident that is resolved.
 
-    A ``per_target`` feature (2026-12-21) names each open target after its label,
+    A ``per_target`` feature (2026-12-21) names its open targets after its label (the
+    first ``_MAX_NAMED_TARGETS``, then how many more),
     ``**Info Board** (**@Members**, **@Gamers**)``; a target whose role or channel is
-    gone is left out (its page closes it). Every other feature reads as before."""
+    gone is left out (its page closes it). Every other feature reads as before. Targets
+    that are the bot's own things (2026-12-29) are named by ``PERMISSION_TARGET_NAMES``,
+    and one ``PERMISSION_TARGETS`` no longer names is left out the same way."""
     if _seam_binding("PERMISSION_INCIDENTS") is None:
         return None
     manifest = permission_manifest()
@@ -1685,7 +1873,13 @@ async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
     labels: list[str] = []
     targets: dict[str, list[str]] = {}
     try:
-        for doc in await _open_incidents(guild):
+        docs = await _open_incidents(guild)
+        custom = [doc for doc in docs if _incident_target(doc) is not None
+                  and _custom_targets(manifest.features.get(str(doc.get("feature"))))]
+        names = await _custom_target_names(guild, [_incident_target(doc) for doc in custom])
+        current = {key: await _current_targets(guild, key)
+                   for key in dict.fromkeys(str(doc.get("feature")) for doc in custom)}
+        for doc in docs:
             key = str(doc.get("feature"))
             feature = manifest.features.get(key)
             label = getattr(feature, "label", "") or key
@@ -1693,11 +1887,13 @@ async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
             if target is None:
                 labels.append(label)
                 continue
-            if _target_gone(guild, target):
+            if _record_target_gone(guild, feature, doc, target):
+                continue
+            if current.get(key) is not None and target not in current[key]:
                 continue
             labels.append(label)
             targets.setdefault(label, [])
-            named = _target_label(guild, target)
+            named = _incident_target_label(guild, feature, target, names)
             if named not in targets[label]:
                 targets[label].append(named)
     except Exception:
@@ -1711,7 +1907,7 @@ async def needs_attention_text(guild: discord.Guild) -> Optional[str]:
         named = targets.get(label)
         if not named:
             return f"**{label}**"
-        return f"**{label}** ({', '.join(named)})"
+        return f"**{label}** ({_name_list(named)})"
 
     names = ", ".join(_entry(label) for label in labels)
     where = "Open it below" if len(labels) == 1 else "Open each one below"

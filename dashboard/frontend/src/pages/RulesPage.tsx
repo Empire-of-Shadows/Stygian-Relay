@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type CSSProperties } from "react";
-import { Link, useParams } from "react-router-dom";
+import { Link, useLocation, useNavigate, useParams } from "react-router-dom";
 import { api } from "../api/client";
 import type { Channel, GuildOverview, Rule } from "../api/types";
 import { formatError } from "../_engine/api/formatError";
@@ -11,6 +11,12 @@ import { AdminNav, useAdminHref } from "../components/AdminNav";
 import SignalStrip, { type Signal } from "../_engine/components/overview/SignalStrip";
 import { KeyValue, Rule as Divider, Tile } from "../_engine/components/overview/Tile";
 import { formatCount, formatDate, formatRelative } from "../_engine/format";
+import { asPermissionDetail } from "../_engine/api/permissions";
+import type { PermissionDetail, PermissionIncidentsResponse } from "../_engine/api/permissions";
+import { usePermissionIncidents } from "../_engine/components/permissions/PermissionIncidents";
+import { PermissionProblem } from "../_engine/components/permissions/PermissionProblem";
+import type { ChannelNames } from "../_engine/components/permissions/PermissionProblem";
+import { RuleFailures } from "../components/rules/RuleFailures";
 import { activeRulesText } from "../components/overview/format";
 
 /*
@@ -30,6 +36,15 @@ import { activeRulesText } from "../components/overview/format";
  * "not counted" rather than a zero that would read as "carried nothing".
  */
 
+/** A rule that was just switched on, and what it still lacks. The editor hands one over in
+ *  the navigation state when its save resumed the rule. */
+export interface ResumedRule {
+  guildId: string;
+  ruleId: string;
+  name: string;
+  detail: PermissionDetail;
+}
+
 export function RulesPage() {
   const { guildId } = useParams<{ guildId: string }>();
   const { guilds } = useGuilds();
@@ -45,6 +60,18 @@ export function RulesPage() {
   // Rules switched on beyond what premium allows right now: the page-level notice. Each
   // rule carries its own (rule.premium_notice).
   const [premiumNotice, setPremiumNotice] = useState<string | null>(null);
+  // What Discord refused the bot for a rule, shown on that rule's card.
+  const [incidents, setIncidents, refreshIncidents] = usePermissionIncidents(guildId ?? "");
+  const location = useLocation();
+  const [resumed, setResumed] = useState<ResumedRule | null>(
+    () => (location.state as { resumed?: ResumedRule } | null)?.resumed ?? null,
+  );
+  const navigate = useNavigate();
+  useEffect(() => {
+    // Read once: a reload of this page must not say it again.
+    if (location.state) navigate({ pathname: location.pathname, search: location.search }, { replace: true, state: null });
+  }, [location, navigate]);
+  const channelNames = useMemo(() => Object.fromEntries(channels), [channels]);
 
   /** Re-read the list after a pause, resume or delete: which rules are beyond the cap
    *  depends on every other rule, so one change can clear or move another's notice. */
@@ -101,6 +128,12 @@ export function RulesPage() {
     setError(null);
     try {
       const res = await api.toggleRule(guildId, rule.rule_id);
+      // The rule is on either way; what it still lacks is said at once.
+      const detail = asPermissionDetail(res.permission_warnings);
+      setResumed((prev) => {
+        if (detail) return { guildId, ruleId: rule.rule_id, name: rule.rule_name, detail };
+        return prev?.ruleId === rule.rule_id ? null : prev;
+      });
       setRules((prev) =>
         prev?.map((r) => r.rule_id === rule.rule_id ? { ...r, is_active: res.is_active } : r) ?? null
       );
@@ -120,7 +153,9 @@ export function RulesPage() {
     try {
       await api.deleteRule(guildId, rule.rule_id);
       setRules((prev) => prev?.filter((r) => r.rule_id !== rule.rule_id) ?? null);
+      setResumed((prev) => (prev?.ruleId === rule.rule_id ? null : prev));
       refreshRules();
+      void refreshIncidents();
     } catch (e) {
       setError(formatError(e));
     } finally {
@@ -183,6 +218,20 @@ export function RulesPage() {
 
       {error && <Alert kind="danger">{error}</Alert>}
       {premiumNotice && <Alert kind="warning">{premiumNotice}</Alert>}
+      {resumed && resumed.guildId === guildId && (
+        <PermissionProblem
+          key={resumed.ruleId}
+          detail={{ ...resumed.detail, message: `"${resumed.name}": ${resumed.detail.message}` }}
+          guildId={guildId}
+          load={() => api.rulePermissions(guildId, resumed.ruleId)}
+          done={(r) => !asPermissionDetail(r.permission_warnings)?.grant_url}
+          onValue={(r) => {
+            const detail = asPermissionDetail(r.permission_warnings);
+            setResumed((prev) => (prev && detail ? { ...prev, detail } : null));
+          }}
+          channelNames={channelNames}
+        />
+      )}
 
       {rules === null && !error && (
         <div className="ov-grid" role="status" aria-busy="true">
@@ -236,6 +285,9 @@ export function RulesPage() {
                   busyDelete={deleting === rule.rule_id}
                   onToggle={() => handleToggle(rule)}
                   onDelete={() => setPendingDelete(rule)}
+                  incidents={incidents}
+                  onIncidents={setIncidents}
+                  channelNames={channelNames}
                 />
               ))}
             </div>
@@ -306,6 +358,9 @@ function RuleCard({
   busyDelete,
   onToggle,
   onDelete,
+  incidents,
+  onIncidents,
+  channelNames,
 }: {
   rule: Rule;
   guildId: string;
@@ -317,6 +372,10 @@ function RuleCard({
   busyDelete: boolean;
   onToggle: () => void;
   onDelete: () => void;
+  /** Every open failure of the server; the card shows its own rule's. */
+  incidents: PermissionIncidentsResponse | null;
+  onIncidents: (next: PermissionIncidentsResponse | null) => void;
+  channelNames: ChannelNames;
 }) {
   const adminHref = useAdminHref();
   const crossServer =
@@ -382,6 +441,14 @@ function RuleCard({
           <span className="ov-chip ov-chip--warn">Premium</span> {rule.premium_notice}
         </p>
       )}
+
+      <RuleFailures
+        guildId={guildId}
+        ruleId={rule.rule_id}
+        incidents={incidents}
+        onIncidents={onIncidents}
+        channelNames={channelNames}
+      />
 
       <div className="admin-actions" style={{ marginTop: "auto" }}>
         <Link

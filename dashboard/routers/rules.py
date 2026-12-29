@@ -27,10 +27,11 @@ def _validate_snowflake(v: str | None) -> str | None:
     return v
 
 from dashboard import db
-from dashboard._engine.discord_cache import discord_cache, missing_permissions, permission_label
+from dashboard._engine.discord_cache import discord_cache
 from dashboard.auth.dependencies import get_current_user, require_panel_access
 from dashboard.routers.dashboard import _fetch_bot_guild_ids
-from dashboard.services import audit, rule_service
+from dashboard.services import audit, rule_permissions, rule_service
+from storage.settings.permissions import FORWARDING_DESTINATION, FORWARDING_SOURCE
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["rules"])
@@ -178,11 +179,6 @@ class UpdateRuleRequest(BaseModel):
     )(_validate_snowflake)
 
 
-#: What the forwarder needs where it watches, and where it posts. The same sets the Discord
-#: wizard checks (admin/settings/forwarding_actions.py).
-SOURCE_PERMS = ["view_channel", "read_message_history"]
-DESTINATION_PERMS = ["send_messages", "attach_files", "embed_links", "read_message_history"]
-
 #: The channel kinds the Discord wizard offers for both ends of a rule: text and
 #: announcement channels (``_TEXTLIKE_TYPES`` in admin/settings/forwarding_actions.py).
 RULE_CHANNEL_TYPES = (0, 5)
@@ -198,10 +194,6 @@ _DEST_CHANNEL_LIST_UNREADABLE = (
 _ROLE_LIST_UNREADABLE = (
     "Could not check that role against this server's role list. Try again in a moment."
 )
-
-
-def _labels(names: list[str]) -> str:
-    return ", ".join(permission_label(n, "channel") for n in names)
 
 
 async def _refuse_foreign_channel(guild_id: str, channel_id: int, what: str) -> None:
@@ -322,29 +314,13 @@ async def _validate_route(
                 detail="That destination channel ID is not a text channel in the destination server.",
             )
 
-    if check_source:
-        missing = missing_permissions(
-            await discord_cache.bot_channel_permissions(gid, str(source_id)), SOURCE_PERMS,
-        )
-        if missing:
-            raise HTTPException(
-                status_code=422,
-                detail=f"The bot is missing permissions in the channel to watch: {_labels(missing)}. "
-                       f"It needs View Channel and Read Message History there, or the rule "
-                       f"forwards nothing.",
-            )
-
-    if check_destination:
-        missing = missing_permissions(
-            await discord_cache.bot_channel_permissions(dgid, str(destination_id)), DESTINATION_PERMS,
-        )
-        if missing:
-            raise HTTPException(
-                status_code=422,
-                detail=f"The bot is missing permissions in the destination channel: {_labels(missing)}. "
-                       f"It needs Send Messages, Attach Files, Embed Links and Read Message "
-                       f"History there.",
-            )
+    # What the bot needs in both channels, from the permission manifest, in one answer.
+    await rule_permissions.refuse_unusable_channels(
+        gid,
+        source_id=source_id if check_source else None,
+        destination_id=destination_id if check_destination else None,
+        destination_guild_id=dgid,
+    )
 
 
 def _settings_updates(body: CreateRuleRequest | UpdateRuleRequest) -> dict[str, Any]:
@@ -474,6 +450,16 @@ async def get_rule(guild_id: str, rule_id: str, session: dict = Depends(get_curr
     return rule
 
 
+@router.get("/guilds/{guild_id}/rules/{rule_id}/permissions")
+async def get_rule_permissions(guild_id: str, rule_id: str, session: dict = Depends(get_current_user)):
+    """What this rule still lacks right now, for the Grant permissions button to check again."""
+    await require_panel_access(session, guild_id)
+    rule = await rule_service.get_rule(guild_id, rule_id)
+    if rule is None:
+        raise HTTPException(status_code=404, detail="Rule not found.")
+    return {"permission_warnings": await rule_permissions.running_rule_warnings(guild_id, rule)}
+
+
 @router.put("/guilds/{guild_id}/rules/{rule_id}")
 async def update_rule(
     guild_id: str,
@@ -486,6 +472,9 @@ async def update_rule(
     _validate_lengths(body)
 
     stored_name = None
+    # The sides of the rule this save points at another channel: what Discord refused in the
+    # old one no longer matters.
+    moved: list[str] = []
     if (
         body.source_channel_id is not None
         or body.destination_channel_id is not None
@@ -502,13 +491,19 @@ async def update_rule(
         new_dest = body.destination_channel_id or old_dest
         # The editor sends no destination server for a same-server rule.
         new_dest_guild = body.destination_guild_id or str(guild_id)
+        source_changed = new_source != old_source
+        destination_changed = new_dest != old_dest or new_dest_guild != old_dest_guild
+        if source_changed:
+            moved.append(FORWARDING_SOURCE.key)
+        if destination_changed:
+            moved.append(FORWARDING_DESTINATION.key)
         await _validate_route(
             guild_id,
             source_id=int(new_source),
             destination_id=int(new_dest),
             destination_guild_id=new_dest_guild,
-            check_source=new_source != old_source,
-            check_destination=(new_dest != old_dest or new_dest_guild != old_dest_guild),
+            check_source=source_changed,
+            check_destination=destination_changed,
         )
 
     if body.author_filters is not None:
@@ -546,11 +541,19 @@ async def update_rule(
     if not updates:
         raise HTTPException(status_code=400, detail="No fields to update.")
 
+    # Whether this save switches a paused rule on, which is a resume like the list's button.
+    resumed = False
+    if body.is_active:
+        stored = await rule_service.get_rule(guild_id, rule_id)
+        resumed = stored is not None and not stored.get("is_active")
+
     verdict = await rule_service.update_rule(guild_id, rule_id, updates)
     if verdict == "limit_reached":
         raise HTTPException(status_code=429, detail="Active rule limit reached for this guild.")
     if verdict != "ok":
         raise HTTPException(status_code=404, detail="Rule not found or no changes made.")
+    if moved:
+        await rule_permissions.close_rule_failures(guild_id, rule_id, moved)
 
     # Field names, not values: a payload carrying every keyword and channel id of every
     # edit would make the history unreadable and duplicate data that lives on the rule.
@@ -565,7 +568,12 @@ async def update_rule(
             "fields": sorted(updates.keys()),
         },
     )
-    return {"ok": True}
+    answer: dict[str, Any] = {"ok": True}
+    if resumed:
+        answer["permission_warnings"] = await rule_permissions.running_rule_warnings(
+            guild_id, await rule_service.get_rule(guild_id, rule_id),
+        )
+    return answer
 
 
 @router.delete("/guilds/{guild_id}/rules/{rule_id}", status_code=204)
@@ -583,6 +591,7 @@ async def delete_rule(
     ok = await rule_service.delete_rule(guild_id, rule_id)
     if not ok:
         raise HTTPException(status_code=404, detail="Rule not found.")
+    await rule_permissions.close_rule_failures(guild_id, rule_id)
     await audit.record(
         session,
         category="rules",
@@ -624,4 +633,7 @@ async def toggle_rule(
             "is_active": new_state,
         },
     )
-    return {"is_active": new_state}
+    # Resuming is never refused for a permission; what the rule still lacks is said at once.
+    # Pausing leaves its open failure in place: the permission is still missing.
+    warnings = await rule_permissions.running_rule_warnings(guild_id, existing) if new_state else None
+    return {"is_active": new_state, "permission_warnings": warnings}

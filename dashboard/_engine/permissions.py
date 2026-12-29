@@ -1037,11 +1037,50 @@ def _record_target(record: Mapping[str, Any]) -> Optional[str]:
     return text or None
 
 
+def _failed_elsewhere(record: Mapping[str, Any], gid: str) -> bool:
+    """True for a record about ANOTHER server's permissions (``failed_in``, 2026-12-29:
+    a call made there on this server's behalf), which this server's grant cannot fix."""
+    origin = str(record.get("failed_in") or "").strip()
+    return bool(origin) and origin != gid
+
+
+def _custom_targets(manifest: Optional[Manifest], key: str) -> bool:
+    """True when ``key``'s targets are the bot's own things, not roles or channels
+    (``Feature.target_kind`` "custom", 2026-12-29)."""
+    try:
+        return manifest is not None and bool(manifest.has_custom_targets(key))
+    except Exception:
+        return False
+
+
+#: The longest name a bot-supplied target name is sent with.
+_MAX_TARGET_NAME = 100
+
+
+async def _custom_target_names(reader: Optional[Callable[[str, List[str]], Awaitable[Any]]],
+                               gid: str, targets: Iterable[str]) -> Dict[str, str]:
+    """``reader``'s names of the bot's own targets, plain text on one line, at most
+    ``_MAX_TARGET_NAME`` characters. Empty with no targets, without a reader or when it
+    fails (logged by type)."""
+    wanted = list(dict.fromkeys(targets))
+    if reader is None or not wanted:
+        return {}
+    try:
+        found = dict(await reader(gid, wanted) or {})
+        named = {str(k).strip(): " ".join(v.split()) for k, v in found.items() if isinstance(v, str)}
+    except Exception as exc:
+        logger.warning("Target names unreadable (%s) guild=%s", type(exc).__name__, gid)
+        return {}
+    return {t: n if len(n) <= _MAX_TARGET_NAME else n[:_MAX_TARGET_NAME - 3] + "..."
+            for t, n in named.items() if n}
+
+
 def make_permission_router(*, guild_admin: Callable[..., Any],
                            incidents_collection: Callable[[], Any],
                            manifest_getter: Callable[[], Manifest],
                            record_grant_urls: bool = False,
                            present_targets: Optional[Callable[[str, str], Awaitable[Any]]] = None,
+                           target_names: Optional[Callable[[str, List[str]], Awaitable[Any]]] = None,
                            ) -> APIRouter:
     """``GET /guilds/{guild_id}/permission-incidents``, gated by the bot's admin READ gate.
 
@@ -1080,7 +1119,19 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
     has (the role buttons of the stored guide or board). A target's record whose target is
     not among them is LEFT OUT of the answer (never deleted: the route only reads), asked
     once per feature per request and only when such a record is there. None, or a reader
-    that fails (logged by type), leaves every record in."""
+    that fails (logged by type), leaves every record in.
+
+    A record of a feature whose targets are the bot's own things (``Feature.target_kind``
+    "custom", 2026-12-29) also carries ``target_kind`` "custom", and its ``target_name``
+    comes from ``target_names``: an async ``(guild_id, targets) -> {target: name}``, asked
+    once per request with every such target and only when there is one. The name is sent as
+    plain text (the page draws it as text, never as markdown or HTML); None for a target it
+    does not name, without the reader, or when it fails (logged by type). Such a target is
+    never looked up among the server's roles.
+
+    A record about another server's permissions (``failed_in``, 2026-12-29) is never
+    ``fixable_by_grant`` and adds nothing to any ``grant_url``: this server's grant would
+    not fix it. Its text names the server it is about."""
     router = APIRouter(tags=["permissions"])
 
     @router.get("/guilds/{guild_id}/permission-incidents")
@@ -1100,7 +1151,12 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
 
         # A target's record (a per-target feature, 2026-12-21) names its role, read from
         # the same role list the bot's permissions come from (no extra request).
-        targeted = any(isinstance(r, Mapping) and _record_target(r) is not None for r in records)
+        # The bot's own targets (2026-12-29) are no roles: the bot names them.
+        aims = [(str(r.get("feature") or ""), _record_target(r))
+                for r in records if isinstance(r, Mapping)]
+        own = [aim for key, aim in aims if aim is not None and _custom_targets(manifest, key)]
+        own_names = await _custom_target_names(target_names, gid, own)
+        targeted = any(aim is not None and not _custom_targets(manifest, key) for key, aim in aims)
         facts = await dashboard_facts(gid, need_roles=targeted, need_channels=False)
         client_id: Optional[str] = None
         if record_grant_urls and records and facts.self_role is not None:
@@ -1127,7 +1183,7 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
                 if present[key] is not None and aimed not in present[key]:
                     continue
             missing = _names(record.get("missing"))
-            still = _lacking_now(facts.server, missing)
+            still = [] if _failed_elsewhere(record, gid) else _lacking_now(facts.server, missing)
             lacking += still
             entry = {
                 "feature": key,
@@ -1143,7 +1199,11 @@ def make_permission_router(*, guild_admin: Callable[..., Any],
                 entry["grant_url"] = (grant_url(client_id, gid, facts.self_role, still)
                                       if still and client_id else None)
             target = _record_target(record)
-            if target is not None:
+            if target is not None and _custom_targets(manifest, key):
+                entry["target"] = target
+                entry["target_name"] = own_names.get(target)
+                entry["target_kind"] = "custom"
+            elif target is not None:
                 role = facts.roles.get(target) if facts.roles_known else None
                 entry["target"] = target
                 entry["target_name"] = role.name if role is not None else None

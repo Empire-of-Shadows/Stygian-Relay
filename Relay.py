@@ -42,6 +42,7 @@ from startup.phases import log_startup_summary, startup_phase
 from storage.log import setup_application_logging
 from logger.error_reporter import ErrorReporter, ReportingHandler
 from status.idle import restore_presence, rotate_status
+from storage.permissions.guard import drain_incidents
 from storage.settings.collections import db_manager
 from health_endpoint import initialize_health_server, status_verdict, stop_health_server
 from status_push import start_status_push, stop_status_push
@@ -171,7 +172,8 @@ bot.event(on_ready)
 
 
 async def shutdown_handler():
-    """Graceful shutdown: status push → health → error notifier → bot → database.
+    """Graceful shutdown: status push → health → error notifier → bot → pending
+    permission records → database.
 
     The bot closes BEFORE the database: ``bot.close()`` runs every cog_unload hook
     (the usage counts' final flush among them), and those still write.
@@ -206,6 +208,13 @@ async def shutdown_handler():
             logger.info("✅ Bot connection closed")
     except Exception as shutdown_error:
         logger.error(f"❌ Error during bot shutdown: {shutdown_error}")
+
+    # The forwarder records a refused copy in the background, so those writes may still be
+    # running. After the bot (nothing adds more), before the database closes.
+    try:
+        await drain_incidents(timeout=5)
+    except Exception as e:
+        logger.error(f"❌ Error finishing permission records: {e}")
 
     try:
         logger.info("🔄 Closing database connections...")

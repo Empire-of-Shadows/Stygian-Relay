@@ -11,6 +11,17 @@ from storage.settings.pending_purges import (
     PendingPurgeStore,
     valid_guild_id,
 )
+from storage.permissions.guard import clear_setting_incidents, drain_incidents
+from storage.settings.incidents import (
+    INCIDENTS_COLLECTION_KEY,
+    close_rule_incidents,
+    get_incidents,
+)
+from storage.settings.permissions import (
+    FORWARDING_DESTINATION,
+    FORWARDING_SOURCE,
+    LOG_CHANNEL_SETTING,
+)
 from storage.settings.production_app import owns_stored_data
 from storage.bot_specific.relay import guild_manager, audit_log
 
@@ -170,6 +181,13 @@ async def _switch_rule_off(settings: dict, rule: dict, reason: str, details: dic
         "rules", str(settings.get("guild_id")), "system", "auto_deactivate_rule",
         {"rule_id": rule_id, "rule_name": rule.get("rule_name") or "", "reason": reason, **details},
     )
+    if reason == CHANNEL_DELETED:
+        # A permission missing in a channel that is gone can never be granted.
+        gone = str(details.get("channel_id"))
+        sides = [feature.key for path, feature in (("source_channel_id", FORWARDING_SOURCE),
+                                                   ("destination_channel_id", FORWARDING_DESTINATION))
+                 if str(rule.get(path)) == gone]
+        await close_rule_incidents(settings.get("guild_id"), rule_id, sides)
     cog = bot.get_cog("Forwarding")
     if cog is not None:
         from commands.help.help_content import DASHBOARD_URL
@@ -201,6 +219,7 @@ async def _clear_log_channel(guild_id: str, channel_id: str) -> None:
         "auto_clear_log_channel",
         {"prior_channel_id": channel_id, "reason": "channel deleted"}
     )
+    await clear_setting_incidents(guild_id, LOG_CHANNEL_SETTING, channel_id, None)
 
 
 @bot.event
@@ -348,7 +367,8 @@ async def purge_guild_data(guild_id: str, guild_name: str = "", *,
     channel, manager role, the premium-lapse record) and ``user_permissions``
     (``guild_manager.remove_guild_data``), the server's unwritten usage counts, its
     ``usage_daily`` rows and ``guild_directory`` record, its ``daily_counters`` and
-    ``runtime_state`` entries, and the forwarder's in-memory counters for it. Kept, by
+    ``runtime_state`` entries, its open permission failures and those other servers hold
+    about it, and the forwarder's in-memory counters for it. Kept, by
     policy: delivery records (``message_logs``, 90-day TTL), blocked-message counters
     (``denial_counters``, 90-day TTL), audit entries (``audit_logs``, 365-day TTL), premium
     status and entitlement records (a record of a purchase), and members' own privacy
@@ -439,6 +459,11 @@ async def purge_guild_data(guild_id: str, guild_name: str = "", *,
             complete = False
             logger.error(f"❌ Error removing {key} for guild {gid}: {type(e).__name__}")
 
+    if _back():
+        return False
+    if not await remove_permission_records(gid):
+        complete = False
+
     _forget_guild_in_memory(int(gid))
 
     if not complete:
@@ -473,6 +498,28 @@ async def _keep_for_retry(guild_id: str) -> None:
         logger.warning(f"⚠️ Data purge of guild {guild_id} did not finish; the hourly sweep retries it")
     except Exception as e:
         logger.error(f"❌ Could not record the unfinished data purge of guild {guild_id}: {type(e).__name__}")
+
+
+async def remove_permission_records(guild_id: str) -> bool:
+    """Delete a departed server's open permission failures, and the ones other servers'
+    rules hold about it (they name it and its channel). The store logs a failed delete and
+    answers 0 like "nothing there", so what is left is looked up. True when none is.
+
+    Failures still being written are waited for first, or they would land after the delete. A
+    write the wait had to give up on may still land, so the purge is then not finished."""
+    try:
+        given_up = await drain_incidents(timeout=5)
+        store = get_incidents()
+        await store.forget_guild(guild_id)
+        await store.forget_failures_in(guild_id)
+        left = await db_manager.get_collection_manager(INCIDENTS_COLLECTION_KEY).collection.find_one(
+            {"$or": [{"guild_id": guild_id}, {"failed_in": guild_id}]}, {"_id": 1})
+    except Exception as e:
+        logger.error(f"❌ Error removing permission records for guild {guild_id}: {type(e).__name__}")
+        return False
+    if left is not None:
+        logger.warning(f"⚠️ Permission records about guild {guild_id} are still stored after the delete")
+    return left is None and not given_up
 
 
 async def remove_usage_records(guild_id: str) -> bool:

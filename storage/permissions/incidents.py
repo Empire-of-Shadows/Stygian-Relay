@@ -40,7 +40,19 @@ Document (one per server and feature):
                                feature has its own record, closed on its own. A record
                                without it is the feature's one record, as before. No
                                index changes: ``_id`` is unique per record either way,
-                               and ``guild_id_1`` still serves every read
+                               and ``guild_id_1`` still serves every read. For a
+                               feature with ``target_kind="custom"`` (2026-12-29) it is
+                               the bot's own id (a rule's UUID), not a role or channel
+    failed_in   str            (2026-12-29, only on a record kept for ANOTHER server's
+                               failure: the guard's ``record_guild=``) the id of the
+                               server whose permissions refused the call, when that is not
+                               ``guild_id``. ``guild_id`` is the server that owns the work
+                               (a forwarding rule's), and the only one that is shown it.
+                               A reader looking at ``guild_id``'s permissions can neither
+                               judge nor fix it, so it is never closed by a re-check and
+                               offers no grant link, and its ``server_scope`` is always
+                               False. It closes when the call next works, when its target
+                               is gone, or on an explicit clear. No member data
     removal_of  str            (2026-12-21, only on a record a refused role REMOVAL
                                opened) the id of the role being taken away. A later
                                successful removal of that role closes the record; a
@@ -55,7 +67,8 @@ Document (one per server and feature):
 The engine ``CollectionManager.update_one`` also stamps ``updated_at``.
 
 No TTL: an incident lives until the call works again or the feature is switched off (the
-caller clears it then). A departed server's incidents go with ``forget_guild``.
+caller clears it then). A departed server's incidents go with ``forget_guild``,
+and those other servers hold about it (``failed_in``) with ``forget_failures_in``.
 
 Registry entry for a bot that wires it (``storage/settings/collections.py``)::
 
@@ -125,9 +138,9 @@ class PermissionIncidents:
         self._collection = collection
         self.throttle_seconds = throttle_seconds
         self._clock = clock or time.time
-        # key -> ((missing, text, server_scope), written at) of this process's last
-        # successful record write.
-        self._written: Dict[str, Tuple[Tuple[Tuple[str, ...], str, bool], float]] = {}
+        # key -> ((missing, text, server_scope, removal_of, failed_in), written at) of this
+        # process's last successful record write.
+        self._written: Dict[str, Tuple[tuple, float]] = {}
         # key -> failures seen since that write and not yet counted in the document.
         self._unwritten: Dict[str, int] = {}
         # key -> _OPEN or _CLOSED, as far as this process knows. Absent: not seen yet.
@@ -150,7 +163,8 @@ class PermissionIncidents:
 
     async def record(self, guild_id: Any, feature: str, missing: Iterable[str] = (),
                      where: str = "", text: str = "", server_scope: bool = False,
-                     target: Any = None, removal_of: Any = None) -> bool:
+                     target: Any = None, removal_of: Any = None,
+                     failed_in: Any = None) -> bool:
         """Record a failure of ``feature`` in one server. ``text`` is what the admin reads
         (the refusal text); ``server_scope`` whether a server-wide grant alone fixes it
         (the module docstring); ``target`` (2026-12-21) the target of a ``per_target``
@@ -159,6 +173,11 @@ class PermissionIncidents:
         away, stored as ``removal_of`` so a later successful removal of that role closes
         it (``clear(..., removal_of=)``); any other record unsets the field, so a record
         an ADD opened is never closed by a removal.
+        ``failed_in`` (2026-12-29): the server whose permissions refused the call, for a
+        record kept under another server (the module docstring). Given and different from
+        ``guild_id`` it is stored and ``server_scope`` is stored False; given and the same
+        it unsets a mark an earlier failure left; None (the default) writes what was always
+        written, so a caller that uses it for a feature passes it on every record of it.
         Returns True when it was written (False: throttled, bad input, or the write
         failed and was logged)."""
         parts = self._key_parts(guild_id, feature)
@@ -172,9 +191,12 @@ class PermissionIncidents:
         except Exception:
             names = ()
         body = str(text or "")[:MAX_TEXT_LENGTH]
-        scope = server_scope is True
+        origin = _target_part(failed_in)
+        elsewhere = origin if origin != gid else None
+        # What another server lacks says nothing about this one (2026-12-29).
+        scope = server_scope is True and elsewhere is None
         removed = _target_part(removal_of)
-        identity = (names, body, scope, removed)
+        identity = (names, body, scope, removed, elsewhere)
         now = self._clock()
         last = self._written.get(key)
         if (last is not None and last[0] == identity and self._state.get(key) == _OPEN
@@ -202,6 +224,10 @@ class PermissionIncidents:
         else:
             # Opened by anything but a removal: a removal's success must not close it.
             update["$unset"] = {"removal_of": ""}
+        if elsewhere is not None:
+            update["$set"]["failed_in"] = elsewhere
+        elif origin is not None:
+            update.setdefault("$unset", {})["failed_in"] = ""
         try:
             await self._collection.update_one({"_id": key}, update, upsert=True)
         except Exception as exc:
@@ -363,6 +389,24 @@ class PermissionIncidents:
             return int(await self._collection.delete_many({"guild_id": gid}) or 0)
         except Exception as exc:
             logger.warning(f"Permission incidents not deleted ({type(exc).__name__}) guild={gid}")
+            return 0
+
+    async def forget_failures_in(self, guild_id: Any) -> int:
+        """Delete every record OTHER servers hold about a failure in this one (``failed_in``,
+        2026-12-29), for a server the bot left: they name it and its channel. What this
+        process remembers of them goes too, so the next failure is written at once. Returns
+        how many documents were deleted (0 on an error, logged)."""
+        gid = _target_part(guild_id)
+        if gid is None:
+            return 0
+        for key in [k for k, (identity, _at) in self._written.items() if identity[-1] == gid]:
+            for table in (self._written, self._unwritten, self._state, self._removal,
+                          self._removal_checked):
+                table.pop(key, None)
+        try:
+            return int(await self._collection.delete_many({"failed_in": gid}) or 0)
+        except Exception as exc:
+            logger.warning(f"Permission incidents not deleted ({type(exc).__name__}) failed_in={gid}")
             return 0
 
 

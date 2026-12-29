@@ -32,6 +32,12 @@ import { NumberField } from "../_engine/components/settings/number";
 import { KeyValue, Rule as Divider } from "../_engine/components/overview/Tile";
 import { formatCount } from "../_engine/format";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
+import { asPermissionDetail } from "../_engine/api/permissions";
+import { usePermissionIncidents } from "../_engine/components/permissions/PermissionIncidents";
+import { PermissionProblem } from "../_engine/components/permissions/PermissionProblem";
+import { useRefusedSave } from "../_engine/hooks/useRefusedSave";
+import { RuleFailures } from "../components/rules/RuleFailures";
+import type { ResumedRule } from "./RulesPage";
 
 /*
  * The rule editor.
@@ -270,21 +276,49 @@ export function RuleEditorPage() {
   }, [loading, loadedJson, bodyJson]);
   useUnsavedGuard(loadedJson !== null && bodyJson !== loadedJson);
 
+  // What Discord refused the bot for this rule while it ran.
+  const [incidents, setIncidents] = usePermissionIncidents(guildId ?? "", !isNew);
+  const channelNames = useMemo(
+    () => Object.fromEntries(channels.map((c) => [c.id, c.name])),
+    [channels],
+  );
+
+  /** Send one save. Answers what a rule this save switched on still lacks. */
+  async function sendRule(json: string): Promise<unknown> {
+    const sent = JSON.parse(json) as RuleWriteBody;
+    if (isNew) {
+      await api.createRule(guildId!, sent);
+      return null;
+    }
+    return (await api.updateRule(guildId!, ruleId!, sent)).permission_warnings;
+  }
+
+  function finishSave(json: string, warnings: unknown) {
+    setLoadedJson(json);
+    const detail = asPermissionDetail(warnings);
+    const resumed: ResumedRule | null =
+      detail && guildId && ruleId ? { guildId, ruleId, name: ruleName.trim(), detail } : null;
+    navigate(adminHref(`/settings/guilds/${guildId}/rules`), resumed ? { state: { resumed } } : undefined);
+  }
+
+  // A save refused because the bot lacks a permission. Its Grant button sends exactly the
+  // same save again, only while the form still holds it.
+  const refused = useRefusedSave<{ json: string }, unknown>({
+    unchanged: (r) => r.json === bodyJson,
+    send: (r) => sendRule(r.json),
+    same: (a, b) => a.json === b.json,
+  });
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     if (!guildId || !canSave) return;
     setSaving(true);
     setError(null);
+    refused.clear();
     try {
-      if (isNew) {
-        await api.createRule(guildId, body);
-      } else {
-        await api.updateRule(guildId, ruleId!, body);
-      }
-      setLoadedJson(bodyJson);
-      navigate(adminHref(`/settings/guilds/${guildId}/rules`));
+      finishSave(bodyJson, await sendRule(bodyJson));
     } catch (e) {
-      setError(formatError(e));
+      if (!refused.refuse(e, { json: bodyJson })) setError(formatError(e));
     } finally {
       setSaving(false);
     }
@@ -331,6 +365,15 @@ export function RuleEditorPage() {
       </div>
 
       {error && <Alert kind="danger">{error}</Alert>}
+      {!isNew && ruleId && (
+        <RuleFailures
+          guildId={guildId}
+          ruleId={ruleId}
+          incidents={incidents}
+          onIncidents={setIncidents}
+          channelNames={channelNames}
+        />
+      )}
 
       <PickerStatusProvider value={{ channelsFailed, rolesFailed }}>
         <form className="set-layout" onSubmit={handleSubmit} style={{ gridTemplateColumns: "minmax(0, 1fr) 300px" }}>
@@ -584,6 +627,18 @@ export function RuleEditorPage() {
                 />
               </FRow>
             </Fieldset>
+
+            {refused.refusal && (
+              <PermissionProblem<unknown>
+                key={refused.refusal.json}
+                detail={refused.refusal.detail}
+                guildId={guildId}
+                load={refused.retry(refused.refusal)}
+                done={() => true}
+                onValue={(warnings) => finishSave(bodyJson, warnings)}
+                channelNames={channelNames}
+              />
+            )}
 
             <div className="savebar">
               <button type="submit" className="btn btn-primary" disabled={saving || !canSave}>

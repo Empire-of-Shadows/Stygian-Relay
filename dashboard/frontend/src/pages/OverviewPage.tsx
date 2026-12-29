@@ -6,6 +6,7 @@ import { formatError } from "../_engine/api/formatError";
 import { Alert } from "../_engine/components/Alert";
 import { DashHero } from "../_engine/components/DashHero";
 import SignalStrip from "../_engine/components/overview/SignalStrip";
+import { PermissionIncidents, usePermissionIncidents } from "../_engine/components/permissions/PermissionIncidents";
 import { fromOverview } from "../components/AdminNav";
 import { GuildNav } from "../components/GuildNav";
 import MemberRelayView from "../components/overview/MemberRelayView";
@@ -92,6 +93,10 @@ export function OverviewPage() {
   /** ...and the user can manage it, which is what the server overview needs. Asking for
    *  the overview without this earns a 403, since every guild route is admin-only. */
   const canShowOverview = relayPresent && guild?.panel_role === "admin";
+
+  // Rules and log posts Discord refused here, each with its Grant permissions button.
+  const [incidents, setIncidents] = usePermissionIncidents(guildId, canShowOverview);
+  const channelNames = useMemo(() => Object.fromEntries(channels), [channels]);
 
   useEffect(() => {
     if (!canShowOverview) {
@@ -231,6 +236,15 @@ export function OverviewPage() {
             </div>
           </section>
         </div>
+      )}
+
+      {canShowOverview && (
+        <PermissionIncidents
+          guildId={guildId}
+          incidents={incidents}
+          onIncidents={setIncidents}
+          channelNames={channelNames}
+        />
       )}
 
       {/* Member first: this is everyone's pane, admins included. An admin sees it above

@@ -17,6 +17,8 @@ import {
 import ContextColumn from "../components/settings/ContextColumn";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
+import { PermissionIncidents } from "../_engine/components/permissions/PermissionIncidents";
+import { PermissionSaveNotices, usePermissionSave } from "../_engine/components/permissions/PermissionSave";
 
 /*
  * Server settings.
@@ -180,6 +182,31 @@ function fieldDirty(field: DraftField, draft: Draft, saved: Draft): boolean {
   return draft[field] !== saved[field];
 }
 
+/** The wire patch for one rail entry - only the fields that changed. */
+function patchFor(item: RailItem, draft: Draft, saved: Draft): ConfigPatch {
+  const patch: ConfigPatch = {};
+  for (const field of item.fields) {
+    if (!fieldDirty(field, draft, saved)) continue;
+    if (field === "forwarding_enabled" || field === "notify_on_error") {
+      // Sent as a features patch, which the API expands to dotted
+      // `features.<switch>` writes - only the switches that changed.
+      patch.features = { ...(patch.features ?? {}), [field]: draft[field] };
+    } else if (field === "master_log_channel_id") {
+      patch.master_log_channel_id = draft.master_log_channel_id || null;
+    } else if (field === "manager_role_id") {
+      patch.manager_role_id = draft.manager_role_id || null;
+    } else if (field === "inbound_text") {
+      patch.inbound_allowed_guilds = parseGuildIds(draft.inbound_text);
+    }
+  }
+  return patch;
+}
+
+/** No section has permission warnings of its own to read; a refused save still shows here. */
+const NO_FEATURES: Record<Slug, readonly string[]> = {
+  forwarding: [], cross_server: [], logging: [], access: [],
+};
+
 /**
  * Options for a picker, guaranteeing the value already saved is one of them.
  *
@@ -284,6 +311,21 @@ export function ConfigPage() {
       RAIL_ITEMS.some((item) => item.fields.some((field) => fieldDirty(field, draft, saved))),
   );
 
+  // A save refused because the bot lacks a permission, with its Grant permissions button,
+  // and the notices Discord refused in the log channel.
+  const section = RAIL_ITEMS.find((item) => item.slug === slug) ?? RAIL_ITEMS[0];
+  const permission = usePermissionSave<Slug, ConfigPatch, { ok: boolean; permission_warnings?: unknown }>({
+    guildId: guildId ?? "",
+    slug,
+    features: NO_FEATURES,
+    draft: draft && saved ? patchFor(section, draft, saved) : null,
+    send: (patch) => api.saveConfig(guildId!, patch),
+  });
+  const channelNames = useMemo(
+    () => Object.fromEntries(channels.map((c) => [c.id, c.name])),
+    [channels],
+  );
+
   if (!guildId) return null;
 
   const hero = (
@@ -350,48 +392,37 @@ export function ConfigPage() {
     goTo(next);
   };
 
-  /** Build the wire patch for one rail entry - only the fields that changed. */
-  const patchFor = (item: RailItem): ConfigPatch => {
-    const patch: ConfigPatch = {};
-    for (const field of item.fields) {
-      if (!fieldDirty(field, draft, saved)) continue;
-      if (field === "forwarding_enabled" || field === "notify_on_error") {
-        // Sent as a features patch, which the API expands to dotted
-        // `features.<switch>` writes - only the switches that changed.
-        patch.features = { ...(patch.features ?? {}), [field]: draft[field] };
-      } else if (field === "master_log_channel_id") {
-        patch.master_log_channel_id = draft.master_log_channel_id || null;
-      } else if (field === "manager_role_id") {
-        patch.manager_role_id = draft.manager_role_id || null;
-      } else if (field === "inbound_text") {
-        patch.inbound_allowed_guilds = parseGuildIds(draft.inbound_text);
-      }
-    }
-    return patch;
+  /** After a save of one rail entry went through: read the stored config back. */
+  const finishSave = async (item: RailItem, result: { ok: boolean }) => {
+    permission.afterSave(item.slug, result);
+    const updated = await api.config(guildId);
+    const fresh = toDraft(updated);
+    setConfig(updated);
+    setSaved(fresh);
+    // Only the fields just saved take the server's version; unsaved edits in
+    // the other rail entries are left exactly as the admin typed them.
+    const picked = Object.fromEntries(
+      item.fields.map((field) => [field, fresh[field]]),
+    ) as Partial<Draft>;
+    setDraft((prev) => (prev ? { ...prev, ...picked } : fresh));
+    setMessage({ kind: "success", text: `Saved ${item.title.toLowerCase()}.` });
+    // The context column reads live state, so refresh it after a write.
+    api.overview(guildId).then(setOverview).catch(() => {});
   };
 
   const save = async (item: RailItem) => {
-    const patch = patchFor(item);
+    const patch = patchFor(item, draft, saved);
     if (Object.keys(patch).length === 0) return;
     setSavingSlug(item.slug);
     setMessage(null);
+    permission.clearProblem();
     try {
-      await api.saveConfig(guildId, patch);
-      const updated = await api.config(guildId);
-      const fresh = toDraft(updated);
-      setConfig(updated);
-      setSaved(fresh);
-      // Only the fields just saved take the server's version; unsaved edits in
-      // the other rail entries are left exactly as the admin typed them.
-      const picked = Object.fromEntries(
-        item.fields.map((field) => [field, fresh[field]]),
-      ) as Partial<Draft>;
-      setDraft((prev) => (prev ? { ...prev, ...picked } : fresh));
-      setMessage({ kind: "success", text: `Saved ${item.title.toLowerCase()}.` });
-      // The context column reads live state, so refresh it after a write.
-      api.overview(guildId).then(setOverview).catch(() => {});
+      await finishSave(item, await api.saveConfig(guildId, patch));
     } catch (e) {
-      setMessage({ kind: "danger", text: formatError(e, "Save failed.") });
+      // A missing bot permission is shown under the form, with its Grant button.
+      if (!permission.refuse(e, { slug: item.slug, patch })) {
+        setMessage({ kind: "danger", text: formatError(e, "Save failed.") });
+      }
     } finally {
       setSavingSlug(null);
     }
@@ -563,6 +594,25 @@ export function ConfigPage() {
                 </FRow>
               </Fieldset>
             )}
+
+            {slug === "logging" && (
+              <PermissionIncidents
+                guildId={guildId}
+                incidents={permission.incidents}
+                onIncidents={permission.setIncidents}
+                features={["log_channel"]}
+                channelNames={channelNames}
+              />
+            )}
+            <PermissionSaveNotices
+              save={permission}
+              onSaved={(refused, result) => {
+                const item = RAIL_ITEMS.find((i) => i.slug === refused.slug) ?? active;
+                finishSave(item, result).catch((e) =>
+                  setMessage({ kind: "danger", text: formatError(e, "Save failed.") }));
+              }}
+              channelNames={channelNames}
+            />
 
             <div className="savebar">
               <button

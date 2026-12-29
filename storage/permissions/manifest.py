@@ -28,9 +28,12 @@ from .bits import BASELINE, bits_of, is_known
 
 IdsMode = Literal["value", "keys", "values"]
 RoleUse = Literal["assign", "ping", "grant_access"]
+TargetKind = Literal["discord", "custom"]
 
 ID_MODES: frozenset[str] = frozenset({"value", "keys", "values"})
 ROLE_USES: frozenset[str] = frozenset({"assign", "ping", "grant_access"})
+#: What a ``per_target`` feature's targets are (``Feature.target_kind``).
+TARGET_KINDS: frozenset[str] = frozenset({"discord", "custom"})
 
 #: The stored values that mean "on" by default.
 DEFAULT_ON: tuple = (True, "true", "on", 1)
@@ -270,6 +273,15 @@ class Feature:
       record, and the panel shows each open target on its own. For a feature handing
       out roles that live in uploaded content rather than in settings (TheCodex's Info
       Board and Guide role buttons), where one role working says nothing about another.
+    - ``target_kind`` (2026-12-29; default "discord", the behaviour above: a target is the
+      id of a role or channel). "custom", only with ``per_target``: the targets are the
+      bot's OWN things, such as a forwarding rule, each named by any non-empty text id (a
+      UUID). A call names its target with ``target=`` (the ``role`` it acts on is never
+      taken for one); no reader looks the id up among the server's roles and channels, so
+      such a record is never closed because no role or channel has that id; and the name an
+      admin reads comes from the bot (the admin binding ``PERMISSION_TARGET_NAMES``, the
+      dashboard's ``make_permission_router(target_names=)``). ``PERMISSION_TARGETS`` and
+      ``clear_targets_except`` close the record of a target the bot no longer has.
     - ``required`` (2026-12-21): settings a switch needs before it may go on
       (``Required``), refused by ``evaluate_required``.
     - ``checked_by_switch`` (2026-12-21, default True: the older behaviour): False keeps
@@ -324,6 +336,7 @@ class Feature:
     recheck_closes: bool = True
     pending: tuple[Pending, ...] = ()
     on_while_set: tuple[str, ...] = ()
+    target_kind: TargetKind = "discord"
 
     def is_on(self, values: Mapping[str, Any]) -> bool:
         """True when every ``when`` switch is on in ``values`` (always, without switches)
@@ -442,6 +455,10 @@ class Manifest:
                     problems.append(f"{where} {name}: an empty or non-text path")
             if not isinstance(feature.per_target, bool):
                 problems.append(f"{where}: per_target must be True or False")
+            if feature.target_kind not in TARGET_KINDS:
+                problems.append(f"{where}: unknown target_kind {feature.target_kind!r}")
+            elif feature.target_kind == "custom" and feature.per_target is not True:
+                problems.append(f"{where}: target_kind 'custom' needs per_target=True")
             if not isinstance(feature.checked_by_switch, bool):
                 problems.append(f"{where}: checked_by_switch must be True or False")
             if not isinstance(feature.recheck_closes, bool):
@@ -642,6 +659,13 @@ class Manifest:
         (``Feature.per_target``); False for a key the manifest does not have."""
         feature = self.features.get(key) if isinstance(key, str) else None
         return bool(getattr(feature, "per_target", False))
+
+    def has_custom_targets(self, key: Any) -> bool:
+        """True when the feature filed under ``key`` keeps its incidents per target and its
+        targets are the bot's own things, not roles or channels (``Feature.target_kind``
+        "custom", 2026-12-29); False for a key the manifest does not have."""
+        feature = self.features.get(key) if isinstance(key, str) else None
+        return self.is_per_target(key) and getattr(feature, "target_kind", "discord") == "custom"
 
     # -- settings locked while a master switch is off (2026-12-22, round E1) -----------
 

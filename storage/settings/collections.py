@@ -203,6 +203,24 @@ COLLECTIONS["profile_art"] = CollectionConfig(
     ],
 )
 
+# Open permission failures (2026-12-29; the engine ``PermissionIncidents``, the bot's one store
+# is ``storage/settings/incidents.py``): a copy, a source channel read or a log channel notice
+# Discord refused, shown on the admin panel and the dashboard. One record per server and
+# feature, and per rule for the two forwarding features. ``guild_id`` (STRING) is the server
+# that owns the rule; ``failed_in`` the other server, when the failure was there. Names a
+# permission, a channel and a server, never a member. No TTL: a record goes when it works
+# again, when the rule or channel changes, or with either server's data. New, no migration.
+COLLECTIONS["permission_incidents"] = CollectionConfig(
+    name="PermissionIncidents",
+    database=RELAY_DB,
+    connection="primary",
+    indexes=[
+        IndexModel([("guild_id", 1)], name="incident_guild_id_idx"),
+        # Only cross-server failures carry the field; read when the bot leaves that server.
+        IndexModel([("failed_in", 1)], name="incident_failed_in_idx", sparse=True),
+    ],
+)
+
 
 class DatabaseManager(DatabaseManagerBase):
     """Relay's MongoDB manager: engine core + compat seam for the motor-era domain layer."""

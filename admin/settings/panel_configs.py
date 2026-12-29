@@ -13,12 +13,24 @@ from datetime import datetime, timezone
 import discord
 
 from storage.bot_specific.relay import guild_manager
+from storage.settings.permissions import (
+    FORWARDING_SWITCH,
+    LOG_CHANNEL,
+    LOG_CHANNEL_SETTING,
+    MANAGER_ROLE,
+    MANAGER_ROLE_SETTING,
+    RULE_FAILURE_FEATURES,
+)
 from utils.holiday_art import holiday_art_enabled, set_holiday_art_enabled
 
 from ..auth import manage_guild_pre_check
-from ..permission_checks import check_delegation_role
-from ..views.panel_engine import PanelNode
-from .forwarding_actions import make_forwarding_rules_node, premium_cap_notes
+from ..views.panel_engine import NOT_SET, PanelNode
+from .forwarding_actions import (
+    make_forwarding_rules_node,
+    premium_cap_notes,
+    rule_failure_notes,
+    rule_failures_line,
+)
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -41,22 +53,6 @@ async def _set_manager_role(guild_id: int, values: list) -> bool:
 
 async def _clear_manager_role(guild_id: int) -> bool:
     return await guild_manager.update_guild_settings(str(guild_id), {"manager_role_id": None})
-
-
-async def _validate_manager_role(guild: discord.Guild, values: list) -> str | None:
-    """Refuse @everyone and integration-managed roles as the Manager Role.
-
-    The role is a full delegation of admin access, so @everyone would make every member an
-    admin, and an integration role would hand that access to whoever the integration gives
-    it to (owner ruling 2026-11-21). The engine's delegation check (no hierarchy rule: the
-    bot never assigns this role) says why, in the panel's own words. The engine runs this
-    on a pick and after the inline Create button alike.
-    """
-    for rid in values:
-        ok, err = check_delegation_role(guild, int(rid))
-        if not ok:
-            return err
-    return None
 
 
 # ─── Core: log channel ───────────────────────────────────────────────────────
@@ -144,6 +140,18 @@ async def _get_inbound_allow(guild_id: int) -> list:
     return [", ".join(str(x) for x in ids)]
 
 
+async def _inbound_allow_summary(guild_id: int) -> str:
+    """The allowlist's line on Feature Toggles. A long list is counted, not printed: up to
+    2000 characters of IDs and the notices of failing rules would not fit one message. The
+    text box always shows the whole list."""
+    ids = [str(x) for x in await guild_manager.get_inbound_allowed(str(guild_id)) or []]
+    if not ids:
+        return NOT_SET
+    if len(ids) <= 5:
+        return ", ".join(ids)
+    return f"{', '.join(ids[:3])} and {len(ids) - 3} more"
+
+
 def _validate_inbound_allow(raw: str):
     raw = (raw or "").strip()
     if not raw:
@@ -201,6 +209,11 @@ async def _forwarding_rules_description(guild: discord.Guild) -> str:
     premium_note, _ = premium_cap_notes(rules, limits)
     if premium_note:
         parts += [premium_note, ""]
+    # The list engine draws no notices, so the page says itself which rules a missing
+    # permission stopped; Feature Toggles draws the full reasons and the Grant button.
+    failing = rule_failures_line(len(await rule_failure_notes(gid, rules)))
+    if failing:
+        parts += [failing, ""]
     parts.append(
         "**Add Rule** creates one; the menu below deletes one. A paused rule is resumed "
         "from the dashboard's Forwarding rules page."
@@ -280,11 +293,11 @@ CORE_NODE = PanelNode(
     # Picker settings open on this page, under the settings list.
     inline_pickers=True,
     # The Log Channel is checked when it is picked; this re-checks the STORED one on
-    # every draw and says what the bot has lost since (2026-12-17, the fleet's
-    # whole-feature permission check). The page has no switch, so it is a note only:
-    # nothing is refused. It matters here because the log channel is where the bot
-    # reports a rule it paused, and those sends swallow their errors.
-    enforce_permissions=True,
+    # every draw and says what the bot has lost since, with a Grant permissions button when
+    # it is missing server-wide, and shows a notice Discord refused there. The page has no
+    # switch, so it is a note only: nothing is refused. The needs are declared once, in
+    # storage/settings/permissions.py.
+    permission_feature=LOG_CHANNEL.key,
     children={
         # Deliberately NO requires_role_manage on manager_role: the bot never
         # assigns or edits this role - it only checks membership - and the
@@ -306,7 +319,11 @@ CORE_NODE = PanelNode(
             # Who has access is Manage Server's call, as on every other bot: a delegated
             # member must not hand the panel to another role or take it away.
             pre_check=manage_guild_pre_check,
-            value_validator=_validate_manager_role,
+            # The role is a full delegation of admin access, so the manifest refuses
+            # @everyone and integration-managed roles (owner ruling 2026-11-21), on a pick
+            # and after the inline Create button alike.
+            permission_feature=MANAGER_ROLE.key,
+            permission_setting=MANAGER_ROLE_SETTING,
         ),
         "log_channel": PanelNode(
             key="log_channel",
@@ -326,17 +343,11 @@ CORE_NODE = PanelNode(
             channel_types=[discord.ChannelType.text, discord.ChannelType.news],
             min_values=0,
             max_values=1,
-            # The bot posts here UNPROMPTED (rule auto-deactivation notices in
-            # forward.py, premium change notices in the premium cog) and both
-            # senders post EMBEDS inside try/except - so a channel missing these
-            # degrades silently. Refuse it at save time instead (decree/IR
-            # precedent). Destination channels for forwarding rules are validated
-            # per-rule by the wizard itself and are not this leaf's concern.
-            required_channel_perms=[
-                "view_channel",
-                "send_messages",
-                "embed_links",
-            ],
+            # The bot posts EMBEDS here UNPROMPTED (rule auto-deactivation notices in
+            # forward.py, premium notices), so a channel it cannot post them in is
+            # refused at save time (the manifest's Log Channel needs). A rule's channels
+            # are judged by the wizard, not by this leaf.
+            permission_setting=LOG_CHANNEL_SETTING,
         ),
     },
 )
@@ -349,6 +360,11 @@ FEATURES_NODE = PanelNode(
     # The two switches are Enabled/Disabled choices drawn on this page, under the
     # settings list; the allowlist text box opens over it as before.
     inline_pickers=True,
+    # The rules a missing permission stopped, each with its reason and, when the permission is
+    # missing server-wide, a Grant permissions button. They are drawn here, beside the
+    # Message Forwarding switch, because the Forwarding Rules section is a list and the
+    # engine draws notices on menus only; the list marks the same rules in its lines.
+    permission_incident_features=RULE_FAILURE_FEATURES,
     children={
         "forwarding": PanelNode(
             key="forwarding",
@@ -362,6 +378,9 @@ FEATURES_NODE = PanelNode(
             set_values=_make_switch_set("forwarding_enabled"),
             min_values=1,
             max_values=1,
+            # Saved Disabled, no rule runs, so the rules' open failures close. Going on is
+            # never refused: the rule features are checked only while the bot runs.
+            permission_switch=FORWARDING_SWITCH,
         ),
         "notify_on_error": PanelNode(
             key="notify_on_error",
@@ -391,6 +410,7 @@ FEATURES_NODE = PanelNode(
                 "Same-server rules are unaffected."
             ),
             get_values=_get_inbound_allow,
+            summary_builder=_inbound_allow_summary,
             set_values=_set_inbound_allow,
             clear_values=_clear_inbound_allow,
             modal_title="Inbound Forward Allowlist",

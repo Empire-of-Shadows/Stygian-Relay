@@ -87,7 +87,9 @@ class PrivacyCog(commands.Cog):
             not_stored_summary=(
                 "- The messages it forwards (for 90 days it keeps a reference to the original "
                 "message, never its text or author)\n"
-                "- Your DMs, email address or location"
+                "- Your DMs, email address or location\n"
+                "- Who wrote a message it could not forward: it notes the rule, the channel and the "
+                "missing permission for the server's admins, until the rule works again"
             ),
             toggles=_TOGGLES,
             toggles_intro=(

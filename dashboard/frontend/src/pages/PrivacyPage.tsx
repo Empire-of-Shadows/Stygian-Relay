@@ -411,6 +411,10 @@ export function PrivacyPage() {
               your IP address when you use this dashboard. Old log files are deleted
               automatically. They are not part of the export either.
             </li>
+            <li>
+              A server's notes of permissions the bot was missing for its rules or log
+              channel. They name no member and are deleted once it works again.
+            </li>
           </ul>
 
           <div className="admin-actions">

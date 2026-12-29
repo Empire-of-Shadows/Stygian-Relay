@@ -35,6 +35,8 @@ import { DashHero } from "../_engine/components/DashHero";
 //
 // Corrected 2026-12-29: the technical logs were not named. The dashboard's activity log
 // (dashboard/_engine/activity.py) writes the visitor's name, ID and IP address.
+// Also 2026-12-29: the notes of missing permissions (storage/settings/incidents.py) in
+// sections 2 and 7. Leaving a server deletes its own and those other servers hold about it.
 const EFFECTIVE_DATE = "December 29, 2026";
 
 export function PrivacyPolicyPage() {
@@ -115,6 +117,13 @@ export function PrivacyPolicyPage() {
             <li>
               <strong>Server details:</strong> the bot keeps each server's name, icon, and member
               count, and updates them while it is in that server.
+            </li>
+            <li>
+              <strong>Notes of missing permissions:</strong> when the bot is not allowed to read or
+              post in a channel a rule uses, or in the log channel, it notes the server, the rule,
+              the channel, the missing permission and when, so the server's admins can fix it. For
+              a rule into another server, the note also names that server. It names no member and
+              is deleted once the rule or the log channel works again.
             </li>
           </ul>
           <p className="muted">
@@ -197,8 +206,9 @@ export function PrivacyPolicyPage() {
           <p>
             <strong>If the bot is removed from a server,</strong> that server's configuration
             and every one of its forwarding rules are deleted straight away, together with its
-            daily feature counts, its entry in our list of servers, its daily forwarding count
-            and its short-lived cooldown timers.
+            daily feature counts, its entry in our list of servers, its daily forwarding count,
+            its short-lived cooldown timers, and any notes of missing permissions, including those
+            another server's rules left about it.
           </p>
           <p>
             If the bot was removed while it was offline, or something from an earlier removal

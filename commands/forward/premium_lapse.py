@@ -47,7 +47,10 @@ from storage.bot_specific.relay.guild.guild_manager import (
     NOTICE_RETRY,
     PremiumLapseOutcome,
 )
+from storage.permissions.guard import guarded
 from storage.premium import SCOPE_GUILD
+from storage.settings.incidents import forget_if_left
+from storage.settings.permissions import LOG_CHANNEL
 from utils.assets import ART_LIMIT, channel_can_attach, send_with_art
 
 logger = logging.getLogger(__name__)
@@ -281,13 +284,18 @@ class PremiumLapse(commands.Cog):
             # The limit crest as the thumbnail. A refusal of the send WITH the picture
             # (no Attach Files, or any other 4xx) is sent again without it inside
             # send_with_art, so only a refusal of the plain notice lands below as
-            # "nowhere" (403 / 404) or "retry" (any other failure).
-            await send_with_art(
-                channel.send, ART_LIMIT, lambda: {"embed": embed.copy()},
-                can_attach=channel_can_attach(channel),
-                guild_id=getattr(getattr(channel, "guild", None), "id", None),
+            # "nowhere" (403 / 404) or "retry" (any other failure). The guard answers a 403
+            # as posted.ok False, and does not send where it already sees one coming.
+            posted = await guarded(
+                owner_guild, LOG_CHANNEL.key,
+                lambda: send_with_art(
+                    channel.send, ART_LIMIT, lambda: {"embed": embed.copy()},
+                    can_attach=channel_can_attach(channel),
+                    guild_id=getattr(getattr(channel, "guild", None), "id", None),
+                ),
+                channel=channel, where="premium has ended notice",
             )
-        except (discord.Forbidden, discord.NotFound) as e:
+        except discord.NotFound as e:
             logger.warning(
                 f"Premium lapse notice not posted: the bot cannot post in log channel "
                 f"{log_channel_id} of guild {guild_id} ({e.status}); not retried"
@@ -296,6 +304,15 @@ class PremiumLapse(commands.Cog):
         except (discord.HTTPException, asyncio.TimeoutError, OSError) as e:
             logger.warning(f"Failed to post premium lapse notice for guild {guild_id} (tried again later): {e}")
             return NOTICE_RETRY
+        if not posted.ok:
+            # A missing permission, found before the send or answered by Discord (403). The
+            # guard recorded it, so the panel and dashboard show what the log channel lacks.
+            await forget_if_left(self.bot, owner_guild, LOG_CHANNEL.key)
+            logger.warning(
+                f"Premium lapse notice not posted: the bot cannot post in log channel "
+                f"{log_channel_id} of guild {guild_id} (missing permissions); not retried"
+            )
+            return NOTICE_NOWHERE
         return NOTICE_POSTED
 
 

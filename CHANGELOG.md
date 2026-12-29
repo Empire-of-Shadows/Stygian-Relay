@@ -1,5 +1,32 @@
 # Changelog
 
+## [Unreleased] - 2026-12-29 (missing permissions are shown and explained)
+
+### Added
+- **You can see why a rule stopped.** When the bot is not allowed to read a rule's source or post
+  in its destination, the admin panel and the dashboard now say which rule, which channel and which
+  permission. In Discord the rule is marked in **Forwarding Rules** and explained on **Feature
+  Toggles**; on the dashboard it shows on the Overview page, on the rule's card and in the rule
+  editor. It disappears by itself once the rule works again.
+- **A Grant permissions button** appears when the permission is missing in the whole server. When
+  only one channel blocks the bot, the text says so instead, because the button would not help.
+- **Resuming a rule tells you what it still lacks.** The rule is always switched on; if it cannot
+  forward yet, or its copies will be incomplete, the dashboard says so at once.
+- **A log channel the bot can no longer post in is shown too.**
+
+### Changed
+- **A refused channel now names everything that is missing at once,** on both ends of a rule, in
+  the same words in Discord and on the dashboard.
+- **The dashboard also refuses a destination where the bot lacks only View Channel.** The Discord
+  panel already did.
+- **A long inbound allowlist is shortened on the Feature Toggles page** ("... and 12 more"). The
+  text box still shows the whole list.
+
+### Privacy
+- For each rule a missing permission stops, the bot notes the server, the rule, the channel, the
+  missing permission and when. The note names no member and is deleted once the rule works, or
+  when the bot leaves the server.
+
 ## [Unreleased] - 2026-12-29 (privacy and holiday wording)
 
 ### Fixed

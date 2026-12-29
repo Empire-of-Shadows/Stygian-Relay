@@ -1,6 +1,6 @@
 """FastAPI dependencies for authentication."""
 
-from fastapi import Cookie, HTTPException, Request
+from fastapi import Cookie, Depends, HTTPException, Request
 
 from dashboard._engine.activity import record_actor
 from dashboard._engine.auth.panel_access import PanelRole, has_manage_guild
@@ -59,3 +59,11 @@ async def require_panel_access(session: dict, guild_id: str, *, fresh: bool = Fa
     if role == "none":
         raise HTTPException(status_code=403, detail="No panel access for this guild")
     return role
+
+
+async def panel_reader(guild_id: str, session: dict = Depends(get_current_user)) -> dict:
+    """The READ gate as a dependency, for a route the dashboard engine mounts
+    (``make_permission_router``): admins of the ``guild_id`` in the path only. It takes no
+    ``fresh``, so nothing can be set from the browser."""
+    await require_panel_access(session, guild_id)
+    return session

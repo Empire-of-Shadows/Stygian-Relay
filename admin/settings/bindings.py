@@ -88,6 +88,66 @@ def _dig(settings: dict, path: str, default: Any = None) -> Any:
     return default if cur is None else cur
 
 
+# ── Permission manifest (2026-12-29) ──────────────────────────────────────────────
+
+# A Grant permissions button on the refusals the engine still makes without the manifest
+# (the Create buttons). Manifest refusals and notes always carry it.
+PERMISSION_GRANT_LINKS: bool = True
+
+
+async def PERMISSION_VALUES(guild_id: int, paths) -> dict:
+    """The stored settings at ``paths`` (storage/settings/permissions.py names them)."""
+    settings = await guild_manager.get_guild_settings(str(guild_id))
+    return {path: _dig(settings, path) for path in paths}
+
+
+def PERMISSION_INCIDENTS():
+    """The process-wide ``PermissionIncidents`` the runtime guard records into."""
+    from storage.settings.incidents import get_incidents
+
+    return get_incidents()
+
+
+async def _stored_rules(guild_id: int):
+    """This server's rules, or None when they cannot be told. Read, never created."""
+    settings = await guild_manager.find_guild_settings(str(guild_id))
+    return None if settings is None else settings.get("rules") or []
+
+
+async def PERMISSION_TARGETS(guild_id: int, feature_key: str):
+    """The rules this server still has, so the failure of a deleted one closes."""
+    from storage.settings.permissions import RULE_FAILURE_FEATURES
+
+    if feature_key not in RULE_FAILURE_FEATURES:
+        return None
+    rules = await _stored_rules(guild_id)
+    return None if rules is None else [str(rule.get("rule_id")) for rule in rules]
+
+
+# A rule's name may have 100 characters. With many rules failing at once the notices of
+# Feature Toggles name up to a dozen of them, so a long name is cut there and on the panel's
+# home line to keep both inside Discord's 4000 characters; the rules list shows it whole. Cut
+# in the middle: names made by the wizard ("Forward from #a to #b") differ at the end.
+_NOTICE_NAME_MAX = 40
+
+
+def _notice_name(name: str) -> str:
+    if len(name) <= _NOTICE_NAME_MAX:
+        return name
+    head = _NOTICE_NAME_MAX // 2 - 3
+    return f"{name[:head].rstrip()}...{name[-(_NOTICE_NAME_MAX - head - 3):].lstrip()}"
+
+
+async def PERMISSION_TARGET_NAMES(guild_id: int, targets) -> dict:
+    """The names of the rules a failure is about."""
+    wanted = {str(target) for target in targets}
+    return {
+        str(rule.get("rule_id")): _notice_name(str(rule.get("rule_name") or "(unnamed)"))
+        for rule in await _stored_rules(guild_id) or []
+        if str(rule.get("rule_id")) in wanted
+    }
+
+
 # ── Tier resolution ──────────────────────────────────────────────────────────────
 
 async def resolve_panel_role(user: discord.Member, guild_id: int) -> str:

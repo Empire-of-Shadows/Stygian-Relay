@@ -71,11 +71,11 @@ full storage engine syncs like any other bot - there is no `--scope` restriction
 | `startup/` | `bot.py` (instance/intents/token), `sync.py` (parallel+priority cog loader, command table), `phases.py` (startup metrics/summary). Canonical ecosystem startup package. |
 | `commands/` | Relay's own slash-command cogs only: `common/`, `forward/`, `premium/`. Cog discovery is `COG_DIRECTORIES = ["commands", "admin"]`. `premium/` is the **entitlement-based premium cog** (Discord monetization: gateway events + a reconciliation safety net + interaction backfill, plus owner `/premium-admin grant` for manual grants). Public `/premium status` is global; the management commands are a separate **guild-scoped `/premium-admin` group** (registered only in `ADMIN_GUILD_IDS`, owner-gated; the cog syncs those guilds itself since the entrypoint only does a global `tree.sync()`). It is portable across bots - all data logic lives in the shared engine (`storage.premium`, the bot-agnostic `PremiumManager` promoted out of `bot_specific/relay/`; the relay singleton is wired in `bot_specific/relay/__init__.py`); the only per-bot file is the **`commands/premium/settings/` seam** (`config.py`: `APPLICATION_ID` + SKU->tier map + `ADMIN_GUILD_IDS`/`OWNER_IDS`). The old code-redemption model (`/premium-generate`/`/redeem`) is retired. |
 | `admin/` | **Vendored `admin_engine`** (the shared `/admin panel`), at the repo root. `admin/settings/` is the bot-owned seam: `bindings.py`, `panel_configs.py`, and `forwarding_actions.py` (the Add-Rule wizard and the Forwarding Rules list with its Delete action; the section opens straight into the list). The Manager Role leaf is gated on Manage Server (`manage_guild_pre_check`, corrected 2026-09-13), and the seam handlers write no audit entries of their own - the engine audits every panel write; `bindings.audit_log_entry` files the Forwarding Rules section under category `rules`. Branding text + tier resolution are inlined in `bindings.py` (valid variant - the engine reads them through the bindings seam, so there is no separate `panel_branding.py` / `role_auth.py`). The panel is **ADMIN-ONLY**: `bindings.resolve_panel_role` returns exactly `"admin"` or `"none"` (Administrator / Manage Server, or the configured `manager_role_id`). There is no Mod tier, no `MOD_ALLOWED_CATEGORIES` binding, and no `PanelNode.mod_allowed` flags in relay's tree; `manager_role_id` is a **full delegation** of admin access (relay's equivalent of the fleet's Panel Access Roles), never a limited tier. (The engine's mod machinery was stripped from the masters fleet-wide on 2026-08-06 - `PanelNode.mod_allowed` and `MOD_ALLOWED_CATEGORIES` no longer exist anywhere, so do not go looking for them.) `admin/admin_cog.py` is the only `def setup(...)` under `admin/`, so discovery picks up exactly it. |
-| `storage/` | **Vendored `storage_engine`**. `storage/settings/` is the bot-owned seam: `bindings.py`, `collections.py` (the collection registry plus the concrete `DatabaseManager` and the shared `db_manager`), and `user_preferences.py` (members' privacy choices, read on the forwarding path). (Corrected 2026-09-13: this row named `define_collections.py` and `manager.py`, which no longer exist.) The bespoke `database/` package it replaced is gone; `database_properties.py` is gone too - the engine base builds the per-collection accessor map (`db_manager.<key>`) itself. Change watchers (2026-12-05): `WATCHED_COLLECTIONS` = `guild_settings` + `user_preferences`; with a live change stream a dashboard save drops the engine's cached settings at once and a listener in `user_preferences.py` empties the privacy cache. `guild_settings.watch_ignore_fields = ("lifetime_forwarded",)` so the forwarder's own counter bump drops nothing. Without a replica set the engine logs one warning, retries in the background, and the TTLs apply. |
+| `storage/` | **Vendored `storage_engine`**. `storage/settings/` is the bot-owned seam: `bindings.py`, `collections.py` (the collection registry plus the concrete `DatabaseManager` and the shared `db_manager`), `user_preferences.py` (members' privacy choices, read on the forwarding path), and `permissions.py` / `incidents.py` (the permission manifest and the store of open failures, 2026-12-29). (Corrected 2026-09-13: this row named `define_collections.py` and `manager.py`, which no longer exist.) The bespoke `database/` package it replaced is gone; `database_properties.py` is gone too - the engine base builds the per-collection accessor map (`db_manager.<key>`) itself. Change watchers (2026-12-05): `WATCHED_COLLECTIONS` = `guild_settings` + `user_preferences`; with a live change stream a dashboard save drops the engine's cached settings at once and a listener in `user_preferences.py` empties the privacy cache. `guild_settings.watch_ignore_fields = ("lifetime_forwarded",)` so the forwarder's own counter bump drops nothing. Without a replica set the engine logs one warning, retries in the background, and the TTLs apply. |
 | `storage/bot_specific/relay/` | Relay's domain layer - **master-owned**, authored in `../../EmpireSystems/storage_engine/bot_specific/relay/` and vendored here. Grouped by feature: `guild/` (`guild_manager.py`, `constants.py`, `permissions.py`), `forwarding/` (`rule_schema.py`), `audit/` (`writer.py`), plus flat `exceptions.py` / `utils.py` (plumbing, deliberately not directories). Reaches Mongo through the engine's pymongo connection. Import the singletons from the facade: `from storage.bot_specific.relay import db_manager, guild_manager, audit_log, premium_manager`. Entitlement-backed premium was **promoted out of here into the shared engine** (`storage.premium` - bot-agnostic `PremiumManager` + `PremiumState`, DB name injected); this package's `__init__.py` still wires the relay-specific singleton (`db_name="discord_forwarding_bot"`, opt-in `premium_subscriptions` legacy migration, and the premium-cache-invalidation hook into `GuildManager`). |
 | `logger/` | Bot-owned email `ErrorReporter` add-on (`error_reporter.py`, `email_templates.py`, `reporting_types.py`) - the survivor of the old logging package; wired onto the root logger in `Relay.py` (ERROR+ → email). Structured logging comes from the vendored loguru `storage.log`; `Relay.py` calls `setup_application_logging` (loguru sinks + stdlib→loguru intercept on root) and then hangs the email `ReportingHandler` off root, so an ERROR renders once via loguru and is queued for email. |
 | `status/` | Presence / idle rotation. |
-| `dashboard/` | FastAPI backend (`routers/`, `services/`, `auth/`) + React/Vite SPA (`frontend/`). Standalone: it does **not** import the bot's `storage/` package. Access is **admin-only** and mirrors the bot: `dashboard/auth/panel_role.py` resolves exactly `"admin"` or `"none"` from live MANAGE_GUILD or the delegated `manager_role_id`, and `require_panel_access` 403s anything else. |
+| `dashboard/` | FastAPI backend (`routers/`, `services/`, `auth/`) + React/Vite SPA (`frontend/`). Standalone process; from the bot's `storage/` package it imports only what needs neither discord.py nor a database: `storage.log`, `storage.permissions` and `storage.settings.permissions` (corrected 2026-12-29; the image has no discord.py, pinned by `test_permission_dashboard_2026_12_29.py`). Access is **admin-only** and mirrors the bot: `dashboard/auth/panel_role.py` resolves exactly `"admin"` or `"none"` from live MANAGE_GUILD or the delegated `manager_role_id`, and `require_panel_access` 403s anything else. |
 | `docker/` | Dockerfile, docker-compose, `.env(.local)`, `stygian.sh`. |
 
 ## What is and isn't yours
@@ -148,8 +148,8 @@ the fleet is vendored; relay matches it.
   server ALSO fails closed (owner ruling 2026-11-21): an unreadable listing of that server is a
   503 "try again". The Manager Role refuses @everyone (always, no lookup needed) and
   integration-managed roles, on the dashboard (from the role list, so it fails closed with
-  the lookup) and in the panel; the panel side is the engine's `value_validator` hook on the
-  node, calling the vendored `check_delegation_role` (it reads the bot's own role cache).
+  the lookup) and in the panel; since 2026-12-29 both sides are the permission manifest's
+  `manager_role` feature.
   Changing the Manager Role on the dashboard needs Manage Server itself, asked fresh, and
   only when the stored role really changes (a re-save of the same role passes). The inbound
   allowlist is capped at the panel text
@@ -177,15 +177,43 @@ the fleet is vendored; relay matches it.
   `loading`). Pinned by `test_panel_access_recheck.py`, whose tree pins fail on a new
   bot-owned admin file, an unbound bot-owned screen, a panel form without the check, or a
   write route not asking fresh.
-- **The Core page shows a "Missing permissions" note** (2026-12-17, the fleet's whole-feature
-  permission check). No menu here has an Enable button, and a rule's destination is checked
-  per rule (a failing rule is paused and reported), so the only stored channel with declared
-  permissions is the Log Channel. `CORE_NODE` sets `enforce_permissions=True`, so the page
-  re-checks the STORED log channel on every draw and says what the bot has lost since.
-  Nothing is refused by it, the two feature switches need nothing in Discord, and the
-  dashboard needs no mirror (a changed log channel is already checked). A menu that later
-  gains an Enable switch must set the flag: `test_panel_enable_permissions.py` fails
-  otherwise.
+- **One permission list: `storage/settings/permissions.py`** (2026-12-29; replaced the lists in
+  the wizard, the panel tree and both dashboard routers). The panel, the wizard, the runtime guard
+  and the dashboard all read its `MANIFEST`; never write a second list. `rule_source` /
+  `rule_destination` judge a PICKED channel by everything a rule uses and refuse it.
+  `forwarding_source` / `forwarding_destination` are what the guard checks while running: the
+  guard does not send while a REQUIRED permission is missing, so the destination requires only
+  View Channel and Send Messages and the other three are optional. Never move one of them to
+  required: it would stop copies that go out today. `log_channel` and `manager_role` are the
+  settings on Core, whose page re-checks the stored log channel on every draw (nothing is
+  refused by that).
+- **A rule's failure is kept per rule and side** in `PermissionIncidents` (registry key
+  `permission_incidents`, no member data, no migration), always under the server that OWNS the
+  rule: every rule call of `guarded` / `clear_incident` passes `target=rule_id` and
+  `record_guild=message.guild`, same-server rules too, or a cross-server failure would land in the
+  destination's server and show it another server's rule. `process_rule` clears the destination
+  side only after a copy landed (`clear_on_success=False`, then `clear_incident`); the source side
+  (whose one failure is a refused re-read, so only messages with links are lost; the texts say so)
+  is cleared by a successful re-read, or by any message once the cached permissions suffice. A
+  failure in a destination server that withdrew its inbound consent is taken back at once, and
+  the dashboard does not judge that side. All writes on this path are
+  deferred (`defer_incidents=True`) and `Relay.py` drains them after the bot closed and before the
+  database closes. A destination server the bot left records nothing (the old strike stays). The hourly sweep
+  (`RECONCILE_SOURCES`) reads both server fields, so a delete that was lost is made up for.
+  A record closes when the side works again, when the rule is deleted (panel, dashboard), when
+  that side's channel changes (dashboard) or is deleted in Discord, and when Message Forwarding is
+  switched off; a pause, by hand or after 20 strikes, keeps it, because the permission is still
+  missing. The dashboard closes through `dashboard/services/rule_permissions.py`, never through
+  `storage/settings/incidents.py::close_rule_incidents` (that one needs discord.py).
+- **Where failures show.** The engine draws permission notices on menus only and Forwarding Rules
+  is a list, so the list marks the failing rules in its own lines (`rule_failure_notes`) and
+  **Feature Toggles** draws the reasons and Grant buttons (`permission_incident_features`).
+  Both pages were measured with 40 rules failing on both sides at the longest names; the margins
+  are small (39 of 40 components on Feature Toggles with a picker open), so
+  `test_permission_panel_2026_12_29.py` measures them again: run it before adding anything to
+  either page, and before lowering `max_rules_premium` (at 15 the list page can pass the limit). That is also why a rule's name is cut to 40 characters in the notices and a long
+  inbound allowlist is counted, not printed. Resume exists on the dashboard only; it never refuses
+  for a permission and answers `permission_warnings`.
 - **No role is handed out to members.** The only role the bot assigns is the premium role,
   synced to the guild OWNER only (`commands/premium/cog.py::_sync_roles`), which the owner ruled
   out of the fleet's dangerous-role rule (2026-11-21). The Manager Role is a gating role. So the
@@ -199,7 +227,10 @@ the fleet is vendored; relay matches it.
   for a swallowed failure, and only the former is a success), a second `find_one` of its own
   proving the settings doc is really gone, `remove_usage_records` (drops
   the unwritten usage counts via `UsageCounter.forget`, deletes `usage_daily` rows, otherwise kept
-  400 days by their TTL, and the `guild_directory` record), `SHORT_LIVED_COLLECTIONS`
+  400 days by their TTL, and the `guild_directory` record), `remove_permission_records` (its own
+  open permission failures and, by `forget_failures_in`, those other servers' rules hold about it,
+  after waiting for pending writes; a refusal that arrives after the bot left is taken back by
+  `storage/settings/incidents.py::forget_if_left`, which every `guarded` call here is followed by), `SHORT_LIVED_COLLECTIONS`
   (`daily_counters`, `runtime_state`), and the Forwarding cog's per-server maps. All STRING-keyed,
   every step isolated (type-only logs), the bot back in the server stops it before the next step.
   An unfinished live purge leaves a `PendingGuildPurges` record due now (`_keep_for_retry`).
@@ -207,8 +238,9 @@ the fleet is vendored; relay matches it.
   `entitlements` / `premium_state` / `premium_subscriptions` (purchases), `user_preferences`.
 - **A removal the bot never saw, and leftovers, get 48 hours** (owner decisions 2026-12-09).
   `commands/common/guild_purge.py` (auto-loaded cog; `startup/bot.py` must never import it)
-  waits for `is_ready()` AND `bot._init_done`, then hourly: distinct `guild_id` over
-  `guild_settings`, `guild_directory` (left rows too) and `usage_daily` (all indexed); every
+  waits for `is_ready()` AND `bot._init_done`, then hourly: distinct server ids over
+  `guild_settings`, `guild_directory` (left rows too), `usage_daily` and `permission_incidents`
+  (`guild_id` and `failed_in`), all indexed; every
   valid id the bot is not in (`bot.guilds`, unavailable servers counted as in; an empty list
   judges nothing gone) with no record gets one due `RECONCILED_PURGE_GRACE_SECONDS` (48 h) from
   detection, never an immediate delete (`RECONCILE_MAX_NEW_PER_RUN` 100 per sweep). Then due

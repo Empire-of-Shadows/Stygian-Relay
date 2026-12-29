@@ -9,7 +9,7 @@ Relay deletes a server's data the moment the bot is removed (``startup/bot.py``
 
 Both are found the same way, by this cog, after startup and then every hour: every server
 id that owns stored data (the settings document, the server directory including servers
-already marked left, the usage counts) is compared with the servers the bot is in. A server
+already marked left, the usage counts, the open permission failures) is compared with the servers the bot is in. A server
 the bot is not in, with no purge record yet, gets one due ``RECONCILED_PURGE_GRACE_SECONDS``
 (48 hours) from the moment it was found. NEVER an immediate delete, whatever the live rule
 is, so one bad startup cannot delete anything.
@@ -26,7 +26,7 @@ of the production servers), nothing runs before the gateway is ready and ``on_re
 startup phases are done (``bot._init_done``), an unavailable server (a Discord outage) is a server the bot is
 in, a bot that reports no servers judges nothing gone, an id that names no server never
 reaches a filter, and one failing server never stops the rest. Every read is a distinct over
-an index on ``guild_id`` or a read of the small purge collection, so a sweep never scans
+an index on a server id or a read of the small purge collection, so a sweep never scans
 member data; at most ``RECONCILE_MAX_NEW_PER_RUN`` new records and ``PURGE_MAX_PER_RUN``
 purges per sweep, the rest wait for the next one.
 """
@@ -62,8 +62,15 @@ STARTUP_POLL_SECONDS = 5
 RECONCILE_MAX_NEW_PER_RUN = 100
 #: At most this many purges per sweep.
 PURGE_MAX_PER_RUN = 50
-#: The registry keys whose guild ids say a server owns stored data (all indexed on guild_id).
-RECONCILE_SOURCES = ("guild_settings", "guild_directory", "usage_daily")
+#: The registry keys and fields whose guild ids say a server still has stored data (all
+#: indexed). The permission failures name two servers: the rule's and the one that refused.
+RECONCILE_SOURCES = (
+    ("guild_settings", "guild_id"),
+    ("guild_directory", "guild_id"),
+    ("usage_daily", "guild_id"),
+    ("permission_incidents", "guild_id"),
+    ("permission_incidents", "failed_in"),
+)
 
 MEMBER_IN = "in"
 MEMBER_GONE = "gone"
@@ -150,9 +157,9 @@ class GuildPurge(commands.Cog):
 
         stored: set = set()
         skipped_ids = 0
-        for key in RECONCILE_SOURCES:
+        for key, field in RECONCILE_SOURCES:
             try:
-                raw_ids = await db_manager.get_collection_manager(key).collection.distinct("guild_id")
+                raw_ids = await db_manager.get_collection_manager(key).collection.distinct(field)
             except Exception as exc:
                 logger.error(f"Data purge check could not read {key} ({type(exc).__name__})")
                 continue

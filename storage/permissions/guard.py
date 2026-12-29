@@ -45,7 +45,17 @@ What each call does:
 - Targets (2026-12-21): a ``per_target`` feature keeps one incident per target, the role
   a call acts on (``guarded`` / ``note_refusal`` / ``clear_incident`` take ``target=``,
   default the ``role``); a success closes only its own target's, and ``clear_incidents``
-  closes every target of such a feature. Every other feature is keyed as before.
+  closes every target of such a feature. Every other feature is keyed as before. A
+  feature declaring ``target_kind="custom"`` (2026-12-29) has targets of the bot's own (a
+  forwarding rule's id), always named with ``target=``.
+- Another server's record (2026-12-29): ``record_guild=`` on ``guarded``, ``note_refusal``
+  and ``clear_incident`` (a guild object or an id; default ``guild``, as before) keeps the
+  incident under the server that OWNS the work while ``guild``, where the call is made, is
+  the one checked. For a message forwarded to another server's channel: that server's
+  permissions decide, and only the rule's own server is shown the failure. Pass it on
+  every call of such a feature, same-server ones too (``PermissionIncidents.record``
+  ``failed_in``). ``guild`` must be a server the bot is in; one it has left has no
+  permissions to judge.
 
 Without the incident store (no ``incidents.py``, or the database not up yet) the guard still
 checks and still calls; it only records nothing. Without a manifest (a bot that has not
@@ -81,6 +91,8 @@ from .discord_facts import (
     _with_target,
     incident_server_scope,
     incident_target,
+    incident_text,
+    record_server,
     removal_keyword,
     run_guarded,
 )
@@ -277,7 +289,8 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
                   channel: Any = None, role: Any = None, role_use: str = "assign",
                   where: str = "", channel_setting: Optional[str] = None,
                   clear_on_success: bool = True, defer_incidents: bool = False,
-                  target: Any = None, record_incidents: bool = True) -> GuardResult:
+                  target: Any = None, record_incidents: bool = True,
+                  record_guild: Any = None) -> GuardResult:
     """Run one elevated Discord call for ``feature_key`` under the permission guard.
 
     The arguments are ``run_guarded``'s (see its docstring), with the bot's manifest and
@@ -291,7 +304,10 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
     ``record_incidents=False`` (2026-12-21, B2; default True, as before): the call is
     checked and made as always, but nothing is recorded or cleared, for upkeep a
     switched-off feature still does (TheCodex's hourly whitelist role cleanup while the
-    Whitelist System is off), so an off feature's page never shows a live notice."""
+    Whitelist System is off), so an off feature's page never shows a live notice.
+    ``record_guild`` (2026-12-29; default ``guild``): the server the incident is recorded
+    and cleared under, for a call made in ``guild`` on another server's behalf (the module
+    docstring)."""
     manifest = _manifest()
     if manifest is None:
         try:
@@ -302,6 +318,8 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
             return GuardResult(ok=False, forbidden=True)
         return GuardResult(ok=True, result=result)
     keyed = {} if target is None else {"target": target}
+    if record_guild is not None:
+        keyed["record_guild"] = record_guild
     store = _ordered(_incidents(), defer_incidents) if record_incidents else None
     return await run_guarded(
         store, manifest, guild, feature_key, action,
@@ -312,7 +330,8 @@ async def guarded(guild: Any, feature_key: str, action: Callable[[], Awaitable[A
 
 async def clear_incident(guild: Any, feature_key: str, *,
                          values: Optional[Mapping[str, Any]] = None,
-                         defer_incidents: bool = False, target: Any = None) -> None:
+                         defer_incidents: bool = False, target: Any = None,
+                         record_guild: Any = None) -> None:
     """Close ``feature_key``'s incident in ``guild``: the one clear after a multi-target
     run in which every target worked. Nothing without the store.
 
@@ -325,7 +344,10 @@ async def clear_incident(guild: Any, feature_key: str, *,
 
     ``target`` (2026-12-21): for a ``per_target`` feature, close only that target's
     record. Without it (or for any other feature) the feature's one record closes, as
-    before."""
+    before.
+
+    ``record_guild`` (2026-12-29; default ``guild``): the server the incident was recorded
+    under. ``values`` are still judged against ``guild``."""
     incidents = _incidents()
     if incidents is None:
         return
@@ -346,7 +368,8 @@ async def clear_incident(guild: Any, feature_key: str, *,
     if target is not None:
         keyed = _with_target(incident_target(manifest if manifest is not None else _manifest(),
                                              feature_key, target))
-    await _ordered(incidents, defer_incidents).clear(guild.id, feature_key, **keyed)
+    record_id, _origin = record_server(guild, record_guild)
+    await _ordered(incidents, defer_incidents).clear(record_id, feature_key, **keyed)
 
 
 async def clear_incidents(guild: Any, feature_keys: Iterable[str], *, store: Any = None,
@@ -446,7 +469,8 @@ async def clear_switched_off_incidents(guild: Any, path: str, value: Any, *,
 async def note_refusal(guild: Any, feature_key: str, *, role: Any = None, channel: Any = None,
                        role_use: str = "assign", where: str = "",
                        channel_setting: Optional[str] = None,
-                       defer_incidents: bool = False, target: Any = None) -> bool:
+                       defer_incidents: bool = False, target: Any = None,
+                       record_guild: Any = None) -> bool:
     """Record an incident for a call the bot's own check refused before the guard.
 
     Asks the manifest the guard's own question (``evaluate_action``) and records what it
@@ -457,7 +481,8 @@ async def note_refusal(guild: Any, feature_key: str, *, role: Any = None, channe
     ``defer_incidents=True`` makes the record in the background (the module docstring).
     ``target`` (2026-12-21): for a ``per_target`` feature, the target the record is kept
     under (default: the ``role``), so a refusal of one role is never closed by another
-    role working; ignored for any other feature."""
+    role working; ignored for any other feature. ``record_guild`` (2026-12-29; default
+    ``guild``): the server the record is kept under, as for ``guarded``."""
     try:
         manifest = _manifest()
         if manifest is None:
@@ -472,12 +497,14 @@ async def note_refusal(guild: Any, feature_key: str, *, role: Any = None, channe
         incidents = _incidents()
         if incidents is None:
             return False
+        record_id, origin = record_server(guild, record_guild)
         await _ordered(incidents, defer_incidents).record(
-            guild.id, feature_key, tuple(verdict.missing()), where,
-            text=verdict.text(), server_scope=incident_server_scope(verdict),
+            record_id, feature_key, tuple(verdict.missing()), where,
+            text=incident_text(verdict.text(), guild, record_id, channel),
+            server_scope=incident_server_scope(verdict),
             **_with_target(incident_target(manifest, feature_key, target,
                                            getattr(role, "id", role))),
-            **removal_keyword(role_use, role),
+            **removal_keyword(role_use, role), **origin,
         )
         return True
     except Exception:

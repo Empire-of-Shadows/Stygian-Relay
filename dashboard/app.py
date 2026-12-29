@@ -19,6 +19,8 @@ from dashboard._engine.auth.session import (
 )
 from dashboard._engine.auth.oauth import router as auth_router
 from dashboard._engine.hidden_routes import is_api_path, unknown_address
+from dashboard._engine.permissions import make_permission_router
+from dashboard.auth.dependencies import panel_reader
 from dashboard.config import CORS_ORIGINS, IS_PRODUCTION
 from dashboard.holiday_brand import SEASONAL_CACHE_CONTROL, is_seasonal_path, seasonal_file
 from dashboard._engine.rate_limit import rate_limit_middleware
@@ -31,9 +33,11 @@ from dashboard.routers.audit_log import router as audit_log_router
 from dashboard.routers.settings import router as settings_router
 from dashboard.routers.staff import router as staff_router
 from dashboard.routers.user_data import router as user_data_router
+from dashboard.services.rule_permissions import present_rules, rule_names
 from status_push import start_status_push, stop_status_push
 
 from storage.log import get_logger
+from storage.settings.permissions import MANIFEST
 
 # Configure the sinks before anything logs. Without this the process keeps
 # loguru's default DEBUG handler and prints every library's debug output; with
@@ -126,6 +130,20 @@ app.include_router(audit_log_router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
 app.include_router(user_data_router, prefix="/api")
 app.include_router(staff_router, prefix="/api")
+# GET /guilds/{id}/permission-incidents: what Discord refused the bot for ONE server, for its
+# admins only. A cross-server rule's failure is kept under the rule's own server, so the
+# destination server's admins never see it here.
+app.include_router(
+    make_permission_router(
+        guild_admin=panel_reader,
+        incidents_collection=db.permission_incidents,
+        manifest_getter=lambda: MANIFEST,
+        record_grant_urls=True,
+        present_targets=present_rules,
+        target_names=rule_names,
+    ),
+    prefix="/api",
+)
 
 
 _PING_TIMEOUT_SECONDS = 3.0

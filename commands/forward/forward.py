@@ -10,6 +10,13 @@ from storage.bot_specific.relay import audit_log, guild_manager
 from storage.bot_specific.relay.forwarding.rule_schema import MAX_MESSAGE_LENGTH
 from storage.bot_specific.relay.guild.guild_manager import rules_within_cap
 from storage.bot_specific.relay.utils import normalize_channel_id
+from storage.permissions.guard import clear_incident, guarded
+from storage.settings.incidents import forget_if_left
+from storage.settings.permissions import (
+    FORWARDING_DESTINATION,
+    FORWARDING_SOURCE,
+    LOG_CHANNEL,
+)
 from storage.settings.user_preferences import (
     FLAG_RELAY_MESSAGES,
     FLAG_SHOW_NAME,
@@ -106,6 +113,12 @@ def _file_size(file: discord.File) -> int:
     size = file.fp.tell()
     file.reset()
     return size
+
+
+#: ``forward_message``'s answer when Discord took nothing, not even the short notice sent in
+#: the copy's place. Truthy, so the copy is booked exactly as it always was; it only proves
+#: nothing about the destination's permissions.
+_NOTHING_LANDED = "nothing landed"
 
 
 class DestinationForbidden(Exception):
@@ -362,7 +375,12 @@ class Forwarding(commands.Cog):
             return
 
         # Wait briefly for URL embeds to populate. Only matching rules pay this cost.
-        if not message.embeds and self._contains_embeddable_url(message.content):
+        waits_for_preview = not message.embeds and self._contains_embeddable_url(message.content)
+        if not waits_for_preview and self._source_readable(message):
+            # Permission restored: say so with the next message, not only with the next link.
+            await self._close_source_failures(matching_rules, message)
+        if waits_for_preview:
+            source_read = False
             for delay in (2, 3, 4):
                 await asyncio.sleep(delay)
                 try:
@@ -371,7 +389,7 @@ class Forwarding(commands.Cog):
                     # The source message was deleted while we waited for its embed.
                     # Normal and frequent - nothing to say about it.
                     return
-                except discord.Forbidden:
+                except discord.Forbidden as e:
                     # Missing Read Message History in the SOURCE channel. Every
                     # link-bearing message from here is silently discarded until
                     # it is fixed, so say so out loud rather than dropping it.
@@ -380,7 +398,12 @@ class Forwarding(commands.Cog):
                         f"{message.channel.id} (missing read_message_history at the "
                         f"source); link-bearing messages are not being forwarded"
                     )
+                    await self._note_source_refusal(matching_rules, message, e)
                     return
+                if not source_read:
+                    # Read back, so the source works. A copy that lands says nothing about it.
+                    source_read = True
+                    await self._close_source_failures(matching_rules, message)
                 # A message read back over REST carries no member data (Discord sends it
                 # only with the gateway's MESSAGE_CREATE), and relay caches no members, so
                 # its author is a bare User: no roles, no server nickname. Keep the member
@@ -476,6 +499,64 @@ class Forwarding(commands.Cog):
         # notice does can drop a copy or skip a refund.
         if slots.granted < len(accepted_rules):
             await self._daily_limit_reached(message, guild_settings, daily_limit)
+
+    async def _forget_if_consent_withdrawn(self, message: discord.Message, target_guild,
+                                           rule_id) -> None:
+        """A server that no longer allows this one's messages is not named to this one's
+        admins: the failure just recorded there is taken back. The strike is not touched, and
+        nothing here can stop it.
+
+        Not asked about a server the bot has left: reading its settings would create them
+        again right after they were deleted."""
+        if target_guild.id == message.guild.id or self.bot.get_guild(target_guild.id) is None:
+            return
+        try:
+            allowed = await guild_manager.is_inbound_allowed(str(target_guild.id), message.guild.id)
+        except Exception as e:
+            logger.warning(f"Consent of guild {target_guild.id} unreadable: {type(e).__name__}")
+            return
+        if not allowed:
+            await clear_incident(target_guild, FORWARDING_DESTINATION.key, target=rule_id,
+                                 record_guild=message.guild, defer_incidents=True)
+
+    @staticmethod
+    def _source_readable(message: discord.Message) -> bool:
+        """Whether the bot may read the source channel back now, by its cached permissions (no
+        request). False when they cannot be read: this only ever closes a shown failure."""
+        try:
+            perms = message.channel.permissions_for(message.guild.me)
+            return perms.view_channel and perms.read_message_history
+        except Exception as e:
+            logger.debug(f"Source permissions unreadable: {type(e).__name__}")
+            return False
+
+    @staticmethod
+    async def _close_source_failures(rules: list, message: discord.Message) -> None:
+        """The source can be read: close these rules' failures about it. No database write for
+        a rule with nothing open."""
+        for rule in rules:
+            await clear_incident(
+                message.guild, FORWARDING_SOURCE.key, target=rule.get("rule_id"),
+                record_guild=message.guild, defer_incidents=True,
+            )
+
+    async def _note_source_refusal(self, rules: list, message: discord.Message,
+                                   error: discord.Forbidden) -> None:
+        """Record the refused read of the source channel for every rule it stopped, so the
+        panel and the dashboard show it. The guard is handed the refusal that already
+        happened: it names what the bot lacks there, or says Discord refused when the bot's
+        own view of the channel finds nothing missing. Nothing is asked of Discord again."""
+        async def _refused():
+            raise error
+
+        for rule in rules:
+            await guarded(
+                message.guild, FORWARDING_SOURCE.key, _refused, channel=message.channel,
+                where="reading a message back for its link preview", defer_incidents=True,
+                target=rule.get("rule_id"), record_guild=message.guild,
+            )
+            await forget_if_left(self.bot, message.guild, FORWARDING_SOURCE.key,
+                                 target=rule.get("rule_id"))
 
     async def _daily_limit_reached(self, message: discord.Message, guild_settings: dict,
                                    daily_limit) -> None:
@@ -583,12 +664,86 @@ class Forwarding(commands.Cog):
                 f"{getattr(target_guild, 'id', '?')} (channel {destination_channel_id})",
             )
             return False
-        if not destination_channel.permissions_for(me).send_messages:
+
+        # The guard judges the destination in ITS server before anything below runs (from
+        # discord.py's cache, no request) and does not send without View Channel and Send
+        # Messages. A refusal is kept for the rule, under the rule's own server, even when it
+        # happened in another one. ``clear_on_success=False``: _deliver may end without
+        # posting, and only a copy that landed proves the destination works again.
+        refused: list[Exception] = []
+
+        async def _deliver():
+            try:
+                return await self._deliver_copy(rule, message, guild_settings, destination_channel)
+            except DestinationForbidden as e:
+                refused.append(e)
+                raise e.__cause__  # Discord's own Forbidden, which the guard records
+            except discord.Forbidden as e:
+                refused.append(e)
+                raise
+
+        attempt = await guarded(
+            target_guild, FORWARDING_DESTINATION.key, _deliver, channel=destination_channel,
+            where="posting a copy", clear_on_success=False, defer_incidents=True,
+            target=rule_id, record_guild=message.guild,
+        )
+        if not attempt.ok:
+            await forget_if_left(self.bot, message.guild, FORWARDING_DESTINATION.key,
+                                 target=rule_id, failed_in=target_guild)
+            await self._forget_if_consent_withdrawn(message, target_guild, rule_id)
+        if refused and not isinstance(refused[0], DestinationForbidden):
+            # A refusal from one of the shortened versions: never a strike, reported by the
+            # caller as before.
+            raise refused[0]
+        if refused:
+            # Exactly the pre-send gate's outcome: record the strike and
+            # report failure, so the caller writes no log_batch row and no
+            # METRIC_FORWARDED for a message that never landed.
+            await self._record_rule_misconfig(rule, guild_settings, str(refused[0]))
+            return False
+        if not attempt.ok:
             await self._record_rule_misconfig(
                 rule, guild_settings,
                 f"missing send_messages in destination {destination_channel_id}",
             )
             return False
+        if attempt.result is False:
+            # The destination server takes no copies right now, or nothing was left to post
+            # (for example an image-only message on a rule with attachments and the author
+            # line both off). Not a forward, and no proof that posting works.
+            return False
+        if attempt.result is not _NOTHING_LANDED:
+            await clear_incident(
+                target_guild, FORWARDING_DESTINATION.key, target=rule_id,
+                record_guild=message.guild, defer_incidents=True,
+            )
+        # Successful forward - clear failure counter so a recovered rule
+        # doesn't carry stale strikes from before the fix.
+        self._perm_fail.pop(rule_id, None)
+
+        # Lazy v3 stamp: legacy rules created before schema v3 lack
+        # destination_guild_id. Backfill it now that we've resolved the
+        # destination channel - fire-and-forget so the hot path stays clean.
+        if not rule.get("destination_guild_id"):
+            # Track the task (like the dispatch tasks) so it isn't GC'd mid-flight and
+            # is cancelled on cog unload, rather than a truly untracked create_task.
+            stamp_task = asyncio.create_task(
+                self._stamp_destination_guild(rule_id, target_guild.id)
+            )
+            self._dispatch_tasks.add(stamp_task)
+            stamp_task.add_done_callback(self._dispatch_tasks.discard)
+        return True
+
+    async def _deliver_copy(self, rule: dict, message: discord.Message, guild_settings: dict,
+                            destination_channel):
+        """The destination server's own say, the member's name choice, then the copy itself.
+
+        ``forward_message``'s answer, or False when the destination server takes no copies:
+        its forwarding is switched off (no strike), or it does not allow this server (a
+        strike). Runs inside the guard, so only for a channel the bot can post in."""
+        settings = rule.get("settings", {})
+        rule_id = rule.get("rule_id", "?")
+        target_guild = destination_channel.guild
 
         # Cross-guild opt-in gate. Same-guild rules bypass - destination guild
         # is the rule owner, so consent is implicit.
@@ -613,6 +768,8 @@ class Forwarding(commands.Cog):
                     f"destination guild {target_guild.id} has not opted in to "
                     f"inbound forwards from guild {message.guild.id}",
                 )
+                # A failure from before names a server this one may no longer hear about.
+                await self._forget_if_consent_withdrawn(message, target_guild, rule_id)
                 return False
 
         # Member opt-out: "do not show my name on forwarded copies". Resolved once here
@@ -621,38 +778,11 @@ class Forwarding(commands.Cog):
         # include_author - the member's choice beats the rule owner's formatting.
         hide_author_name = await opted_out_of(message.author.id, FLAG_SHOW_NAME, guild_id=message.guild.id)
 
-        try:
-            sent = await self.forward_message(
-                settings.get("formatting", {}), message, destination_channel,
-                hide_author_name=hide_author_name,
-                include_stickers=bool(settings.get("message_types", {}).get("stickers", False)),
-            )
-        except DestinationForbidden as e:
-            # Exactly the send_messages gate's outcome: record the strike and
-            # report failure, so the caller writes no log_batch row and no
-            # METRIC_FORWARDED for a message that never landed.
-            await self._record_rule_misconfig(rule, guild_settings, str(e))
-            return False
-        if sent is False:
-            # Nothing was left to post (for example an image-only message on a rule with
-            # attachments and the author line both off). Not a failure, not a forward.
-            return False
-        # Successful forward - clear failure counter so a recovered rule
-        # doesn't carry stale strikes from before the fix.
-        self._perm_fail.pop(rule_id, None)
-
-        # Lazy v3 stamp: legacy rules created before schema v3 lack
-        # destination_guild_id. Backfill it now that we've resolved the
-        # destination channel - fire-and-forget so the hot path stays clean.
-        if not rule.get("destination_guild_id"):
-            # Track the task (like the dispatch tasks) so it isn't GC'd mid-flight and
-            # is cancelled on cog unload, rather than a truly untracked create_task.
-            stamp_task = asyncio.create_task(
-                self._stamp_destination_guild(rule_id, target_guild.id)
-            )
-            self._dispatch_tasks.add(stamp_task)
-            stamp_task.add_done_callback(self._dispatch_tasks.discard)
-        return True
+        return await self.forward_message(
+            settings.get("formatting", {}), message, destination_channel,
+            hide_author_name=hide_author_name,
+            include_stickers=bool(settings.get("message_types", {}).get("stickers", False)),
+        )
 
     async def _stamp_destination_guild(self, rule_id: str, dest_guild_id: int) -> None:
         """Fire-and-forget update_rule for the lazy v3 destination_guild_id stamp."""
@@ -750,11 +880,22 @@ class Forwarding(commands.Cog):
             # The paused crest as the thumbnail. Sent at most once per switched-off rule (the
             # rule stops forwarding, so it stops failing), never on the failures before it;
             # without Attach Files here the notice goes out exactly as before.
-            await send_with_art(
-                channel.send, ART_PAUSED, lambda: {"embed": embed.copy()},
-                can_attach=channel_can_attach(channel),
-                guild_id=getattr(getattr(channel, "guild", None), "id", None),
+            # A log channel the bot may not post in is recorded for the panel and dashboard.
+            posted = await guarded(
+                owner_guild, LOG_CHANNEL.key,
+                lambda: send_with_art(
+                    channel.send, ART_PAUSED, lambda: {"embed": embed.copy()},
+                    can_attach=channel_can_attach(channel),
+                    guild_id=getattr(getattr(channel, "guild", None), "id", None),
+                ),
+                channel=channel, where="paused rule notice", defer_incidents=True,
             )
+            if not posted.ok:
+                await forget_if_left(self.bot, owner_guild, LOG_CHANNEL.key)
+                logger.warning(
+                    f"Failed to post auto-deactivate notice to log channel {log_channel_id}: "
+                    f"missing permissions"
+                )
         except discord.HTTPException as e:
             logger.warning(f"Failed to post auto-deactivate notice to log channel: {e}")
 
@@ -872,7 +1013,7 @@ class Forwarding(commands.Cog):
     async def forward_as_native_style(self, formatting: dict, message: discord.Message,
                                       destination: discord.TextChannel,
                                       *, hide_author_name: bool = False,
-                                      include_stickers: bool = False) -> bool:
+                                      include_stickers: bool = False) -> bool | str:
         """
         Quoted-message style forwarding. Discord regenerates URL embeds in the
         quoted text, preserving video previews. Per-attachment failure reasons
@@ -1029,7 +1170,7 @@ class Forwarding(commands.Cog):
         if native_stickers:
             send_kwargs["stickers"] = native_stickers
         try:
-            await self._send_with_enhanced_handling(
+            landed = await self._send_with_enhanced_handling(
                 destination=destination,
                 message=message,
                 content=quoted_content,
@@ -1045,11 +1186,12 @@ class Forwarding(commands.Cog):
                         file.close()
                 except Exception as cleanup_error:
                     logger.debug(f"Error closing file handle: {cleanup_error}")
-        return True
+        return _NOTHING_LANDED if landed is False else True
 
     async def forward_message(self, formatting: dict, message: discord.Message, destination: discord.TextChannel,
-                              *, hide_author_name: bool = False, include_stickers: bool = False) -> bool:
-        """Post the copy. False when there was nothing to post."""
+                              *, hide_author_name: bool = False, include_stickers: bool = False) -> bool | str:
+        """Post the copy. False when there was nothing to post, ``_NOTHING_LANDED`` when
+        Discord took neither the copy nor the short notice in its place, else True."""
         return await self.forward_as_native_style(
             formatting, message, destination,
             hide_author_name=hide_author_name, include_stickers=include_stickers,
@@ -1057,6 +1199,8 @@ class Forwarding(commands.Cog):
 
     async def _send_with_enhanced_handling(self, destination: discord.TextChannel, message: discord.Message,
                                            **send_kwargs):
+        """Send the copy, shortened when Discord refuses it as it is. False when not even the
+        short notice could be sent; nothing in every other case."""
         formatting = send_kwargs.pop('formatting', {})
         # Popped for the same reason `formatting` is: everything left in send_kwargs is
         # splatted straight into destination.send(), which would reject an unknown kwarg.
@@ -1157,6 +1301,7 @@ class Forwarding(commands.Cog):
                         f"Fallback notice for message {message.id} also failed "
                         f"in destination {destination.id}: {e2}"
                     )
+                    return False
 
     async def _handle_oversized_message(self, destination: discord.TextChannel, message: discord.Message,
                                         send_kwargs: dict, formatting: dict,

@@ -25,6 +25,7 @@ import type {
   UsageWindowDays,
 } from "./types";
 import { apiFetch, discordLoginUrl } from "../_engine/api/http";
+import type { PermissionDetail } from "../_engine/api/permissions";
 
 // Re-export the shared transport surface so pages keep importing from "./api/client".
 export {
@@ -76,11 +77,18 @@ export const api = {
     apiFetch<Rule>(`/api/guilds/${gid}/rules`, { method: "POST", body: JSON.stringify(body) }),
   getRule: (gid: string, rid: string) => apiFetch<Rule>(`/api/guilds/${gid}/rules/${rid}`),
   updateRule: (gid: string, rid: string, body: RuleWriteBody) =>
-    apiFetch<{ ok: boolean }>(`/api/guilds/${gid}/rules/${rid}`, { method: "PUT", body: JSON.stringify(body) }),
+    apiFetch<{ ok: boolean; permission_warnings?: PermissionDetail | null }>(
+      `/api/guilds/${gid}/rules/${rid}`, { method: "PUT", body: JSON.stringify(body) },
+    ),
   deleteRule: (gid: string, rid: string) =>
     apiFetch<void>(`/api/guilds/${gid}/rules/${rid}`, { method: "DELETE" }),
   toggleRule: (gid: string, rid: string) =>
-    apiFetch<{ is_active: boolean }>(`/api/guilds/${gid}/rules/${rid}/toggle`, { method: "PATCH", body: "{}" }),
+    apiFetch<{ is_active: boolean; permission_warnings: PermissionDetail | null }>(
+      `/api/guilds/${gid}/rules/${rid}/toggle`, { method: "PATCH", body: "{}" },
+    ),
+  // What a rule still lacks right now: the Grant permissions button asks again.
+  rulePermissions: (gid: string, rid: string) =>
+    apiFetch<{ permission_warnings: PermissionDetail | null }>(`/api/guilds/${gid}/rules/${rid}/permissions`),
 
   stats: (gid: string, days = 30) =>
     apiFetch<StatsResponse>(`/api/guilds/${gid}/stats?days=${days}`),

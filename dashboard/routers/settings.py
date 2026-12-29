@@ -6,10 +6,19 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel
 
 from dashboard import db
+from dashboard._engine import permissions as perm
 from dashboard._engine.auth.panel_access import has_manage_guild
-from dashboard._engine.discord_cache import discord_cache, missing_permissions, permission_label
+from dashboard._engine.discord_cache import discord_cache
 from dashboard.auth.dependencies import get_current_user, require_panel_access
 from dashboard.services import audit
+from storage.permissions.evaluate import ACCESS_EVERYONE_TEXT
+from storage.settings.permissions import (
+    LOG_CHANNEL,
+    LOG_CHANNEL_SETTING,
+    MANAGER_ROLE,
+    MANAGER_ROLE_SETTING,
+    MANIFEST,
+)
 
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["settings"])
@@ -17,10 +26,6 @@ router = APIRouter(tags=["settings"])
 #: The two switches under ``features``. Anything else is refused rather than written into
 #: the settings document, where nothing reads it.
 FEATURE_KEYS = ("forwarding_enabled", "notify_on_error")
-
-#: What the bot needs in the log channel: it posts embeds there unprompted (rules it had
-#: to switch off, premium changes). Same set the Discord panel refuses a channel without.
-LOG_CHANNEL_PERMS = ["view_channel", "send_messages", "embed_links"]
 
 #: The channel kinds the Discord panel's Log Channel picker offers: text (0) and
 #: announcement (5) channels. Only the bot posts there, so either works.
@@ -104,7 +109,8 @@ async def update_config(
 
     before = await db.guild_settings().find_one(
         {"guild_id": gid},
-        {"_id": 0, "manager_role_id": 1, "master_log_channel_id": 1, "inbound_allowed_guilds": 1},
+        {"_id": 0, "manager_role_id": 1, "master_log_channel_id": 1, "inbound_allowed_guilds": 1,
+         "features": 1},
     )
     if before is None:
         raise HTTPException(status_code=404, detail="Guild configuration not found.")
@@ -159,6 +165,11 @@ async def update_config(
     if not set_fields:
         raise HTTPException(status_code=400, detail="No fields to update.")
 
+    # What the permission manifest says about a changed log channel or manager role, collected
+    # so a save wrong about both says both at once (enforce_settings below).
+    checks: list = []
+    own_problems: list = []
+
     # Who can manage is Manage Server's call, as in the Discord panel and on every other
     # bot: a member who holds only the Manager Role must not hand it to another role or
     # take it away. Asked only when the role actually changes (the page sends the stored
@@ -178,30 +189,23 @@ async def update_config(
             # refused: every member would get full access (owner ruling 2026-11-21, the
             # same refusal TheDecree and ImperialReminder make for their admin roles).
             if new_role == gid:
-                raise HTTPException(
-                    status_code=422,
-                    detail="@everyone cannot manage this bot - that would give every member "
-                           "full access. Pick a specific role.",
-                )
-            # A role from another server, or one an integration hands out, is refused.
-            # This lookup fails CLOSED (owner ruling 2026-12-20, replacing the 2026-09-14
-            # fail-open for roles): the Manager Role grants the whole panel, so when
-            # Discord cannot list the roles the save is refused with a "try again".
-            roles = await discord_cache.guild_roles_raw(gid)
-            if not roles:
-                raise HTTPException(status_code=503, detail=ROLE_LIST_UNREADABLE)
-            role = next((r for r in roles if str(r.get("id")) == new_role), None)
-            if role is None:
-                raise HTTPException(
-                    status_code=422,
-                    detail="That role is not in this server. Pick one of this server's roles.",
-                )
-            if role.get("managed"):
-                raise HTTPException(
-                    status_code=422,
-                    detail=f"@{role.get('name')} is managed by an integration, so anyone that "
-                           f"integration hands it to would get full access. Pick a normal role.",
-                )
+                own_problems.append(
+                    perm.own_problem(ACCESS_EVERYONE_TEXT, setting=MANAGER_ROLE_SETTING))
+            else:
+                # A role from another server, or one an integration hands out, is refused.
+                # This lookup fails CLOSED (owner ruling 2026-12-20, replacing the 2026-09-14
+                # fail-open for roles): the Manager Role grants the whole panel, so when
+                # Discord cannot list the roles the save is refused with a "try again".
+                roles = await discord_cache.guild_roles_raw(gid)
+                if not roles:
+                    raise HTTPException(status_code=503, detail=ROLE_LIST_UNREADABLE)
+                if not any(str(r.get("id")) == new_role for r in roles):
+                    raise HTTPException(
+                        status_code=422,
+                        detail="That role is not in this server. Pick one of this server's roles.",
+                    )
+                checks.append((MANAGER_ROLE_SETTING, {MANAGER_ROLE_SETTING: new_role},
+                               MANAGER_ROLE.key))
 
     if "inbound_allowed_guilds" in set_fields:
         new_text = _inbound_text(set_fields["inbound_allowed_guilds"])
@@ -244,15 +248,10 @@ async def update_config(
 
         # The Discord panel refuses a log channel the bot cannot post embeds in; so does
         # this. It fails open when Discord cannot answer.
-        perms = await discord_cache.bot_channel_permissions(gid, new_log)
-        missing = missing_permissions(perms, LOG_CHANNEL_PERMS)
-        if missing:
-            raise HTTPException(
-                status_code=422,
-                detail=f"The bot is missing permissions in that log channel: "
-                       f"{', '.join(permission_label(m, "channel") for m in missing)}. Grant them in the "
-                       f"channel's settings, then save again.",
-            )
+        checks.append((LOG_CHANNEL_SETTING, {LOG_CHANNEL_SETTING: new_log}, LOG_CHANNEL.key))
+
+    if checks or own_problems:
+        await perm.enforce_settings(MANIFEST, gid, settings=checks, own_problems=own_problems)
 
     result = await db.guild_settings().update_one(
         {"guild_id": gid},
@@ -260,6 +259,12 @@ async def update_config(
     )
     if result.matched_count == 0:
         raise HTTPException(status_code=404, detail="Guild configuration not found.")
+
+    # A new log channel, or forwarding switched off, closes the failures it was about.
+    await perm.clear_incidents_after_save(
+        MANIFEST, gid, before=before, patch=set_fields,
+        incidents_collection=db.permission_incidents,
+    )
 
     # Recorded after the write, and only once it matched, so the history never claims a
     # change that did not happen. The field NAMES are stored, not their values: a log

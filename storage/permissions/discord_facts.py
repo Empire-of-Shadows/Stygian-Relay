@@ -19,6 +19,7 @@ records an incident either way, and clears the incident when the call works.
 
 from __future__ import annotations
 
+import re
 from dataclasses import dataclass
 from typing import Any, Awaitable, Callable, Optional
 
@@ -143,12 +144,16 @@ def incident_target(manifest: Any, feature_key: str, target: Any = None,
     the feature's one record.
 
     Only a ``per_target`` feature (``Feature.per_target``) has targets: ``target`` when
-    given, else the ``role`` the call acts on (an object or an id), as text. Any other
-    feature answers None whatever is passed, so its records are keyed exactly as
-    before. Never raises (an unreadable manifest is None)."""
+    given, else the ``role`` the call acts on (an object or an id), as text. For a feature
+    whose targets are the bot's own things (``Feature.target_kind`` "custom", 2026-12-29)
+    only ``target`` counts: a role is not one of them. Any other feature answers None
+    whatever is passed, so its records are keyed exactly as before. Never raises (an
+    unreadable manifest is None)."""
     try:
         if manifest is None or not manifest.is_per_target(feature_key):
             return None
+        if manifest.has_custom_targets(feature_key):
+            role = None
     except Exception:
         return None
     aim = target if target is not None else role
@@ -162,6 +167,57 @@ def _with_target(target: Optional[str]) -> dict:
     """The ``target=`` keyword for a store call, empty for no target, so a store call
     without a target is made exactly as before targets existed."""
     return {} if target is None else {"target": target}
+
+
+def record_server(guild: Any, record_guild: Any = None) -> tuple[Any, dict]:
+    """Where an incident of a call made in ``guild`` is kept (2026-12-29): the id of the
+    record server and the ``failed_in=`` keyword of its ``record`` call.
+
+    Without ``record_guild`` that is ``guild`` and no keyword, so every store call is made
+    exactly as before. With it (a guild object or an id), its id, and ``failed_in`` naming
+    ``guild``, even when both are the same server: the store then takes an earlier
+    failure's mark off. An id that is no server ("") is passed on as it is and the store
+    refuses it; it is never replaced by ``guild``, whose admins must not be shown another
+    server's record."""
+    if record_guild is None:
+        return guild.id, {}
+    return getattr(record_guild, "id", record_guild), {"failed_in": guild.id}
+
+
+def _typed(name: Any) -> str:
+    """A name members can write, as it was typed: no bold, no mention and no link hidden
+    behind words. ``escape_markdown`` leaves a second ``[words](address)`` as a link, and
+    the name may come from another server."""
+    return re.sub(r"([\\_*~|`\[<])", r"\\\1", str(name))
+
+
+def incident_text(text: str, guild: Any, record_id: Any, channel: Any = None) -> str:
+    """``text`` as an admin of the record server reads it (2026-12-29).
+
+    Unchanged when the call was made in that same server. Otherwise the reader may not be
+    in ``guild``: a ``<#id>`` mention of its channel would not render for them, and "Server
+    Settings" would read as their own. So the text starts with the server (and the channel
+    the call acted on) by name, and names the channel instead of mentioning it. ``channel``
+    is the call's (an object or an id); a name that cannot be read is left out, and the
+    mention then becomes the channel's id."""
+    if str(record_id).strip() == str(guild.id):
+        return text
+    channel_id = getattr(channel, "id", channel)
+    named = None
+    if channel_id is not None:
+        name = getattr(channel, "name", None)
+        if not name:
+            try:
+                name = getattr(GuildFacts(guild)._channel(channel_id), "name", None)
+            except Exception:
+                name = None
+        named = f"**#{_typed(name)}**" if name else None
+        text = text.replace(f"<#{channel_id}>", named or f"the channel `{channel_id}`")
+    server = getattr(guild, "name", None)
+    place = f"in {named} of another server" if named else "in another server"
+    if server:
+        place = f"{place}, **{_typed(server)}**"
+    return f"This happened {place}, so it has to be fixed there.\n\n{text}"
 
 
 @dataclass(frozen=True)
@@ -189,7 +245,8 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                       action: Callable[[], Awaitable[Any]], *, channel: Any = None,
                       role: Any = None, role_use: str = "assign", where: str = "",
                       channel_setting: Optional[str] = None,
-                      clear_on_success: bool = True, target: Any = None) -> GuardResult:
+                      clear_on_success: bool = True, target: Any = None,
+                      record_guild: Any = None) -> GuardResult:
     """Run one elevated Discord call for ``feature_key`` under the permission guard.
 
     Inputs:
@@ -215,6 +272,14 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                     is kept under (``incident_target``: this, else the ``role``); its
                     record, and only its record, is written and cleared. Ignored for
                     every other feature.
+        record_guild: (2026-12-29; default None: ``guild``, as before) the server the
+                    incident is recorded and cleared under, a guild object or an id, for a
+                    call made in ``guild`` on behalf of another server (a message forwarded
+                    to a channel elsewhere: the server that owns the rule). ``guild`` alone
+                    is checked. The record then carries ``failed_in`` (``record_server``),
+                    so no re-check of the record server closes it, and its text names the
+                    other server and channel (``incident_text``). Pass it on every call of
+                    such a feature, a same-server one too.
 
     Pre-check problem: the incident is recorded with the verdict's names and text, and
     ``action`` is NOT called. A pre-check whose problems are ALL "unknown" (the roles, the
@@ -233,6 +298,7 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
     # A removal's record names the role it was taking away (2026-12-21, B2), so a later
     # successful removal of that role can close it, and only it.
     removing = removal_keyword(role_use, role_id)
+    record_id, origin = record_server(guild, record_guild)
 
     def _check() -> Verdict:
         return evaluate_action(manifest, feature_key, GuildFacts(guild), channel_id=channel_id,
@@ -248,9 +314,10 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
             return GuardResult(ok=False, verdict=verdict)
         missing = tuple(verdict.missing())
         if incidents is not None:
-            await incidents.record(guild.id, feature_key, missing, where, text=verdict.text(),
+            await incidents.record(record_id, feature_key, missing, where,
+                                   text=incident_text(verdict.text(), guild, record_id, channel),
                                    server_scope=incident_server_scope(verdict), **keyed,
-                                   **removing)
+                                   **removing, **origin)
         return GuardResult(ok=False, verdict=verdict, missing=missing)
 
     try:
@@ -271,18 +338,19 @@ async def run_guarded(incidents: Any, manifest: Manifest, guild: Any, feature_ke
                     f"where={where or '-'}")
         if incidents is not None:
             # A refusal the re-check cannot explain is not known to be server-wide.
-            await incidents.record(guild.id, feature_key, missing, where, text=text,
+            await incidents.record(record_id, feature_key, missing, where,
+                                   text=incident_text(text, guild, record_id, channel),
                                    server_scope=(not after.ok) and incident_server_scope(after),
-                                   **keyed, **removing)
+                                   **keyed, **removing, **origin)
         return GuardResult(ok=False, verdict=after, forbidden=True, missing=missing)
 
     if incidents is not None:
         if clear_on_success:
-            await incidents.clear(guild.id, feature_key, **keyed)
+            await incidents.clear(record_id, feature_key, **keyed)
         elif removing:
             # A removal that worked closes only what a refused removal of the same role
             # opened (2026-12-21, B2); an add's incident stays (owner ruling).
-            await incidents.clear(guild.id, feature_key, **keyed, **removing)
+            await incidents.clear(record_id, feature_key, **keyed, **removing)
     return GuardResult(ok=True, result=result, verdict=verdict)
 
 
