@@ -1,5 +1,17 @@
 # Changelog
 
+## [Unreleased] - 2026-12-29 (privacy and holiday wording)
+
+### Fixed
+- **The privacy texts now name the technical logs.** `/privacy` said your IP address is not
+  stored. When you use the dashboard, its log files do hold your IP address, along with your
+  name and ID. `/privacy`, the Privacy page and the Privacy Policy now say so. What is logged
+  has not changed.
+
+### Changed
+- **Holiday Artwork says what it covers:** the pictures in the bot's messages, not the bot's
+  avatar and banner.
+
 ## [Unreleased] - 2026-12-26 (one word for a setting that is not set)
 
 ### Changed

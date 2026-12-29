@@ -23,6 +23,7 @@ Discord-free, so a dashboard can import it::
         RequiredClear, required_clears,                      # a clear that switches it off
         Verdict, Problem, RoleFacts, StaticFacts, grant_url, # the answers and facts
         PermissionIncidents,                                 # runtime failures
+        MentionRights, decide_mentions,                      # who a member's text may ping
         PERMISSION_BITS, BASELINE, bits_of, names_of, display, has,
     )
 
@@ -109,6 +110,13 @@ from .manifest import (
     read_ids,
     read_path,
 )
+from .mentions import (
+    MAX_MENTION_IDS,
+    MentionDecision,
+    MentionRights,
+    decide_mentions,
+    mentions_in,
+)
 
 __all__ = [
     "ALIASES",
@@ -180,4 +188,9 @@ __all__ = [
     "ids_changed",
     "read_ids",
     "read_path",
+    "MAX_MENTION_IDS",
+    "MentionDecision",
+    "MentionRights",
+    "decide_mentions",
+    "mentions_in",
 ]

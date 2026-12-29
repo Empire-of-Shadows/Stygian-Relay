@@ -257,9 +257,12 @@ def _refusal_for(resp: httpx.Response, what: str) -> CreateRefused:
     return CreateRefused(f"Discord could not create the {what} right now. Try again in a moment.", status=502)
 
 
-async def create_role(guild_id: str, raw_name: str, *, reason: str) -> Dict[str, Any]:
-    """Create a plain role (Discord's defaults, same as the panel). Returns it in the
-    role picker's shape. Raises ``CreateRefused``."""
+async def create_role(
+    guild_id: str, raw_name: str, *, reason: str, mentionable: bool = False,
+) -> Dict[str, Any]:
+    """Create a plain role (Discord's defaults, same as the panel). ``mentionable=True``
+    is for a role the bot is going to ping: without it the ping needs Mention Everyone
+    (2026-12-29). Returns it in the role picker's shape. Raises ``CreateRefused``."""
     guild_id = str(guild_id)
     ok, name, error = validate_role_name(raw_name)
     if not ok:
@@ -268,7 +271,10 @@ async def create_role(guild_id: str, raw_name: str, *, reason: str) -> Dict[str,
     if not abilities["roles"]["allowed"]:
         raise CreateRefused(f"The bot {abilities['roles']['reason']}.", status=403)
 
-    resp = await _post(f"/guilds/{guild_id}/roles", {"name": name}, reason)
+    body: Dict[str, Any] = {"name": name}
+    if mentionable:
+        body["mentionable"] = True
+    resp = await _post(f"/guilds/{guild_id}/roles", body, reason)
     if resp.status_code not in (200, 201):
         raise _refusal_for(resp, "role")
     discord_cache.invalidate_guild(guild_id)

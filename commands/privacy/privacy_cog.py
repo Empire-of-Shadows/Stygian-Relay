@@ -80,12 +80,14 @@ class PrivacyCog(commands.Cog):
             stored_summary=(
                 "- Your privacy switches\n"
                 "- Any forwarding rule filter that explicitly names your user ID\n"
-                "- Admin audit entries and premium purchase receipts (if applicable)"
+                "- Admin audit entries and premium purchase receipts (if applicable)\n"
+                "- Technical logs, which can hold your name and ID, and your IP address when you use "
+                "the dashboard. Old log files are deleted automatically"
             ),
             not_stored_summary=(
                 "- The messages it forwards (for 90 days it keeps a reference to the original "
                 "message, never its text or author)\n"
-                "- Your DMs or personal information (email, IP, location)"
+                "- Your DMs, email address or location"
             ),
             toggles=_TOGGLES,
             toggles_intro=(
@@ -98,7 +100,8 @@ class PrivacyCog(commands.Cog):
             ),
             delete_keeps=(
                 "- Copies already posted into Discord channels (Relay does not own them)\n"
-                "- Your privacy switches above, admin audit entries, and premium receipts"
+                "- Your privacy switches above, admin audit entries, and premium receipts\n"
+                "- Technical logs, which are deleted on their own schedule"
             ),
             dashboard_url=f"{DASHBOARD_URL}/me/privacy",
             get_toggles=_get_toggles,

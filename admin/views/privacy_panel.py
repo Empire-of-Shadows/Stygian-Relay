@@ -61,6 +61,10 @@ class PrivacyDeleteResult:
     summary: str = ""
     empty_message: str = "No data was found for your account. You are already clean."
     footer: str = ""
+    # The result screen's heading and first line, for a bot that takes a name off its
+    # records rather than deleting them. ``{scope}`` is the scope the member chose.
+    title: str = "Data Deleted"
+    message: str = "Your data has been removed from {scope}."
 
 
 class PrivacyDeleteRefused(Exception):
@@ -684,9 +688,9 @@ class PrivacySession:
             container.add_item(discord.ui.TextDisplay("## No Data Found"))
             container.add_item(discord.ui.TextDisplay(result.empty_message))
         else:
-            container.add_item(discord.ui.TextDisplay("## Data Deleted"))
+            container.add_item(discord.ui.TextDisplay(f"## {result.title}"))
             container.add_item(
-                discord.ui.TextDisplay(f"Your data has been removed from {scope_label}.")
+                discord.ui.TextDisplay(result.message.replace("{scope}", scope_label))
             )
             if result.summary.strip():
                 container.add_item(discord.ui.TextDisplay(result.summary.strip()))

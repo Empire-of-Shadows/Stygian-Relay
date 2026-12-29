@@ -451,9 +451,10 @@ HOLIDAY_ART_NODE = PanelNode(
     kind="option_select",
     blurb="Show Halloween, Christmas and New Year pictures on their dates.",
     description=(
-        "My pictures change for the holidays: Halloween all of October, Christmas "
-        "from December 1 to 25, and New Year from December 26 to January 3. "
-        "Choose **Off** to keep the standard pictures all year in this server."
+        "The pictures in the bot's messages change for the holidays: Halloween all of "
+        "October, Christmas from December 1 to 25, and New Year from December 26 to "
+        "January 3. Choose **Off** to keep the standard pictures all year in this server. "
+        "The bot's avatar and banner are not part of this setting."
     ),
     options=[("true", "On"), ("false", "Off")],
     get_values=_get_holiday_art,

@@ -204,8 +204,14 @@ async def send_unhandled_failure_notice(
     SUPPORT_INVITE_URL - callers check support_invite_url() first and otherwise keep
     discord.py's default handler, so a bot without a URL behaves exactly as before.
     Never raises: a failure here must not mask the original error in the log.
+    The line carries the member's id, so a reported failure can be found by it.
     """
-    logger.error("unhandled error in %s", where, exc_info=(type(error), error, error.__traceback__))
+    logger.error(
+        "unhandled error in %s for user %s in guild %s", where,
+        getattr(getattr(interaction, "user", None), "id", None),
+        getattr(interaction, "guild_id", None),
+        exc_info=(type(error), error, error.__traceback__),
+    )
     try:
         notice = build_failure_notice_layout(
             "Something went wrong", "That did not go through. Please try again."

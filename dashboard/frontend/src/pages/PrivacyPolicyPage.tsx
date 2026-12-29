@@ -32,7 +32,10 @@ import { DashHero } from "../_engine/components/DashHero";
 // Corrected again 2026-12-09 (same effective date): a removal the bot did not see, and data
 // left over from earlier removals, are now deleted 48 hours after the bot finds them, and the
 // daily forwarding count and cooldown timers now go with the rest.
-const EFFECTIVE_DATE = "December 9, 2026";
+//
+// Corrected 2026-12-29: the technical logs were not named. The dashboard's activity log
+// (dashboard/_engine/activity.py) writes the visitor's name, ID and IP address.
+const EFFECTIVE_DATE = "December 29, 2026";
 
 export function PrivacyPolicyPage() {
   return (
@@ -94,6 +97,13 @@ export function PrivacyPolicyPage() {
             <li>
               <strong>An audit log</strong> of configuration and rule changes (who changed what, and
               when) so administrators can review activity.
+            </li>
+            <li>
+              <strong>Technical logs:</strong> the bot and the dashboard write log files so we can
+              find faults and protect the service. They can hold your user ID and name beside
+              something you did, such as changing a setting. When you use the dashboard they also
+              hold your IP address. Old log files are deleted automatically. Logs are not part of
+              an export or an erase request.
             </li>
             <li><strong>Premium subscription status</strong> for servers with a premium plan.</li>
             <li><strong>A session cookie</strong> that keeps you signed in to the dashboard.</li>

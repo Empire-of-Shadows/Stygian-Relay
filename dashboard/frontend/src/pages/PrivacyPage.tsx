@@ -406,6 +406,11 @@ export function PrivacyPage() {
             </li>
             <li>Your privacy choices above, so an erasure never switches relaying back on.</li>
             <li>Premium purchase records, which are a receipt rather than your data.</li>
+            <li>
+              Technical logs, which can hold your name and ID beside something you did, and
+              your IP address when you use this dashboard. Old log files are deleted
+              automatically. They are not part of the export either.
+            </li>
           </ul>
 
           <div className="admin-actions">

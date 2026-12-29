@@ -167,7 +167,7 @@ ADMIN = HelpCategory(
         "went out today. Add Rule walks through source channel, destination "
         "server (when there is more than one to choose from), destination channel, "
         "and a name\n"
-        "\N{BULLET} **Holiday Artwork** - whether my pictures change for the holidays\n"
+        "\N{BULLET} **Holiday Artwork** - whether the pictures in the bot's messages change for the holidays\n"
         "\N{BULLET} **Premium** - your current status and limits, read-only\n"
         "\n"
         "**`/premium status`**\n"
