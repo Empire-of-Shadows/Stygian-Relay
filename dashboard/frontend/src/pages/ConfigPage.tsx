@@ -41,12 +41,13 @@ import { PermissionSaveNotices, usePermissionSave } from "../_engine/components/
 // Rail definition
 // ---------------------------------------------------------------------------
 
-type Slug = "forwarding" | "cross_server" | "logging" | "access";
+type Slug = "forwarding" | "cross_server" | "logging" | "holiday_art" | "access";
 
 /** The draft fields each rail entry owns. Save and dirty-checking both use it. */
 type DraftField =
   | "forwarding_enabled"
   | "notify_on_error"
+  | "holiday_art_enabled"
   | "inbound_text"
   | "master_log_channel_id"
   | "manager_role_id";
@@ -54,6 +55,7 @@ type DraftField =
 interface Draft {
   forwarding_enabled: boolean;
   notify_on_error: boolean;
+  holiday_art_enabled: boolean;
   master_log_channel_id: string | null;
   manager_role_id: string | null;
   /** Kept as raw text so a half-typed list is not thrown away on every stroke. */
@@ -113,6 +115,15 @@ const RAIL_GROUPS: { name: string; items: RailItem[] }[] = [
         fields: ["master_log_channel_id"],
         search: ["Log channel", "Master log channel", "Activity log", "Where errors are posted"],
       },
+      {
+        slug: "holiday_art",
+        label: "Holiday Artwork",
+        title: "Holiday Artwork",
+        blurb:
+          "The pictures in the bot's messages change for the holidays: Halloween all of October, Christmas from December 1 to 25, and New Year from December 26 to January 3. The bot's avatar and banner are not part of this setting.",
+        fields: ["holiday_art_enabled"],
+        search: ["Halloween", "Christmas", "New Year", "Seasonal pictures"],
+      },
     ],
   },
   {
@@ -166,6 +177,7 @@ function toDraft(config: GuildConfig): Draft {
     // missing switch as on, matching the bot.
     forwarding_enabled: features?.forwarding_enabled ?? true,
     notify_on_error: features?.notify_on_error ?? true,
+    holiday_art_enabled: features?.holiday_art_enabled ?? true,
     master_log_channel_id: config.master_log_channel_id ?? null,
     manager_role_id: config.manager_role_id ?? null,
     inbound_text: (config.inbound_allowed_guilds ?? []).join(", "),
@@ -189,7 +201,11 @@ function patchFor(item: RailItem, draft: Draft, saved: Draft): ConfigPatch {
   const patch: ConfigPatch = {};
   for (const field of item.fields) {
     if (!fieldDirty(field, draft, saved)) continue;
-    if (field === "forwarding_enabled" || field === "notify_on_error") {
+    if (
+      field === "forwarding_enabled" ||
+      field === "notify_on_error" ||
+      field === "holiday_art_enabled"
+    ) {
       // Sent as a features patch, which the API expands to dotted
       // `features.<switch>` writes - only the switches that changed.
       patch.features = { ...(patch.features ?? {}), [field]: draft[field] };
@@ -206,7 +222,7 @@ function patchFor(item: RailItem, draft: Draft, saved: Draft): ConfigPatch {
 
 /** No section has permission warnings of its own to read; a refused save still shows here. */
 const NO_FEATURES: Record<Slug, readonly string[]> = {
-  forwarding: [], cross_server: [], logging: [], access: [],
+  forwarding: [], cross_server: [], logging: [], holiday_art: [], access: [],
 };
 
 /**
@@ -588,6 +604,19 @@ export function ConfigPage() {
               </Fieldset>
             )}
 
+            {slug === "holiday_art" && (
+              <Fieldset title="Pictures">
+                <FRow full>
+                  <ToggleField
+                    label="Show holiday pictures in this server"
+                    value={draft.holiday_art_enabled}
+                    onChange={(v) => update({ holiday_art_enabled: v })}
+                    description="Off keeps the standard pictures all year."
+                  />
+                </FRow>
+              </Fieldset>
+            )}
+
             {slug === "access" && (
               <Fieldset title="Delegated access">
                 <FRow full>
@@ -702,6 +731,8 @@ function railBadge(
       return draft.master_log_channel_id
         ? { text: "On", tone: "ok" }
         : { text: "Off", tone: "" };
+    case "holiday_art":
+      return draft.holiday_art_enabled ? { text: "On", tone: "ok" } : { text: "Off", tone: "" };
     case "access":
       return draft.manager_role_id ? { text: "1 role", tone: "ok" } : { text: "None", tone: "" };
   }

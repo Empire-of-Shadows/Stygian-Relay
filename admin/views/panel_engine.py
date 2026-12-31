@@ -390,6 +390,9 @@ class PanelNode:
     list_action_label: Optional[str] = None            # e.g. "Delete"; None => browse-only
     list_action: Optional[Callable] = None             # async (guild_id, value) -> bool; act on chosen item
     list_action_confirm_line: Optional[Callable] = None  # sync (item) -> str; confirm-step text
+    # sync (item) -> what the change history keeps of the item the action removed (its name
+    # beside its id, say), read before the action runs; None => the bare list_item_value.
+    list_action_audit_value: Optional[Callable] = None
     list_count: Optional[Callable] = None              # async (guild_id) -> int; efficient summary count
     list_extra_action_label: Optional[str] = None      # e.g. "Add Rule"; None => no extra button
     # async (cog, interaction, guild, ctx: ActionContext) -> None - the same contract

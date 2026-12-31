@@ -23,9 +23,9 @@ from storage.settings.permissions import (
 logger = logging.getLogger(__name__)
 router = APIRouter(tags=["settings"])
 
-#: The two switches under ``features``. Anything else is refused rather than written into
+#: The switches under ``features`` (the third is Holiday Artwork, ``utils/holiday_art.py``). Anything else is refused rather than written into
 #: the settings document, where nothing reads it.
-FEATURE_KEYS = ("forwarding_enabled", "notify_on_error")
+FEATURE_KEYS = ("forwarding_enabled", "notify_on_error", "holiday_art_enabled")
 
 #: The channel kinds the Discord panel's Log Channel picker offers: text (0) and
 #: announcement (5) channels. Only the bot posts there, so either works.
@@ -50,7 +50,7 @@ def _inbound_text(ids) -> str:
 
 
 def _features(doc: dict) -> dict:
-    """The two switches, a missing one reading ON the way the bot reads it."""
+    """The switches, a missing one reading ON the way the bot reads it."""
     stored = doc.get("features") or {}
     return {key: bool(stored.get(key, True)) for key in FEATURE_KEYS}
 

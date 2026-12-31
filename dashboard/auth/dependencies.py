@@ -67,3 +67,11 @@ async def panel_reader(guild_id: str, session: dict = Depends(get_current_user))
     ``fresh``, so nothing can be set from the browser."""
     await require_panel_access(session, guild_id)
     return session
+
+
+async def panel_writer(guild_id: str, session: dict = Depends(get_current_user)) -> dict:
+    """The WRITE gate as a dependency, for a route the dashboard engine mounts
+    (``make_create_router``): as ``panel_reader``, but Discord is asked now. CSRF is the app's
+    middleware, before any route."""
+    await require_panel_access(session, guild_id, fresh=True)
+    return session

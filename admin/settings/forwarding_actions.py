@@ -952,6 +952,10 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         name = item.get("rule_name") or "(unnamed)"
         return f"Permanently delete rule **{name}**? This can't be undone."
 
+    def _history_value(item: dict) -> dict:
+        # The dashboard's change history names the rule from this; the rule itself is gone.
+        return {"rule_id": _item_value(item), "rule_name": item.get("rule_name") or None}
+
     async def _delete(guild_id, rule_id: str) -> bool:
         deleted = await guild_manager.permanently_delete_rule(str(guild_id), rule_id)
         if deleted:
@@ -980,6 +984,7 @@ def make_forwarding_rules_node(async_description=None) -> PanelNode:
         list_action_label="Delete",
         list_action=_delete,
         list_action_confirm_line=_confirm_line,
+        list_action_audit_value=_history_value,
         list_extra_action_label="Add Rule",
         list_extra_action=_launch_wizard,
     )

@@ -84,7 +84,7 @@ OVERVIEW = HelpCategory(
         "Pick a category from the dropdown below.\n"
         "\n"
         f"The web dashboard at {DASHBOARD_URL} covers the same setup in the "
-        "browser, apart from Holiday Artwork and Delete Server Data.\n"
+        "browser, apart from Delete Server Data.\n"
         "\n"
         "Responses to /help are only visible to you."
     ),
@@ -185,7 +185,7 @@ ADMIN = HelpCategory(
         "to the inbound allowlist first\n"
         "\n"
         "**Web dashboard**\n"
-        f"The same setup, apart from Holiday Artwork and Delete Server Data, is at "
+        f"The same setup, apart from Delete Server Data, is at "
         f"{DASHBOARD_URL} - sign in with Discord. It adds a rule editor with filters and pause/resume, "
         "forwarding stats, and a history of who changed what.\n"
         "\n"

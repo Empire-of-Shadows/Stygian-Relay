@@ -157,9 +157,12 @@ function describePanel(
   }
   // Older entries name the list's previous key (manage_rules); the section is stable.
   if (section === "forwarding_rules") {
-    return action === "delete"
-      ? "Deleted a forwarding rule in the Discord panel."
-      : "Changed the forwarding rules in the Discord panel.";
+    if (action !== "delete") return "Changed the forwarding rules in the Discord panel.";
+    // Entries before 2026-12-30 hold the deleted rule's id only, as plain text.
+    const name = (p.old_value as { rule_name?: unknown } | null | undefined)?.rule_name;
+    return typeof name === "string" && name
+      ? `Deleted the forwarding rule "${name}" in the Discord panel.`
+      : "Deleted a forwarding rule in the Discord panel.";
   }
   switch (key) {
     case "manager_role":
@@ -190,6 +193,7 @@ function humanFields(fields: string[]): string {
     is_enabled: "the master switch",
     "features.forwarding_enabled": "the master switch",
     "features.notify_on_error": "the daily limit notice",
+    "features.holiday_art_enabled": "holiday artwork",
     master_log_channel_id: "the log channel",
     manager_role_id: "who can manage",
     inbound_allowed_guilds: "the cross-server allowlist",

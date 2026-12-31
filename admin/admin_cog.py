@@ -3248,6 +3248,12 @@ class AdminCog(commands.Cog):
                 else node.list_format_line(chosen, 0)
             )
             action_label = node.list_action_label or "Confirm"
+            audit_value: object = str(value)
+            if node.list_action_audit_value is not None:
+                try:
+                    audit_value = node.list_action_audit_value(chosen)
+                except Exception as e:
+                    logger.warning(f"No history name for {node.key} ({value}): {type(e).__name__}")
 
             async def on_list_confirm(confirm_interaction: discord.Interaction):
                 if not self._check_cooldown(confirm_interaction.user.id, node.key, guild.id):
@@ -3273,7 +3279,7 @@ class AdminCog(commands.Cog):
                     )
                     await self._audit(
                         confirm_interaction, guild.id, node,
-                        old_value=str(value), new_value=None,
+                        old_value=audit_value, new_value=None,
                         action="delete", parent_node=parent_node,
                     )
                     try:

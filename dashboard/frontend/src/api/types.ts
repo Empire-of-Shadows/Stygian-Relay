@@ -226,10 +226,11 @@ export interface PremiumStatus {
   plans: PlanLimits;
 }
 
-/** The two switches. A missing one reads as on, the way the bot reads it. */
+/** The switches. A missing one reads as on, the way the bot reads it. */
 export interface GuildFeatures {
   forwarding_enabled: boolean;
   notify_on_error: boolean;
+  holiday_art_enabled: boolean;
 }
 
 export interface GuildConfig {

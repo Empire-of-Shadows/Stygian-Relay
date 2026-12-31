@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased] - 2026-12-30 (holiday artwork on the dashboard)
+
+### Added
+- **Holiday Artwork is on the dashboard too.** You can switch the holiday pictures on or off in
+  the server settings, not only in the admin panel.
+
+### Changed
+- **The change history names a rule deleted in Discord.** It used to say only that a rule was
+  deleted. Rules deleted before this update still show without a name.
+
 ## [Unreleased] - 2026-12-30 (delete a server's data, create from the dashboard)
 
 ### Added
