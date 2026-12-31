@@ -153,9 +153,8 @@ async def PERMISSION_TARGET_NAMES(guild_id: int, targets) -> dict:
 async def resolve_panel_role(user: discord.Member, guild_id: int) -> str:
     """Return "admin" | "none" - the Relay panel has no Mod tier.
 
-    Mirrors ``permissions.can_manage_guild_settings``: Administrator (or Manage
-    Server) grants admin, and so does the configured ``manager_role_id``, which is
-    a full delegation of panel access (relay's equivalent of the fleet's Panel
+    Administrator (or Manage Server) grants admin, and so does the configured
+    ``manager_role_id``, which is a full delegation of panel access (relay's equivalent of the fleet's Panel
     Access Roles), not a limited tier. Anything else is "none".
     """
     perms = getattr(user, "guild_permissions", None)

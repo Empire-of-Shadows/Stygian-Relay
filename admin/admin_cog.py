@@ -126,6 +126,8 @@ from .views.panel_engine import (
     _child_summary,
     _option_label,
     _get_default_option_value,
+    mentionable_history,
+    merged_picks,
 )
 from .views.base import (
     build_failure_notice_layout,
@@ -540,6 +542,10 @@ class AdminCog(commands.Cog):
         ):
             return
         try:
+            if getattr(node, "kind", None) == "mentionable_select":
+                # Roles by name and id; members by id only, never by name.
+                old_value, new_value = (
+                    mentionable_history(v, interaction.guild) for v in (old_value, new_value))
             await audit_log_entry(
                 guild_id=int(guild_id),
                 actor_id=int(interaction.user.id),
@@ -1102,7 +1108,7 @@ class AdminCog(commands.Cog):
         if node.kind == "menu":
             await self._show_menu(interaction, node, guild, parent_node, grandparent_node, edit, back_label, refresh_parent, session)
 
-        elif node.kind in ("role_select", "channel_select", "option_select"):
+        elif node.kind in PICKER_KINDS:
             await self._show_select(interaction, node, guild, parent_node, grandparent_node, edit, back_label, refresh_parent, session)
 
         elif node.kind == "modal_input":
@@ -1467,7 +1473,7 @@ class AdminCog(commands.Cog):
     ):
         """Render a select PanelNode on message 2.
 
-        Handles the role_select / channel_select / option_select kinds via a
+        Handles the ``PICKER_KINDS`` via a
         single auto-saving select component. Enforces premium gating
         (`premium_values`, `premium_max_values`) and runs the per-node
         Discord permission checks declared on `node.required_channel_perms`
@@ -1486,9 +1492,18 @@ class AdminCog(commands.Cog):
         current_values = list(await node.get_values(guild.id)) if node.get_values else []
         premium = await self._is_premium(guild.id)
 
+        def _saver(drawn: list):
+            """``on_save`` for a select drawn with these values."""
+            if not node.merge_picks:
+                return on_save
+
+            async def _save(save_interaction: discord.Interaction, values: list):
+                await on_save(save_interaction, values, list(drawn))
+            return _save
+
         def _block(values: list, select_nonce: Optional[str] = None) -> list:
             return build_select_block(
-                node, values, guild, on_save, on_clear=on_clear_fn,
+                node, values, guild, _saver(values), on_clear=on_clear_fn,
                 is_premium=premium, on_create=on_create_fn, create_label=_create_label,
                 select_nonce=select_nonce,
             )
@@ -1507,13 +1522,14 @@ class AdminCog(commands.Cog):
             summary line follows a save."""
             if inline_host is None:
                 return build_select_view(
-                    node, values, guild, on_save, on_back, on_clear_fn, back_label,
+                    node, values, guild, _saver(values), on_back, on_clear_fn, back_label,
                     is_premium=premium, on_create=on_create_fn, create_label=_create_label,
                     select_nonce=select_nonce,
                 )
             return await inline_host(node.key, _block(values, select_nonce), _stored_block, opening)
 
-        async def on_save(save_interaction: discord.Interaction, values: list):
+        async def on_save(save_interaction: discord.Interaction, values: list,
+                          drawn: Optional[list] = None):
             if not self._check_cooldown(save_interaction.user.id, node.key, guild.id):
                 await save_interaction.response.send_message(
                     view=build_notice_layout("Slow Down", "Saving too quickly, please wait a moment."),
@@ -1522,6 +1538,10 @@ class AdminCog(commands.Cog):
                 return
 
             await save_interaction.response.defer(ephemeral=True)
+            merged_with: Optional[list] = None
+            if drawn is not None and node.get_values:  # PanelNode.merge_picks
+                merged_with = list(await node.get_values(guild.id))
+                values = merged_picks(values, drawn, merged_with)
 
             async def _refuse(notice_view) -> None:
                 """Send the refusal AND redraw the editor on its stored values.
@@ -1628,6 +1648,17 @@ class AdminCog(commands.Cog):
                         ))
                         return
 
+            # Two admins who each take out a different pick must not empty a list only Clear
+            # may empty (an empty list can mean "everything").
+            if merged_with is not None and len(values) < node.min_values:
+                await _refuse(build_notice_layout(
+                    "Not Saved",
+                    f"**{node.label}** was changed by somebody else in the meantime, or could "
+                    "not be read, and this would leave it empty. Nothing was saved. Press Clear "
+                    "to empty it.",
+                ))
+                return
+
             # Value-level validation against live guild state (e.g. channel-in-category).
             if node.value_validator and values:
                 err = await node.value_validator(guild, values)
@@ -1638,9 +1669,12 @@ class AdminCog(commands.Cog):
                     ))
                     return
 
-            old_vals = list(await node.get_values(guild.id)) if node.get_values else []
+            old_vals = merged_with if merged_with is not None else (
+                list(await node.get_values(guild.id)) if node.get_values else [])
             try:
-                success = await node.set_values(guild.id, values)
+                success = await (
+                    node.set_values(guild.id, values) if merged_with is None
+                    else node.set_values(guild.id, values, merged_with))
             except Exception as save_exc:
                 logger.exception("Select save failed for node=%s", node.key)
                 await _refuse(build_failure_notice_layout(
@@ -1683,6 +1717,12 @@ class AdminCog(commands.Cog):
                     await node.post_save_hook(save_interaction, guild.id, values)
                 if refresh_parent:
                     await refresh_parent()
+            elif merged_with is not None:
+                await _refuse(build_notice_layout(
+                    "Not Saved",
+                    f"**{node.label}** was changed by somebody else just now, or could not be "
+                    "read. Nothing was saved. Look at it as it is now, then try again.",
+                ))
             else:
                 await _refuse(
                     build_notice_layout("Failed to save", f"Could not save **{node.label}**."),
@@ -3678,6 +3718,9 @@ class AdminCog(commands.Cog):
 
         if node.kind in ("modal_input", "dual_modal_input"):
             return str(vals[0]) if vals[0] else NOT_SET
+
+        if node.kind == "mentionable_select":
+            return _child_summary(node, vals, guild)
 
         return _child_summary(node, vals)
 

@@ -173,6 +173,13 @@ async def bot_invite_url():
     return {"url": url}
 
 
+def forget_listings(guild_id: str) -> None:
+    """Drop one server's cached channel and role lists, so a channel or role just created here
+    is in the next one. The engine's own cache is dropped by the create itself."""
+    _channels_cache.pop(guild_id, None)
+    _roles_cache.pop(guild_id, None)
+
+
 async def fetch_guild_channels(guild_id: str) -> list[dict]:
     """The guild's channel listing, from the shared 60-second cache.
 

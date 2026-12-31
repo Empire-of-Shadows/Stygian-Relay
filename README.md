@@ -80,7 +80,7 @@ Rules within one server need neither step.
 
 | Command | Who can use it | What it does |
 |---|---|---|
-| `/admin panel` | Manage Server or the manager role | Server settings and the Forwarding Rules list, with the Add Rule wizard. |
+| `/admin panel` | Manage Server or the manager role | Server settings and the Forwarding Rules list, with the Add Rule wizard. **Delete Server Data** (Manage Server only) empties this server's stored data. |
 | `/premium status` | Everyone | Whether this server has premium, and its limits. |
 | `/help` | Everyone | How the bot works. |
 

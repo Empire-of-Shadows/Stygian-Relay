@@ -1,5 +1,6 @@
 import logging
 import time
+from datetime import datetime, timezone
 from typing import Optional
 
 import discord
@@ -476,6 +477,60 @@ async def purge_guild_data(guild_id: str, guild_name: str = "", *,
         logger.error(f"❌ Could not remove the purge record of guild {gid}: {type(e).__name__}")
         return False
     return True
+
+
+# Today's copy count is what the daily limit is counted on, so a server emptying its own data
+# keeps that one row; the days before it are deleted.
+RESET_KEEPS_TODAY = ("daily_counters",)
+
+
+async def reset_guild_data(guild) -> bool:
+    """The admin panel's Delete Server Data (2026-12-30): empty a server the bot is STILL in
+    and leave it on defaults. True only when every delete went through.
+
+    The purge's own steps, minus today's row of ``RESET_KEEPS_TODAY``; what the purge keeps by policy is kept here
+    too. Asked for by a Manage Server holder of this very server, so none of the purge's "is
+    the bot really gone" checks apply. A failed step is logged by type, the rest still run, and
+    running it again only finds less.
+    """
+    gid = str(guild.id)
+    complete = True
+    try:
+        complete = await guild_manager.remove_guild_data(gid, guild.name)
+    except Exception as e:
+        complete = False
+        logger.error(f"❌ Delete Server Data: settings failed for guild {gid}: {type(e).__name__}")
+    if not await remove_usage_records(gid):
+        complete = False
+    for key in SHORT_LIVED_COLLECTIONS:
+        query = {"guild_id": gid}
+        if key in RESET_KEEPS_TODAY:
+            query["date"] = {"$ne": datetime.now(timezone.utc).strftime("%Y-%m-%d")}
+        try:
+            await db_manager.get_collection_manager(key).delete_many(query)
+        except Exception as e:
+            complete = False
+            logger.error(f"❌ Delete Server Data: {key} failed for guild {gid}: {type(e).__name__}")
+    if not await remove_permission_records(gid):
+        complete = False
+    _forget_guild_in_memory(guild.id)
+    await _start_over(guild)
+    return complete
+
+
+async def _start_over(guild) -> None:
+    """What a join stores for a server, written again after its data was emptied. Never raises:
+    the settings are also created on the next read, and the server record by the hourly refresh."""
+    try:
+        await guild_manager.setup_new_guild(str(guild.id), guild.name)
+    except Exception as e:
+        logger.warning(f"Could not write default settings for guild {guild.id}: {type(e).__name__}")
+    try:
+        usage = bot.get_cog("UsageTracking")
+        if usage is not None:
+            await usage.on_guild_join(guild)
+    except Exception as e:
+        logger.warning(f"Could not save guild {guild.id}'s details again: {type(e).__name__}")
 
 
 def _forget_guild_in_memory(guild_id: int) -> None:

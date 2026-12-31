@@ -67,7 +67,7 @@ export function usePickerStatus(): PickerStatus {
 const CHANNELS_UNAVAILABLE =
   "The channel list could not be loaded, so there is nothing to choose from here. Whatever is already saved stays as it is. Reload the page to try again.";
 
-const ROLES_UNAVAILABLE =
+export const ROLES_UNAVAILABLE =
   "The role list could not be loaded, so there is nothing to choose from here. Whatever is already saved stays as it is. Reload the page to try again.";
 
 function FieldNote({ text, id }: { text: string; id?: string }) {

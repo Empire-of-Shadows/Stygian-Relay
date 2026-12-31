@@ -29,6 +29,7 @@ from .base import (
     notice_container,
     link_button_row,
     SupportAwareModal,
+    typed_name,
 )
 from .panel_views import PictureSource, set_screen_picture
 from ..auth import ensure_panel_access
@@ -42,8 +43,20 @@ class PanelNode:
         key:          Unique identifier; also used as rate-limit cooldown key.
         label:        Display label for headers and dropdown options.
         kind:         Node type: "menu" | "role_select" | "channel_select" | "option_select"
-                      | "modal_input" | "dual_modal_input" | "file_upload" | "dict_editor"
+                      | "mentionable_select" | "modal_input" | "dual_modal_input" | "file_upload" | "dict_editor"
                       | "paginated_list" | "grouped_paginated_select" | "action"
+                      ``mentionable_select`` (2026-12-29, opt-in) picks roles AND
+                      members in one Discord select, up to 25 together. Its values
+                      are text that says which is which: ``"role:<id>"`` and
+                      ``"member:<id>"``, in ``get_values``, ``set_values`` and
+                      ``value_validator`` alike. ``mentionable_values(role_ids,
+                      member_ids)`` builds such a list from two stored ones and
+                      ``split_mentionables(values)`` takes it apart again. Anything
+                      may be picked, a bot, @everyone or a role above the bot
+                      included: nothing is handed out, so no permission check of
+                      this engine runs on it. The change history stores a role's name
+                      with its id, and a member as the id alone
+                      (``mentionable_history``). It has no Create button.
         description:  Short description shown in the parent dropdown and as
                       instruction text on the select view.
         blurb:        Optional one-line stand-in for `description` on the
@@ -118,7 +131,8 @@ class PanelNode:
                       the notice and the press changes nothing (no write, no
                       callback, no audit). None lets the press through.
         inline_pickers: (menu only) opt-in, default False. When True, picking a
-                      role_select / channel_select / option_select child from this
+                      role_select / channel_select / option_select /
+                      mentionable_select child from this
                       menu's category dropdown keeps the menu page and draws that
                       child's value picker directly below the dropdown (the
                       separate picker screen with its Back button is skipped).
@@ -165,7 +179,7 @@ class PanelNode:
 
     key: str
     label: str
-    kind: str  # "menu" | "role_select" | "channel_select" | "option_select" | "modal_input" | "dual_modal_input" | "file_upload" | "dict_editor" | "paginated_list" | "grouped_paginated_select" | "action"
+    kind: str  # "menu" | "role_select" | "channel_select" | "option_select" | "mentionable_select" | "modal_input" | "dual_modal_input" | "file_upload" | "dict_editor" | "paginated_list" | "grouped_paginated_select" | "action"
     description: str = ""
     blurb: Optional[str] = None
 
@@ -190,7 +204,7 @@ class PanelNode:
     submit_check: Optional[Callable] = None    # modal_input: async (interaction, guild_id, value) -> LayoutView|None
     clear_check: Optional[Callable] = None     # async (interaction, guild_id) -> LayoutView|None, before a Clear writes
     post_save_hook: Optional[Callable] = None  # async (interaction, guild_id, saved_values) -> None
-    # role/channel/option_select only - optional async (guild, values) -> error_str | None,
+    # role/channel/option/mentionable_select only - optional async (guild, values) -> error_str | None,
     # run on save (after permission checks, before set_values). Return an error string to
     # reject the selection with a notice; None to allow. For validating a selection against
     # live guild state (e.g. "this channel must sit inside the configured category").
@@ -210,6 +224,12 @@ class PanelNode:
     # set_values; use it for flows that configure beyond storing the id).
     # create_label overrides the button label ("Create Role" / "Create Channel" /
     # "Create Category" / "Create Voice Channel" by default).
+    # select kinds, opt-in (2026-12-29): a pick changes only what the admin changed since the
+    # picker was drawn, over what is stored now, so a page left open never undoes somebody
+    # else's save (``merged_picks``). ``set_values`` is then called with a third argument, the
+    # stored list the picks were merged with, and must write only while that is still what is
+    # stored (False otherwise). False writes the picker's whole list, as before.
+    merge_picks: bool = False
     allow_create: bool = True
     create_entity: Optional[Callable] = None
     create_label: str = ""
@@ -618,6 +638,91 @@ def _option_label(node: PanelNode, value: str) -> str:
 OPTION_TEXT_LIMIT = 100
 
 
+# -- Roles and members together (the ``mentionable_select`` kind) ---------------
+
+_ROLE_VALUE, _MEMBER_VALUE = "role:", "member:"
+
+
+def _mentionable(value) -> Optional[tuple[bool, str]]:
+    """``(is it a role, its id)`` for one value of a ``mentionable_select``, or None for
+    anything that is not one."""
+    if isinstance(value, str):
+        for prefix in (_ROLE_VALUE, _MEMBER_VALUE):
+            snowflake = value[len(prefix):]
+            if (value.startswith(prefix) and snowflake.isascii() and snowflake.isdigit()
+                    and snowflake[0] != "0" and len(snowflake) <= 20 and int(snowflake) < 1 << 64):
+                return prefix == _ROLE_VALUE, snowflake
+    return None
+
+
+def mentionable_values(role_ids=(), member_ids=()) -> list[str]:
+    """The values of a ``mentionable_select`` for these role ids and member ids (numbers or
+    text), roles first, each once."""
+    return list(dict.fromkeys(
+        [f"{_ROLE_VALUE}{role_id}" for role_id in role_ids or ()]
+        + [f"{_MEMBER_VALUE}{member_id}" for member_id in member_ids or ()]))
+
+
+def split_mentionables(values) -> tuple[list[str], list[str]]:
+    """``(role ids, member ids)`` as text, from the values of a ``mentionable_select``.
+    A value that is neither a role nor a member is left out."""
+    known = [found for found in map(_mentionable, values or ()) if found is not None]
+    return ([i for is_role, i in known if is_role], [i for is_role, i in known if not is_role])
+
+
+def _mentionable_name(is_role: bool, snowflake: str, guild) -> Optional[str]:
+    """What the server calls it now, a role with its @; None when the bot does not know it."""
+    if is_role:
+        role = guild.get_role(int(snowflake))
+        return role and f"@{role.name.removeprefix('@')}"
+    member = guild.get_member(int(snowflake))
+    return member and member.display_name
+
+
+def mentionables_gone(values, guild) -> list[str]:
+    """The picks the server does not know: a deleted role, a member who left (or one the bot
+    has not cached). The picker does not show them, so no pick there takes them out."""
+    return [value for value in values or ()
+            if (found := _mentionable(value)) is not None
+            and _mentionable_name(*found, guild) is None]
+
+
+def mentionable_names(values, guild, *, markdown: bool = True) -> list[str]:
+    """Each picked role and member as a summary shows it: ``@Mods``, ``Alice (member)``, and
+    the id for one the bot cannot name: ``Unknown role (id)``, ``Member (id)`` (a member the
+    bot has not cached may well still be in the server). ``markdown`` as in
+    ``_child_summary``."""
+    names = []
+    for found in map(_mentionable, values or ()):
+        if found is None:
+            continue
+        is_role, snowflake = found
+        name = _mentionable_name(is_role, snowflake, guild)
+        if name is None:
+            names.append(f"Unknown role ({snowflake})" if is_role else f"Member ({snowflake})")
+            continue
+        # Members write their own names: escape_markdown would leave a second link in one.
+        shown = typed_name(name) if markdown else name
+        names.append(shown if is_role else f"{shown} (member)")
+    return names
+
+
+def mentionable_history(values, guild) -> list[str]:
+    """The picks as the change history stores them, each with its id: ``@Mods (role 123)``,
+    ``role 123`` when the bot cannot name it, and ``member 456``. A member's name is never
+    stored: the history is kept long after a server's data and a member's own are deleted.
+    A bot-owned screen that saves these values audits this text too."""
+    lines = []
+    for found in map(_mentionable, values or ()):
+        if found is None:
+            continue
+        is_role, snowflake = found
+        name = _mentionable_name(True, snowflake, guild) if is_role and guild is not None else None
+        which = f"{'role' if is_role else 'member'} {snowflake}"
+        lines.append(f"{name} ({which})" if name else which)
+    return lines
+
+
 def validate_panel(root: PanelNode) -> None:
     """Reject authored panel text that Discord would refuse at render time.
 
@@ -728,6 +833,14 @@ def _child_summary(
             role = guild.get_role(int(rid))
             names.append(f"@{_name(role)}" if role is not None else f"Unknown ({rid})")
         return ", ".join(names)
+    if kind == "mentionable_select":
+        roles, members = split_mentionables(values)
+        if not roles and not members:
+            return NOT_SET
+        if guild is None:
+            counts = [f"{len(roles)} role(s)"] * bool(roles) + [f"{len(members)} member(s)"] * bool(members)
+            return ", ".join(counts)
+        return ", ".join(mentionable_names(values, guild, markdown=markdown))
     if kind == "channel_select":
         is_category_only = (
             node.channel_types is not None
@@ -1092,9 +1205,72 @@ def _fit_select_to_stored(max_values: int, current_values: list) -> tuple[int, l
     return fitted_max, values[:fitted_max]
 
 
+def merged_picks(picked: list, drawn: list, stored: list) -> list:
+    """``stored`` with the change between ``drawn`` (what the picker showed) and ``picked``
+    applied: picks taken out go, new ones follow, everything else stays as it is stored."""
+    was, now, have = ({str(value) for value in values} for values in (drawn, picked, stored))
+    return ([value for value in stored if str(value) in now or str(value) not in was]
+            + [value for value in picked if str(value) not in was and str(value) not in have])
+
+
 # The node kinds whose editor is one auto-saving select (build_select_view /
 # build_select_block), and so the kinds an ``inline_pickers`` menu draws inline.
-PICKER_KINDS = ("role_select", "channel_select", "option_select")
+PICKER_KINDS = ("role_select", "channel_select", "option_select", "mentionable_select")
+
+
+def build_mentionable_select(
+    *,
+    custom_id: str,
+    current_values: list,
+    on_pick: Callable[[discord.Interaction, list[str]], Awaitable[None]],
+    guild: Optional[discord.Guild] = None,
+    placeholder: str = "Select roles and members...",
+    min_values: int = 0,
+    max_values: int = _DISCORD_SELECT_MAX,
+) -> discord.ui.MentionableSelect:
+    """The roles-and-members select on its own, for a screen a bot draws itself (a
+    ``PanelFlow``); the ``mentionable_select`` node kind draws the same one.
+
+    ``current_values`` are shown as picked. ``on_pick(interaction, values)`` gets the whole
+    new list, in the shape ``PanelNode.kind`` describes: what was picked before keeps its
+    place and new picks follow, and picks past the 25 Discord can show stay in the list, so a
+    change never drops what the admin could not see. With ``guild`` (the node kind gives it)
+    the same holds for picks that server no longer knows (``mentionables_gone``): Discord may
+    not draw them, so they are not shown, stay, and count toward ``max_values``; Clear takes
+    them out. Pass a fresh ``custom_id`` on every draw (the node kind adds a nonce), or Discord's client keeps a refused pick highlighted. A pick Discord sends
+    without saying whether it is a role or a member raises, so nothing is saved from it.
+    """
+    stored = mentionable_values(*split_mentionables(current_values))
+    gone = set(mentionables_gone(stored, guild)) if guild is not None else set()
+    fitted_max, shown = _fit_select_to_stored(
+        max(1, max_values - len(gone)), [value for value in stored if value not in gone])
+    kinds = discord.SelectDefaultValueType
+    defaults = []
+    for is_role, snowflake in map(_mentionable, shown):
+        defaults.append(discord.SelectDefaultValue(
+            id=int(snowflake), type=kinds.role if is_role else kinds.user))
+    component = discord.ui.MentionableSelect(
+        placeholder=placeholder, custom_id=custom_id,
+        min_values=min_values, max_values=fitted_max, default_values=defaults,
+    )
+
+    async def _mentionable_cb(interaction: discord.Interaction):
+        resolved = interaction.data.get("resolved") or {}
+        members = {*(resolved.get("users") or {}), *(resolved.get("members") or {})}
+        picked = []
+        for snowflake in map(str, interaction.data.get("values") or ()):
+            if snowflake in (resolved.get("roles") or {}):
+                picked.append(f"{_ROLE_VALUE}{snowflake}")
+            elif snowflake in members:
+                picked.append(f"{_MEMBER_VALUE}{snowflake}")
+            else:
+                raise ValueError("a picked id is neither a resolved role nor a resolved member")
+        # Discord may list the same picks in another order, which is no change.
+        kept = [value for value in stored if value in picked or value not in shown]
+        await on_pick(interaction, kept + [value for value in picked if value not in kept])
+
+    component.callback = _mentionable_cb
+    return component
 
 
 def _build_picker_component(
@@ -1103,6 +1279,7 @@ def _build_picker_component(
     on_save: Callable[[discord.Interaction, list], Awaitable[None]],
     is_premium: bool,
     select_nonce: Optional[str],
+    guild: Optional[discord.Guild] = None,
 ) -> Optional[discord.ui.Item]:
     """The auto-saving select for a picker node, or None for any other kind.
 
@@ -1181,6 +1358,13 @@ def _build_picker_component(
         component.callback = _option_cb
         return component
 
+    if node.kind == "mentionable_select":
+        return build_mentionable_select(
+            custom_id=_select_cid(node.key, select_nonce), current_values=current_values,
+            on_pick=on_save, placeholder=f"Select roles and members for {node.label}...",
+            min_values=node.min_values, max_values=node.max_values, guild=guild,
+        )
+
     return None
 
 
@@ -1228,7 +1412,7 @@ def build_select_view(
     create_label: str = "Create",
     select_nonce: Optional[str] = None,
 ) -> discord.ui.LayoutView:
-    """Build a select view for a PanelNode with kind in (role_select, channel_select, option_select).
+    """Build a select view for a PanelNode with kind in ``PICKER_KINDS``.
 
     The select's custom id always carries a per-render nonce (a fresh one is
     minted when ``select_nonce`` is not given - see ``_select_nonce``), so ANY
@@ -1288,11 +1472,16 @@ def build_select_view(
             current_text = f"**Currently selected:** {', '.join(names)}"
         else:
             current_text = "*Nothing currently selected.*"
+
+    elif node.kind == "mentionable_select":
+        picked = mentionable_names(current_values, guild)
+        current_text = (f"**Currently picked:** {', '.join(picked)}" if picked
+                        else "*No roles or members currently picked.*")
     else:
         current_text = ""
 
     # Build the select component (shared with build_select_block)
-    component = _build_picker_component(node, current_values, on_save, is_premium, select_nonce)
+    component = _build_picker_component(node, current_values, on_save, is_premium, select_nonce, guild)
     if component is None:
         return create_empty_layout(f"Unknown node kind: {node.kind!r}")
 
@@ -1351,7 +1540,7 @@ def build_select_block(
     if node.description:
         heading = f"{heading}\n{node.description}"
 
-    component = _build_picker_component(node, current_values, on_save, is_premium, select_nonce)
+    component = _build_picker_component(node, current_values, on_save, is_premium, select_nonce, guild)
     if component is None:
         return [discord.ui.TextDisplay(f"Unknown node kind: {node.kind!r}")]
 

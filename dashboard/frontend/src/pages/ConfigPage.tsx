@@ -14,6 +14,8 @@ import {
   TextareaField,
   ToggleField,
 } from "../_engine/components/settings/fields";
+import { EntityCreatorProvider } from "../_engine/components/settings/create";
+import { usePageCreator } from "../hooks/useEntityCreator";
 import ContextColumn from "../components/settings/ContextColumn";
 import ConfirmDialog from "../components/ConfirmDialog";
 import { AdminNav, useAdminHref } from "../components/AdminNav";
@@ -251,6 +253,8 @@ export function ConfigPage() {
   // Held rather than navigated to immediately, so the dialog can offer to stay.
   const [pendingSlug, setPendingSlug] = useState<Slug | null>(null);
 
+  const creator = usePageCreator(guildId, setChannels, setRoles);
+
   const slug = parseSlug(searchParams.get("s"));
 
   useEffect(() => {
@@ -362,7 +366,9 @@ export function ConfigPage() {
   const active = RAIL_ITEMS.find((item) => item.slug === slug) ?? RAIL_ITEMS[0];
   const activeDirty = isDirty(active);
 
-  const update = (patch: Partial<Draft>) => setDraft({ ...draft, ...patch });
+  // Functional: a Create button answers seconds later and must not undo what was edited since.
+  const update = (patch: Partial<Draft>) =>
+    setDraft((prev) => (prev ? { ...prev, ...patch } : prev));
 
   const goTo = (next: Slug) => {
     setSearchParams(
@@ -521,6 +527,7 @@ export function ConfigPage() {
         </div>
 
         <PickerStatusProvider value={{ channelsFailed, rolesFailed }}>
+        <EntityCreatorProvider value={creator}>
           <div className="set-main">
             <div className="set-head">
               <h1>{active.title}</h1>
@@ -628,6 +635,7 @@ export function ConfigPage() {
               </span>
             </div>
           </div>
+        </EntityCreatorProvider>
         </PickerStatusProvider>
 
         <aside className="set-ctx" aria-label="Current state">

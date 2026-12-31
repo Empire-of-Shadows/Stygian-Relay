@@ -521,3 +521,9 @@ class AdminLayoutBuilder:
 
 # Stygian-Relay consumer views refer to PanelLayoutBuilder; it is the same builder.
 PanelLayoutBuilder = AdminLayoutBuilder
+
+
+def typed_name(name: str) -> str:
+    """A name members can write, as it was typed: no bold, no mention and no link hidden
+    behind words. ``escape_markdown`` leaves a second ``[words](address)`` as a link."""
+    return re.sub(r"([\\_*~|`\[<])", r"\\\1", name)

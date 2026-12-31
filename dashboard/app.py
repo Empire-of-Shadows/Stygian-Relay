@@ -25,6 +25,7 @@ from dashboard.config import CORS_ORIGINS, IS_PRODUCTION
 from dashboard.holiday_brand import SEASONAL_CACHE_CONTROL, is_seasonal_path, seasonal_file
 from dashboard._engine.rate_limit import rate_limit_middleware
 from dashboard.routers.dashboard import router as dashboard_router
+from dashboard.routers.discord_objects import router as discord_objects_router
 from dashboard.routers.overview import router as overview_router
 from dashboard.routers.rules import router as rules_router
 from dashboard.routers.stats import router as stats_router
@@ -128,6 +129,7 @@ app.include_router(stats_router, prefix="/api")
 app.include_router(premium_router, prefix="/api")
 app.include_router(audit_log_router, prefix="/api")
 app.include_router(settings_router, prefix="/api")
+app.include_router(discord_objects_router, prefix="/api")
 app.include_router(user_data_router, prefix="/api")
 app.include_router(staff_router, prefix="/api")
 # GET /guilds/{id}/permission-incidents: what Discord refused the bot for ONE server, for its

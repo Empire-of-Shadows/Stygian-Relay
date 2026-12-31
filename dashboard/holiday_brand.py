@@ -34,6 +34,7 @@ _ASSETS_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", "ass
 SEASONAL_PATHS: Dict[str, str] = {
     "favicon.png": "favicons/favicon.png",
     "favicon.ico": "favicons/favicon.ico",
+    "apple-touch-icon.png": "favicons/apple-touch-icon.png",
     "brand/bot-avatar.svg": "avatars/bot-avatar-transparent.svg",
 }
 

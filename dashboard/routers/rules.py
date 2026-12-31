@@ -524,9 +524,11 @@ async def update_rule(
         updates["destination_channel_id"] = int(body.destination_channel_id)
     if body.destination_guild_id is not None:
         updates["destination_guild_id"] = int(body.destination_guild_id)
-    elif body.destination_channel_id is not None:
+    elif body.destination_channel_id is not None and (destination_changed or before.get("destination_guild_id")):
         # A destination sent without a server is a same-server rule. Without this, a rule
-        # switched back from another server kept pointing at that server.
+        # switched back from another server kept pointing at that server. An old rule with no
+        # server stored and the same channel is left alone: its channel may be in another
+        # server, and its next copy stores the right one.
         updates["destination_guild_id"] = int(guild_id)
     if body.is_active is not None:
         updates["is_active"] = body.is_active

@@ -923,50 +923,10 @@ class GuildManager:
         # upsert=False preserves the historical "update existing only" behavior.
         return await self._settings_store.update(gid, updates, upsert=False)
 
-    async def get_all_guilds(self, batch_size: int = 500) -> List[Dict[str, Any]]:
-        """
-        Get all guilds that have settings in the database.
-
-        Streams in batches to avoid loading the full collection into memory at once.
-        """
-        collection = self.db.get_collection("discord_forwarding_bot", "guild_settings")
-        cursor = collection.find({}).batch_size(batch_size)
-        guilds: List[Dict[str, Any]] = []
-        async for doc in cursor:
-            guilds.append(doc)
-        return guilds
-
-    async def iter_all_guilds(self, batch_size: int = 500):
-        """Async iterator over all guild settings - preferred for large deployments."""
-        collection = self.db.get_collection("discord_forwarding_bot", "guild_settings")
-        cursor = collection.find({}).batch_size(batch_size)
-        async for doc in cursor:
-            yield doc
-
-    async def get_all_rules(self, guild_id: str) -> List[Dict[str, Any]]:
-        """Get all forwarding rules for a specific guild."""
-        logger.debug(f"Fetching all forwarding rules for guild {guild_id}")
-        return await self.get_guild_rules(str(guild_id))
-
-    async def get_guild_count(self) -> int:
-        """Get total number of guilds in the database."""
-        collection = self.db.get_collection("discord_forwarding_bot", "guild_settings")
-        return await collection.count_documents({})
-
     async def get_guild_rules(self, guild_id: str) -> List[Dict[str, Any]]:
         """Get all rules for a guild, migrated to the current schema version."""
         guild_settings = await self.get_guild_settings(guild_id)
         return migrate_rules(guild_settings.get("rules", []))
-
-    async def get_rule_by_id(self, rule_id: str) -> Optional[Dict[str, Any]]:
-        """Get a specific forwarding rule by its unique ID, migrated to current schema."""
-        collection = self.db.get_collection("discord_forwarding_bot", "guild_settings")
-        result = await collection.find_one({"rules.rule_id": rule_id})
-        if result:
-            for rule in result.get("rules", []):
-                if rule.get("rule_id") == rule_id:
-                    return migrate_rule(rule)
-        return None
 
     async def find_rules_referencing_channel(
         self, channel_id: int

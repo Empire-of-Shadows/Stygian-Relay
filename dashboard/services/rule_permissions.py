@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 REFUSED_MESSAGE = "The rule was not saved. The bot is missing permissions it needs."
 CANNOT_RUN_MESSAGE = "The rule is on, but it cannot forward until this is fixed."
+GONE_MESSAGE = ("The rule is on, but it cannot forward because a channel it uses was deleted. "
+                "Edit the rule and pick another channel.")
 LINKS_MESSAGE = "The rule is on, but messages with links may be copied without their preview."
 POORER_MESSAGE = "The rule is on, but its copies will not be complete."
 
@@ -123,6 +125,35 @@ async def _allows_inbound(server_id: str, guild_id: str) -> bool:
     return str(guild_id) in {str(g) for g in (doc or {}).get("inbound_allowed_guilds") or []}
 
 
+async def _is_deleted(server_id: str, channel_id: str) -> bool:
+    """True only when Discord's own channel list, read again just now, lacks the channel. A
+    list that could not be read proves nothing."""
+    def _missing(listed) -> bool:
+        return bool(listed) and all(str(c.get("id")) != channel_id for c in listed)
+
+    if not _missing(await discord_cache.guild_channels_raw(server_id)):
+        return False
+    discord_cache.invalidate_guild(server_id)  # it may be newer than the cached list
+    return _missing(await discord_cache.guild_channels_raw(server_id))
+
+
+async def _deleted_channels(guild_id: str, source: Any, dest: Any, there: str | None) -> Verdict:
+    """The rule's channels that no longer exist, one problem each. ``there`` is None for an old
+    rule that never stored its destination's server: a channel this server lacks may simply be
+    in another one, so nothing is said about it. The permission checks skip
+    such a channel, so without this a rule resumed on one looked fine."""
+    problems = []
+    if source and await _is_deleted(str(guild_id), str(source)):
+        problems.append(perm.own_problem("The channel this rule watches was deleted in Discord.",
+                                         setting=SOURCE_CHANNEL))
+    if dest and there and await _is_deleted(there, str(dest)):
+        where = "" if there == str(guild_id) else " (in the other server)"
+        problems.append(perm.own_problem(
+            f"The channel this rule copies into{where} was deleted in Discord.",
+            setting=DESTINATION_CHANNEL))
+    return Verdict(problems=tuple(problems))
+
+
 async def running_rule_warnings(guild_id: str, rule: dict | None) -> dict | None:
     """What a rule that was just switched on still lacks, or None. It never refuses, and a
     failure to check says nothing: the rule is already on."""
@@ -138,10 +169,15 @@ async def running_rule_warnings(guild_id: str, rule: dict | None) -> dict | None
             (FORWARDING_SOURCE, source) if source else None,
             (FORWARDING_DESTINATION, dest, there) if dest else None,
         )
+        gone = await _deleted_channels(guild_id, source, dest,
+                                       there if rule.get("destination_guild_id") else None)
+        own = Verdict.merge(gone, own)
         if not (own.problems or own.warnings or other.problems or other.warnings):
             return None
         problems = own.problems + other.problems
-        if not problems:
+        if gone.problems:
+            message = GONE_MESSAGE
+        elif not problems:
             message = POORER_MESSAGE
         elif all(p.setting == SOURCE_CHANNEL and set(p.missing) == {"read_message_history"}
                  for p in problems):

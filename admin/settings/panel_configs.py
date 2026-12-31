@@ -2,7 +2,8 @@
 PanelNode trees for the Stygian-Relay settings panel.
 
 Defines five sections (core, features, holiday_art, forwarding_rules, premium) wired to
-storage.bot_specific.relay.guild.guild_manager. The engine records every successful panel
+storage.bot_specific.relay.guild.guild_manager, and Delete Server Data (server_data.py) under
+the Danger Zone line. The engine records every successful panel
 write in the audit log with the member who made it; these handlers write nothing of their
 own (they used to, which put two entries in the change history for every save).
 """
@@ -31,6 +32,7 @@ from .forwarding_actions import (
     rule_failure_notes,
     rule_failures_line,
 )
+from .server_data import DELETE_SERVER_DATA
 
 
 # ─── Helpers ─────────────────────────────────────────────────────────────────
@@ -495,5 +497,7 @@ MAIN_PANEL = PanelNode(
         "holiday_art": HOLIDAY_ART_NODE,
         "forwarding_rules": FORWARDING_RULES_NODE,
         "premium": PREMIUM_NODE,
+        "delete_server_data": DELETE_SERVER_DATA,
     },
+    dividers=(("danger", "Danger Zone"),),
 )

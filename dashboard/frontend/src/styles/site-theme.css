@@ -1660,3 +1660,12 @@ tr:hover td {
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
 }
+
+/* The rule editor: the settings layout without its rail, so the form and what the rule does.
+   One column on a phone or a narrow window. */
+.set-layout.set-layout--rule { grid-template-columns: minmax(0, 1fr) 300px; }
+@media (max-width: 900px) {
+  .set-layout.set-layout--rule { grid-template-columns: minmax(0, 1fr); }
+  .set-layout.set-layout--rule > div:first-child { position: static; }
+  .set-layout.set-layout--rule > .set-ctx { grid-column: auto; position: static; }
+}

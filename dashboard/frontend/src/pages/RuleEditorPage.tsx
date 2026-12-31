@@ -28,6 +28,8 @@ import {
   TextField,
   ToggleField,
 } from "../_engine/components/settings/fields";
+import { EntityCreatorProvider } from "../_engine/components/settings/create";
+import { usePageCreator } from "../hooks/useEntityCreator";
 import { NumberField } from "../_engine/components/settings/number";
 import { KeyValue, Rule as Divider } from "../_engine/components/overview/Tile";
 import { formatCount } from "../_engine/format";
@@ -155,6 +157,7 @@ export function RuleEditorPage() {
   const [channelsFailed, setChannelsFailed] = useState(false);
   const [rolesFailed, setRolesFailed] = useState(false);
   const [overview, setOverview] = useState<GuildOverview | null>(null);
+  const creator = usePageCreator(guildId, setChannels, setRoles);
 
   useEffect(() => {
     if (!guildId) return;
@@ -376,7 +379,8 @@ export function RuleEditorPage() {
       )}
 
       <PickerStatusProvider value={{ channelsFailed, rolesFailed }}>
-        <form className="set-layout" onSubmit={handleSubmit} style={{ gridTemplateColumns: "minmax(0, 1fr) 300px" }}>
+      <EntityCreatorProvider value={creator}>
+        <form className="set-layout set-layout--rule" onSubmit={handleSubmit}>
           <div className="set-main" style={{ maxWidth: "none" }}>
             <Fieldset title="The route">
               <FRow full>
@@ -597,6 +601,7 @@ export function RuleEditorPage() {
               <FRow full>
                 <MultiRoleField
                   label="Only copy messages from these roles"
+                  allowCreate={false}
                   value={filters.allow_role_ids}
                   roles={roleOptions}
                   onChange={(v) => setFilters({ ...filters, allow_role_ids: v })}
@@ -606,6 +611,7 @@ export function RuleEditorPage() {
               <FRow full>
                 <MultiRoleField
                   label="Never copy messages from these roles"
+                  allowCreate={false}
                   value={filters.deny_role_ids}
                   roles={roleOptions}
                   onChange={(v) => setFilters({ ...filters, deny_role_ids: v })}
@@ -728,6 +734,7 @@ export function RuleEditorPage() {
             </div>
           </aside>
         </form>
+      </EntityCreatorProvider>
       </PickerStatusProvider>
     </div>
   );

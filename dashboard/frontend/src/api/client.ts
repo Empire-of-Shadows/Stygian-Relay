@@ -26,6 +26,7 @@ import type {
 } from "./types";
 import { apiFetch, discordLoginUrl } from "../_engine/api/http";
 import type { PermissionDetail } from "../_engine/api/permissions";
+import type { CreateAbilities } from "../_engine/components/settings/create";
 
 // Re-export the shared transport surface so pages keep importing from "./api/client".
 export {
@@ -66,6 +67,15 @@ export const api = {
   botInviteUrl: () => apiFetch<{ url: string | null }>("/api/bot-invite-url"),
   channels: (gid: string) => apiFetch<Channel[]>(`/api/guilds/${gid}/channels`),
   roles: (gid: string) => apiFetch<Role[]>(`/api/guilds/${gid}/roles`),
+  createAbilities: (gid: string) =>
+    apiFetch<CreateAbilities>(`/api/guilds/${gid}/create-abilities`),
+  createRole: (gid: string, name: string) =>
+    apiFetch<Role>(`/api/guilds/${gid}/roles`, { method: "POST", body: JSON.stringify({ name }) }),
+  createChannel: (gid: string, name: string, kind: string, parentId: string | null) =>
+    apiFetch<Channel>(`/api/guilds/${gid}/channels`, {
+      method: "POST",
+      body: JSON.stringify({ name, kind, parent_id: parentId }),
+    }),
 
   overview: (gid: string) => apiFetch<GuildOverview>(`/api/guilds/${gid}/overview`),
 

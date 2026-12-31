@@ -24,7 +24,9 @@ from typing import Any, Callable, Iterable, Optional
 
 import discord
 
-from .views.base import GRANT_PERMISSIONS_LABEL, build_failure_notice_layout, build_notice_layout
+from .views.base import (
+    GRANT_PERMISSIONS_LABEL, build_failure_notice_layout, build_notice_layout, typed_name as _typed,
+)
 from .views.panel_engine import PanelNode
 
 logger = logging.getLogger("AdminPermissions")
@@ -1414,12 +1416,6 @@ async def _custom_target_names(guild: discord.Guild, targets) -> dict:
         logger.warning("PERMISSION_TARGET_NAMES failed in guild %s", guild.id, exc_info=True)
         return {}
     return {t: _typed(_short_name(named[t])) for t in wanted if named.get(t)}
-
-
-def _typed(name: str) -> str:
-    """A name members can write, as it was typed: no bold, no mention and no link hidden
-    behind words. ``escape_markdown`` leaves a second ``[words](address)`` as a link."""
-    return re.sub(r"([\\_*~|`\[<])", r"\\\1", name)
 
 
 def _short_name(name: str) -> str:

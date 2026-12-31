@@ -1,5 +1,23 @@
 # Changelog
 
+## [Unreleased] - 2026-12-30 (delete a server's data, create from the dashboard)
+
+### Added
+- **Delete Server Data in the admin panel.** Members with Manage Server can delete what the bot
+  stores for their server, rules and settings included, and start over without removing the bot.
+  The bot lists what goes and what stays first, and asks you to type the server's ID.
+- **Create a channel or role from the dashboard.** The channel pickers in the rule editor and the
+  log channel setting have a **Create** button for a new channel, and the Manager Role setting has
+  one for a new role. It is picked for you right away; save as usual.
+
+### Changed
+- **Resuming a rule says when one of its channels was deleted.** The rule is still switched on, but
+  the dashboard now tells you which channel is gone, so you know why nothing is copied.
+
+### Fixed
+- **The rule editor works on a phone.** Its form was squeezed into a strip too narrow to use.
+- **The dashboard has its own icon on a phone's home screen,** with the holiday versions too.
+
 ## [Unreleased] - 2026-12-29 (messages with links)
 
 ### Fixed

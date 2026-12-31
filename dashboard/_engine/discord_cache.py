@@ -81,6 +81,15 @@ Age restriction (added 2026-12-25, additive; the picker payloads do not carry it
     # True / False, or None when the channel list could not be read or the channel
     # is not in it (Discord's channel list holds no threads, so a thread is None).
     restricted = await discord_cache.channel_is_age_restricted(guild_id, channel_id)
+
+Finding members (added 2026-12-29, additive; used by ``members.py``). Neither answer is
+cached, and no log line of theirs holds a name, an id or a request address::
+
+    # Members whose username or nickname starts with the text; None when Discord could
+    # not be asked, which an empty list never means.
+    members = await discord_cache.search_members(guild_id, "ali", limit=10)
+    # The same rows by id, those not in the server, and those nobody could ask about.
+    found, gone, unknown = await discord_cache.find_members(guild_id, ["1", "2"])
 """
 
 from __future__ import annotations
@@ -89,7 +98,8 @@ import asyncio
 import logging
 import time
 from collections import defaultdict
-from typing import Any, Dict, Iterable, List, Optional, Set
+from typing import Any, Dict, Iterable, List, Optional, Set, Tuple
+from urllib.parse import urlencode
 
 import httpx
 
@@ -118,6 +128,13 @@ _PRESENCE_TTL = 10.0
 _PRESENCE_CONCURRENCY = 3
 # forget_guild: at most one drop per server per this many seconds.
 _FORGET_MIN_INTERVAL = 10.0
+# Member lookups (find_members): how many run at once, and the longest one rate limit
+# answer is waited out while an admin watches the page.
+_MEMBER_CONCURRENCY = 3
+_MEMBER_MAX_WAIT = 5.0
+# Discord's 404 codes that are about the person (Unknown Member, Unknown User). A 404 with
+# any other code (Unknown Guild) says nothing about whether they are in the server.
+_NOT_A_MEMBER_CODES = (10007, 10013)
 # Discord's answers to GET /guilds/{id} that mean "the bot is not in that server":
 # 403 Missing Access (a real server the bot is not in), 404 Unknown Guild.
 _NOT_IN_GUILD_STATUSES = (403, 404)
@@ -295,6 +312,47 @@ async def _get_with_retry(client: httpx.AsyncClient, url: str) -> Optional[httpx
         logger.warning("Discord GET %s answered 200 with a body that is not JSON", url)
         return None
     return resp
+
+
+async def _ask_about_members(client: httpx.AsyncClient, url: str) -> Optional[Tuple[int, Any]]:
+    """One GET about members as ``(status, parsed body)``, or None for no usable answer.
+
+    Apart from ``_get_with_retry`` because that one logs the address, which here holds the
+    typed name or a member's id: these lines say only what went wrong."""
+    headers = {"Authorization": f"Bot {_token()}"}
+    try:
+        resp = await client.get(url, headers=headers)
+        if resp.status_code == 429:
+            wait = float(resp.headers.get("Retry-After", "2"))
+            if not 0 <= wait <= _MEMBER_MAX_WAIT:
+                logger.info("Discord rate-limited a member lookup for %.1fs, not waiting", wait)
+                return None
+            await asyncio.sleep(wait)
+            resp = await client.get(url, headers=headers)
+        status, body = resp.status_code, resp.json()
+    except _TRANSPORT_ERRORS as exc:
+        logger.warning("Discord member lookup failed: %s", type(exc).__name__)
+        return None
+    except ValueError:  # a body that is not JSON, or an unreadable Retry-After
+        logger.warning("Discord member lookup got an unreadable answer")
+        return None
+    if status not in (200, 404):
+        logger.warning("Discord member lookup failed: %s", status)
+    return status, body
+
+
+def _member_row(raw: Any) -> Optional[dict]:
+    """``{"id", "display_name", "username"}`` from Discord's member object, or None. The
+    name as ``DiscordApiCache.guild_member`` picks it."""
+    user = raw.get("user") if isinstance(raw, dict) else None
+    if not isinstance(user, dict) or not user.get("id"):
+        return None
+    username = str(user.get("username") or "")
+    return {
+        "id": str(user["id"]),
+        "display_name": str(raw.get("nick") or user.get("global_name") or username),
+        "username": username,
+    }
 
 
 class _BoundedTTLMap:
@@ -657,6 +715,61 @@ class DiscordApiCache:
             }
             self._members.set(key, member)
             return member
+
+    async def search_members(self, guild_id: str, query: str, limit: int = 10) -> Optional[List[dict]]:
+        """Members whose username or nickname starts with ``query`` (Discord's Search Guild
+        Members, which needs no privileged intent), at most ``limit``, each ``{"id",
+        "display_name", "username"}``. None when Discord could not be asked. Not cached."""
+        guild_id, query = str(guild_id), str(query).strip()
+        if not _is_snowflake(guild_id) or not query or not _token():
+            return None
+        params = urlencode({"query": query, "limit": max(1, min(int(limit), 1000))})
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+            answer = await _ask_about_members(
+                client, f"{_api_base()}/guilds/{guild_id}/members/search?{params}")
+        if answer is None or answer[0] != 200 or not isinstance(answer[1], list):
+            return None
+        return [row for row in map(_member_row, answer[1]) if row is not None][:limit]
+
+    async def find_members(
+        self, guild_id: str, user_ids: Iterable[str],
+    ) -> Tuple[List[dict], List[str], List[str]]:
+        """``(found, gone, unknown)`` for these member ids, each in the order given.
+
+        ``found`` are rows as ``search_members`` answers them. ``gone`` are ids Discord
+        says are no member of this server. ``unknown`` are the ones it could not be asked
+        about, which ``guild_member`` answers the same as a member who left. Not cached."""
+        guild_id = str(guild_id)
+        ids = list(dict.fromkeys(str(user_id) for user_id in user_ids))
+        if not _is_snowflake(guild_id) or not _token():
+            return [], [], ids
+        slots = asyncio.Semaphore(_MEMBER_CONCURRENCY)
+        silent = False  # no answer, or still rate limited: the ids waiting are not asked
+        async with httpx.AsyncClient(timeout=_TIMEOUT) as client:
+
+            async def _one(user_id: str) -> Any:
+                nonlocal silent
+                if not _is_snowflake(user_id):
+                    return "gone"  # nobody can have it
+                async with slots:
+                    if silent:
+                        return None
+                    answer = await _ask_about_members(
+                        client, f"{_api_base()}/guilds/{guild_id}/members/{user_id}")
+                    silent = silent or answer is None or answer[0] == 429
+                if answer is None:
+                    return None
+                status, body = answer
+                if status == 200:
+                    return _member_row(body)
+                code = body.get("code") if isinstance(body, dict) else None
+                return "gone" if status == 404 and code in _NOT_A_MEMBER_CODES else None
+
+            answers = await asyncio.gather(*(_one(user_id) for user_id in ids))
+        rows = list(zip(ids, answers))
+        return ([a for _, a in rows if isinstance(a, dict)],
+                [i for i, a in rows if a == "gone"],
+                [i for i, a in rows if a is None])
 
     async def guild_text_channels(self, guild_id: str) -> List[dict]:
         """Text channels (type 0) sorted by position. Empty list on failure."""

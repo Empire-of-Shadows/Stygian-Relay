@@ -69,7 +69,6 @@ async def get_config(guild_id: str, session: dict = Depends(get_current_user)):
             "manager_role_id": 1,
             "premium_tier": 1,
             "features": 1,
-            "limits": 1,
             "inbound_allowed_guilds": 1,
         },
     )

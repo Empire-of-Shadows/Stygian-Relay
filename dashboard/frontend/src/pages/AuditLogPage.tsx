@@ -75,6 +75,10 @@ function describe(entry: AuditLogEntry): string {
       return fields.length > 0
         ? `Changed the server settings (${humanFields(fields)}).`
         : "Changed the server settings.";
+    case "create_role":
+      return `Created the role "${str("name")}".`;
+    case "create_channel":
+      return `Created the channel #${str("name")}.`;
     case "set_manager_role":
       return "Changed which role can manage the relay.";
     case "remove_manager_role":
@@ -168,6 +172,11 @@ function describePanel(
       return `Turned forwarding ${p.new_value ? "on" : "off"} in the Discord panel.`;
     case "notify_on_error":
       return `Turned the daily limit notice ${p.new_value ? "on" : "off"} in the Discord panel.`;
+    case "delete_server_data":
+      // A run that could not delete everything is recorded with other words.
+      return String(p.new_value ?? "").startsWith("all server data deleted")
+        ? "Deleted this server's stored data and reset every setting."
+        : "Tried to delete this server's stored data, but some of it could not be deleted.";
     case "holiday_art":
       return `Turned holiday artwork ${p.new_value ? "on" : "off"} in the Discord panel.`;
     default:

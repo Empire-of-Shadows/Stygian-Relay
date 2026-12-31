@@ -238,7 +238,6 @@ export interface GuildConfig {
   manager_role_id: string | null;
   premium_tier: string | null;
   features: GuildFeatures;
-  limits: Record<string, unknown>;
   inbound_allowed_guilds: string[];
 }
 

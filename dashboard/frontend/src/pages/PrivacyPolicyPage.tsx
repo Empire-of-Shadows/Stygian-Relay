@@ -37,7 +37,10 @@ import { DashHero } from "../_engine/components/DashHero";
 // (dashboard/_engine/activity.py) writes the visitor's name, ID and IP address.
 // Also 2026-12-29: the notes of missing permissions (storage/settings/incidents.py) in
 // sections 2 and 7. Leaving a server deletes its own and those other servers hold about it.
-const EFFECTIVE_DATE = "December 29, 2026";
+//
+// Changed 2026-12-30: Delete Server Data in the admin panel (startup/bot.py::reset_guild_data),
+// in sections 7 and 8.
+const EFFECTIVE_DATE = "December 30, 2026";
 
 export function PrivacyPolicyPage() {
   return (
@@ -245,6 +248,14 @@ export function PrivacyPolicyPage() {
             </li>
           </ul>
           <p>
+            <strong>A member with Manage Server can also delete a server's data while the bot
+            stays,</strong> with Delete Server Data in the bot's admin panel. It deletes the same
+            things a removal does, apart from today's forwarding count (kept so the daily limit
+            does not start over, and deleted 3 days after its day). What survives a removal
+            survives this too. The server's default settings and its entry in our list of servers
+            are written again right away, because the bot is still there.
+          </p>
+          <p>
             While the bot stays in a server, its configuration and forwarding rules stay until they
             are changed or deleted from the dashboard or the bot's admin panel, or until an
             administrator asks us to remove them. Its daily feature counts (how many times each
@@ -265,7 +276,8 @@ export function PrivacyPolicyPage() {
           </p>
           <p>
             <strong>As a server administrator,</strong> you can edit or delete forwarding rules and
-            configuration from the dashboard at any time, and remove the bot from a server to stop
+            configuration from the dashboard at any time, delete the server's stored data with
+            Delete Server Data in the bot's admin panel (section 7 says what is kept), and remove the bot from a server to stop
             it processing that server's messages.
           </p>
           <p>
