@@ -7,6 +7,12 @@
   "Powered by Empire of Shadows". How often it appears is unchanged, and premium servers still never
   get it.
 
+## [Unreleased] - 2026-12-31 (Manager Role description)
+
+### Changed
+- **The Manager Role setting says up front that bot roles can't be used.** Discord still lists them
+  in the admin panel's role picker, and picking one was already refused.
+
 ## [Unreleased] - 2026-12-30 (holiday artwork on the dashboard)
 
 ### Added

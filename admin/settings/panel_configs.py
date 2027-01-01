@@ -312,7 +312,7 @@ CORE_NODE = PanelNode(
             # bindings.resolve_panel_role and dashboard/auth/panel_role.py grant "admin" to
             # holders; manage_guild_pre_check below and dashboard/routers/settings.py
             # refuse a change from anyone without Manage Server.
-            description="Gives full admin access to the panel and dashboard. Only members with Manage Server can change it.",
+            description="Full admin access to panel and dashboard. Needs Manage Server to change. Bot roles can't be used.",
             get_values=_get_manager_role,
             set_values=_set_manager_role,
             clear_values=_clear_manager_role,
