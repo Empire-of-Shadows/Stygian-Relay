@@ -1155,13 +1155,9 @@ class Forwarding(commands.Cog):
         source_gid = message.guild.id if message.guild else destination.guild.id
         premium_active = (await guild_manager.get_premium_access(str(source_gid))).active
         if not premium_active and await self._should_show_branding(source_gid):
-            # The no-expiry invite to the Empire of Shadows COMMUNITY server,
-            # deliberately not the support server (that invite lives in
-            # commands/help/help_content.py). The previous link here had
-            # expired, so the branding line on every free forward pointed nowhere.
-            server_invite_link = "https://discord.gg/xx86YEhaYF"
+            # The name only, no server invite (owner, 2026-12-31).
             # No stamp here: _should_show_branding's claim already started the cooldown.
-            quoted_content += f"\n-# Powered by Empire of Shadows\n-# Gaming Community • <{server_invite_link}>"
+            quoted_content += "\n-# Powered by Empire of Shadows"
 
         if not quoted_content.strip() and not files_to_send and not native_stickers:
             # Nothing to post: Discord refuses an empty message, and the refusal used to

@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased] - 2026-12-31 (shorter credit line)
+
+### Changed
+- **The credit line on forwarded copies no longer links to our gaming server.** It is now only
+  "Powered by Empire of Shadows". How often it appears is unchanged, and premium servers still never
+  get it.
+
 ## [Unreleased] - 2026-12-30 (holiday artwork on the dashboard)
 
 ### Added
