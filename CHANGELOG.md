@@ -1,5 +1,14 @@
 # Changelog
 
+## [Unreleased] - 2026-12-31 (bigger files)
+
+### Fixed
+- **Bigger files are copied.** The bot now follows Discord's current upload limit of the server the
+  copy goes to: 20 MB per file, 50 MB at boost level 2 and 100 MB at level 3. Before, files over
+  25 MB were always left out, and servers below level 2 stopped at 10 MB.
+- **Several files in one message no longer count as one.** Each file is checked on its own, with up
+  to 100 MB in total per message. Files left out are still listed under the copy with the reason.
+
 ## [Unreleased] - 2026-12-31 (shorter credit line)
 
 ### Changed

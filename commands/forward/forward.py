@@ -86,6 +86,14 @@ _RUNTIME_CONFIG_TTL_SECONDS = 60
 #: Discord's "invalid sticker sent": the bot may only send the destination server's own.
 _INVALID_STICKER = 50081
 
+_MB = 1024 * 1024
+#: Discord's upload limit per file without boosts, 20 MiB since 2026-09-03. discord.py 2.7.1
+#: still answers 10 MiB for those servers, so its number is never trusted below this.
+_BASE_UPLOAD_LIMIT = 20 * _MB
+#: All files of one copy together. Discord has no such limit; the bot holds every file in
+#: memory until the copy is sent, so ten full-size files would be a gigabyte.
+_MAX_COPY_BYTES = 100 * _MB
+
 _MEDIA_EXTENSIONS = (
     ".jpg", ".jpeg", ".png", ".gif", ".webp", ".avif", ".heic", ".bmp",
     ".mp4", ".webm", ".mov", ".m4v", ".mkv", ".avi",
@@ -105,6 +113,11 @@ def _sticker_line(sticker) -> str:
     if getattr(sticker, "format", None) == discord.StickerFormatType.lottie:
         return f"> *Sticker: {sticker.name}*"
     return f"> {sticker.url}"
+
+
+def _upload_limit(guild: discord.Guild) -> int:
+    """Bytes one file may have in this server, by its boost level (50 MB at 2, 100 MB at 3)."""
+    return max(guild.filesize_limit, _BASE_UPLOAD_LIMIT)
 
 
 def _file_size(file: discord.File) -> int:
@@ -1085,18 +1098,19 @@ class Forwarding(commands.Cog):
                 f"{len(message.attachments)} file(s): I need the Attach Files permission here"
             )
         elif formatting.get("forward_attachments", True) and message.attachments:
-            max_size = formatting.get("max_attachment_size", 25) * 1024 * 1024
-            # Destination dictates the upload ceiling - Discord enforces it
-            # regardless of source premium. `filesize_limit` already accounts
-            # for boost tier, so future Discord tier changes pick up cleanly.
-            max_total_size = destination.guild.filesize_limit
+            # Destination dictates the upload ceiling - Discord enforces it per file,
+            # regardless of source premium. A rule may only lower it.
+            max_size = _upload_limit(destination.guild)
+            rule_max_mb = formatting.get("max_attachment_size")
+            if rule_max_mb is not None:
+                max_size = min(max_size, rule_max_mb * _MB)
             allowed_types = formatting.get("allowed_attachment_types")
 
             candidates = []
             for attachment in message.attachments:
                 if attachment.size > max_size:
                     attachment_issues.append(
-                        f"`{attachment.filename}` too large ({attachment.size // 1024} KB > {max_size // 1024} KB)"
+                        f"`{attachment.filename}` too large ({attachment.size / _MB:.1f} MB, the limit here is {max_size / _MB:g} MB)"
                     )
                     continue
                 if allowed_types and not any(
@@ -1108,10 +1122,10 @@ class Forwarding(commands.Cog):
 
             running_total = 0
             for attachment in candidates:
-                if running_total + attachment.size > max_total_size:
+                if running_total + attachment.size > _MAX_COPY_BYTES:
                     attachment_issues.append(
                         f"`{attachment.filename}` skipped: total attachment size cap "
-                        f"({max_total_size // (1024 * 1024)} MB) reached"
+                        f"({_MAX_COPY_BYTES // _MB} MB) reached"
                     )
                     continue
 
@@ -1324,7 +1338,7 @@ class Forwarding(commands.Cog):
             await self._send_reduced_embeds(destination, message, content, embeds, files, formatting)
             return
 
-        if files and sum(_file_size(f) for f in files) > 25 * 1024 * 1024:
+        if files and max(_file_size(f) for f in files) > _upload_limit(destination.guild):
             try:
                 await self._send_compressed_files(destination, message, content, embeds, files, formatting)
                 return
